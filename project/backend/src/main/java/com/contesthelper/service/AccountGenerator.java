@@ -1,0 +1,107 @@
+package com.contesthelper.service;
+
+import com.contesthelper.model.Account;
+import com.contesthelper.model.AccountBatch;
+import com.contesthelper.model.Registration;
+import com.contesthelper.repository.AccountRepository;
+import com.contesthelper.repository.RegistrationRepository;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.security.SecureRandom;
+import java.util.ArrayList;
+import java.util.List;
+
+/**
+ * 账号生成服务 — 对应 services/account_generator.py。
+ */
+@Service
+public class AccountGenerator {
+
+    // 安全字符集 — 排除易混淆字符 (0O1lIB)
+    private static final String SAFE_LOWERCASE = "abcdefghjkmnpqrstuvwxyz";
+    private static final String SAFE_UPPERCASE = "ACDEFGHJKLMNPQRSTUVWXYZ";
+    private static final String SAFE_DIGITS = "23456789";
+    private static final String SAFE_CHARSET = SAFE_LOWERCASE + SAFE_UPPERCASE + SAFE_DIGITS;
+    private static final SecureRandom RANDOM = new SecureRandom();
+
+    private final AccountRepository accounts;
+    private final RegistrationRepository registrations;
+
+    public AccountGenerator(AccountRepository accounts, RegistrationRepository registrations) {
+        this.accounts = accounts;
+        this.registrations = registrations;
+    }
+
+    /** 生成安全随机密码，确保至少含 1 小写 + 1 大写 + 1 数字 — 对应 generate_password */
+    public static String generatePassword(int length) {
+        int len = Math.max(length, 3);
+        List<Character> chars = new ArrayList<>();
+        chars.add(SAFE_LOWERCASE.charAt(RANDOM.nextInt(SAFE_LOWERCASE.length())));
+        chars.add(SAFE_UPPERCASE.charAt(RANDOM.nextInt(SAFE_UPPERCASE.length())));
+        chars.add(SAFE_DIGITS.charAt(RANDOM.nextInt(SAFE_DIGITS.length())));
+        for (int i = 3; i < len; i++) {
+            chars.add(SAFE_CHARSET.charAt(RANDOM.nextInt(SAFE_CHARSET.length())));
+        }
+        // Fisher-Yates shuffle
+        for (int i = chars.size() - 1; i > 0; i--) {
+            int j = RANDOM.nextInt(i + 1);
+            char tmp = chars.get(i);
+            chars.set(i, chars.get(j));
+            chars.set(j, tmp);
+        }
+        StringBuilder sb = new StringBuilder();
+        for (char c : chars) {
+            sb.append(c);
+        }
+        return sb.toString();
+    }
+
+    /** 生成用户名: prefix + 序号 + 随机后缀 — 对应 generate_username */
+    public static String generateUsername(String prefix, int index, int suffixLen) {
+        String suffixCharset = SAFE_LOWERCASE + SAFE_DIGITS;
+        StringBuilder suffix = new StringBuilder();
+        for (int i = 0; i < suffixLen; i++) {
+            suffix.append(suffixCharset.charAt(RANDOM.nextInt(suffixCharset.length())));
+        }
+        return prefix + String.format("%03d", index) + suffix;
+    }
+
+    /** 获取未分配账号的报名记录（增量生成用）— 对应 get_unassigned_registrations */
+    public List<Registration> getUnassignedRegistrations(Long formId, Long batchId) {
+        List<Long> assignedIds = accounts.findNonAbandonedRegistrationIdsByBatchId(batchId);
+        List<Registration> all = registrations.findByFormIdOrderByIdAsc(formId);
+        List<Registration> result = new ArrayList<>();
+        for (Registration r : all) {
+            if (!assignedIds.contains(r.getId())) {
+                result.add(r);
+            }
+        }
+        return result;
+    }
+
+    /** 为每个 registration 生成 username + password — 对应 generate_accounts_for_batch */
+    @Transactional
+    public List<Account> generateAccountsForBatch(AccountBatch batch, List<Registration> regs) {
+        long existingCount = accounts.countByBatchId(batch.getId());
+        List<Account> generated = new ArrayList<>();
+        int i = 1;
+        for (Registration reg : regs) {
+            long idx = existingCount + i;
+            String displayName = "";
+            if (reg.getData() != null && !reg.getData().isEmpty()) {
+                displayName = String.valueOf(reg.getData().values().iterator().next());
+            }
+            Account acc = new Account();
+            acc.setBatchId(batch.getId());
+            acc.setRegistrationId(reg.getId());
+            acc.setUsername(generateUsername(batch.getPrefix(), (int) idx, 3));
+            acc.setPassword(generatePassword(batch.getPasswordLength()));
+            acc.setDisplayName(displayName);
+            acc.setStatus("pending");
+            generated.add(accounts.save(acc));
+            i++;
+        }
+        return generated;
+    }
+}

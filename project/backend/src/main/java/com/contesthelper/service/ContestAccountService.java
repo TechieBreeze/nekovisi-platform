@@ -1,0 +1,226 @@
+package com.contesthelper.service;
+
+import com.contesthelper.model.*;
+import com.contesthelper.repository.*;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.time.LocalDateTime;
+import java.util.*;
+
+/**
+ * 比赛账号生成服务 — 对应 services/contest_account.py。
+ * 为报名选手生成带前缀的账号（正赛 + 热身赛两套）。
+ */
+@Service
+public class ContestAccountService {
+
+    private final ContestRepository contests;
+    private final RegistrationFormRepository forms;
+    private final RegistrationRepository registrations;
+    private final SeatAssignmentRepository seatAssignments;
+    private final ContestAccountRepository contestAccounts;
+
+    public ContestAccountService(ContestRepository contests,
+                                 RegistrationFormRepository forms,
+                                 RegistrationRepository registrations,
+                                 SeatAssignmentRepository seatAssignments,
+                                 ContestAccountRepository contestAccounts) {
+        this.contests = contests;
+        this.forms = forms;
+        this.registrations = registrations;
+        this.seatAssignments = seatAssignments;
+        this.contestAccounts = contestAccounts;
+    }
+
+    /**
+     * 获取已有账号的最大序号（用于续接）— 对应 get_max_account_index。
+     * 从 username 中解析序号，格式为 {prefix}{序号:03d}。
+     */
+    public int getMaxAccountIndex(Long contestId, String prefix) {
+        int maxIndex = 0;
+        int prefixLen = prefix.length();
+        for (ContestAccount acc : contestAccounts.findByContestId(contestId)) {
+            String username = acc.getUsername();
+            if (username != null && username.startsWith(prefix)) {
+                try {
+                    int idx = Integer.parseInt(username.substring(prefixLen));
+                    if (idx > maxIndex) {
+                        maxIndex = idx;
+                    }
+                } catch (NumberFormatException | IndexOutOfBoundsException e) {
+                    // 跳过无法解析的序号
+                }
+            }
+        }
+        return maxIndex;
+    }
+
+    /**
+     * 获取未生成指定类型账号的报名选手（不依赖座位分配）— 对应 get_ungenerated_registrations。
+     */
+    public List<Registration> getUngeneratedRegistrations(Long contestId, Long formId, String accountType) {
+        // 已生成该类型账号的 registration_id 集合
+        Set<Long> generatedRegIds =
+                new HashSet<>(contestAccounts.findRegistrationIdsByContestIdAndAccountType(contestId, accountType));
+        // 获取该报名表的所有报名记录
+        List<Registration> registrations = this.registrations.findByFormIdOrderByIdAsc(formId);
+        List<Registration> result = new ArrayList<>();
+        for (Registration r : registrations) {
+            if (!generatedRegIds.contains(r.getId())) {
+                result.add(r);
+            }
+        }
+        return result;
+    }
+
+    /**
+     * 从报名数据中按字段 key 或 label 提取值 — 对应 extract_field。
+     * formFields 格式: [{"key": "name", "label": "姓名"}, ...]，data 格式: {"name": "张三", ...}。
+     */
+    public static String extractField(Map<String, Object> data, List<Map<String, Object>> formFields, String fieldName) {
+        for (Map<String, Object> field : formFields) {
+            Object label = field.get("label");
+            Object key = field.get("key");
+            if (fieldName.equals(String.valueOf(label)) || fieldName.equals(String.valueOf(key))) {
+                Object v = data.get(String.valueOf(key));
+                return v == null ? "" : String.valueOf(v);
+            }
+        }
+        return "";
+    }
+
+    /**
+     * 为比赛中已分配座位但未生成账号的选手生成两套账号 — 对应 generate_contest_accounts。
+     *
+     * <p>- 正赛账号：用户名 {prefix}{序号:03d}，密码随机生成
+     * <p>- 热身赛账号：用户名 {prefix}w{序号:03d}，密码=用户名
+     *
+     * <p>两套独立检测，已有正赛账号但没有热身赛的选手也会补生成热身赛账号。
+     *
+     * @return {"generated_count": int, "errors": list[str]}
+     */
+    @Transactional
+    public Map<String, Object> generateContestAccounts(Long contestId) {
+        Contest contest = contests.findById(contestId).orElse(null);
+        if (contest == null) {
+            return result(0, List.of("比赛不存在"));
+        }
+
+        // 获取报名表字段定义（用于提取学校和姓名）
+        RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
+        if (form == null) {
+            return result(0, List.of("关联的报名表不存在"));
+        }
+
+        List<Map<String, Object>> formFields = castFieldList(form.getFields());
+        List<String> errors = new ArrayList<>();
+        int totalGenerated = 0;
+
+        // 预查询座位分配映射（registration_id → SeatAssignment）
+        Map<Long, SeatAssignment> seatMap = new HashMap<>();
+        for (SeatAssignment sa : seatAssignments.findByContestIdAndRegistrationIdIsNotNull(contestId)) {
+            seatMap.put(sa.getRegistrationId(), sa);
+        }
+
+        // --- 生成正赛账号 ---
+        String contestPrefix = contest.getPrefix();
+        int contestMax = getMaxAccountIndex(contestId, contestPrefix);
+        List<Registration> ungeneratedContest =
+                getUngeneratedRegistrations(contestId, contest.getFormId(), "contest");
+
+        int counter = contestMax + 1;
+        for (Registration registration : ungeneratedContest) {
+            String displayName = buildDisplayName(registration.getData() == null ? new HashMap<>() : registration.getData(), formFields);
+            String username = String.format("%s%03d", contestPrefix, counter);
+
+            // 关联座位分配（如果有）
+            SeatAssignment seatAssignment = seatMap.get(registration.getId());
+
+            ContestAccount acc = ContestAccount.builder()
+                    .contestId(contestId)
+                    .registrationId(registration.getId())
+                    .seatAssignmentId(seatAssignment == null ? null : seatAssignment.getId())
+                    .accountType("contest")
+                    .username(username)
+                    .password(AccountGenerator.generatePassword(contest.getPasswordLength() == null ? 10 : contest.getPasswordLength()))
+                    .displayName(displayName)
+                    .pushStatus("pending")
+                    .createdAt(LocalDateTime.now())
+                    .build();
+            contestAccounts.save(acc);
+            totalGenerated++;
+            counter++;
+        }
+
+        // --- 生成热身赛账号 ---
+        String warmupPrefix = contest.getPrefix() + "-";
+        int warmupMax = getMaxAccountIndex(contestId, warmupPrefix);
+        List<Registration> ungeneratedWarmup =
+                getUngeneratedRegistrations(contestId, contest.getFormId(), "warmup");
+
+        counter = warmupMax + 1;
+        for (Registration registration : ungeneratedWarmup) {
+            String displayName = buildDisplayName(registration.getData() == null ? new HashMap<>() : registration.getData(), formFields);
+            String username = String.format("%s%03d", warmupPrefix, counter);
+
+            SeatAssignment seatAssignment = seatMap.get(registration.getId());
+
+            ContestAccount acc = ContestAccount.builder()
+                    .contestId(contestId)
+                    .registrationId(registration.getId())
+                    .seatAssignmentId(seatAssignment == null ? null : seatAssignment.getId())
+                    .accountType("warmup")
+                    .username(username)
+                    .password(username)
+                    .displayName(displayName)
+                    .pushStatus("pending")
+                    .createdAt(LocalDateTime.now())
+                    .build();
+            contestAccounts.save(acc);
+            totalGenerated++;
+            counter++;
+        }
+
+        return result(totalGenerated, errors);
+    }
+
+    /** 从报名数据构建 display_name — 对应 _build_display_name */
+    private String buildDisplayName(Map<String, Object> regData, List<Map<String, Object>> formFields) {
+        String school = extractField(regData, formFields, "学校");
+        String name = extractField(regData, formFields, "姓名");
+
+        if (!school.isEmpty() && !name.isEmpty()) {
+            return school + "-" + name;
+        } else if (!name.isEmpty()) {
+            return name;
+        } else if (!school.isEmpty()) {
+            return school;
+        } else {
+            List<Object> values = new ArrayList<>(regData.values());
+            return values.isEmpty() ? "" : String.valueOf(values.get(0));
+        }
+    }
+
+    /** 将 JSON 存储的字段定义（List<Object> of Map）转为 List<Map<String,Object>> */
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> castFieldList(List<Object> fields) {
+        if (fields == null) {
+            return List.of();
+        }
+        List<Map<String, Object>> out = new ArrayList<>();
+        for (Object o : fields) {
+            if (o instanceof Map) {
+                out.add((Map<String, Object>) o);
+            }
+        }
+        return out;
+    }
+
+    private Map<String, Object> result(int generatedCount, List<String> errors) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("generated_count", generatedCount);
+        m.put("errors", errors);
+        return m;
+    }
+}

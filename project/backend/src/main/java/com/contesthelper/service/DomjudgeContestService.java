@@ -1,0 +1,305 @@
+package com.contesthelper.service;
+
+import com.contesthelper.model.Contest;
+import com.contesthelper.model.OjConfig;
+import com.contesthelper.repository.ContestRepository;
+import com.contesthelper.repository.OjConfigRepository;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+
+import java.net.http.HttpResponse;
+import java.time.*;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.util.*;
+
+/**
+ * DOMjudge 比赛创建与管理服务 — 对应 services/domjudge_contest.py。
+ *
+ * <p>主要功能：
+ * - createOrUpdateDomjudgeContest() → 创建/更新比赛
+ * - buildContestJson()              → 转换为 DOMjudge 特定的请求格式
+ * - Web 表单操作（API 不支持 PUT）  → 通过 DomjudgeWebClient 更新时间配置
+ */
+@Service
+public class DomjudgeContestService {
+
+    private static final DateTimeFormatter DJ_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
+    private static final DateTimeFormatter WEB_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+
+    private final DomjudgeClient domjudge;
+    private final DomjudgeWebClientFactory webClientFactory;
+    private final ContestRepository contests;
+    private final OjConfigRepository ojConfigs;
+    private final ObjectMapper mapper = new ObjectMapper();
+
+    public DomjudgeContestService(DomjudgeClient domjudge,
+                                  DomjudgeWebClientFactory webClientFactory,
+                                  ContestRepository contests,
+                                  OjConfigRepository ojConfigs) {
+        this.domjudge = domjudge;
+        this.webClientFactory = webClientFactory;
+        this.contests = contests;
+        this.ojConfigs = ojConfigs;
+    }
+
+    /** 将 ISO 时间字符串转为 DOMjudge 接受的格式（YYYY-MM-DDTHH:MM:SS+00:00）— 对应 _format_time_for_dj */
+    public String formatTimeForDj(String isoStr) {
+        return formatIso(isoStr, false);
+    }
+
+    /** 将 ISO 时间字符串转为 DOMjudge Web 编辑页面接受的格式（YYYY-MM-DD HH:MM:SS Asia/Shanghai）— 对应 _format_time_for_web */
+    public String formatTimeForWeb(String isoStr) {
+        return formatIso(isoStr, true);
+    }
+
+    private String formatIso(String isoStr, boolean web) {
+        if (isoStr == null || isoStr.isBlank()) {
+            return null;
+        }
+        String s = isoStr.trim().replace(' ', 'T');
+        try {
+            if (s.endsWith("Z")) {
+                OffsetDateTime dt = Instant.parse(s).atOffset(ZoneOffset.UTC);
+                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + "+00:00";
+            }
+            // 归一化 +0000 → +00:00（Java 的 OffsetDateTime 需要冒号）
+            s = s.replaceAll("([+-]\\d{2})(\\d{2})$", "$1:$2");
+            try {
+                OffsetDateTime dt = OffsetDateTime.parse(s);
+                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + dt.getOffset().getId();
+            } catch (DateTimeParseException e1) {
+                // 无时区的本地时间
+                LocalDateTime dt = LocalDateTime.parse(s);
+                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt);
+            }
+        } catch (Exception e) {
+            return isoStr;
+        }
+    }
+
+    /**
+     * 创建或更新 DOMjudge 比赛 — 对应 create_or_update_domjudge_contest。
+     *
+     * <p>- 不存在：通过 POST /api/contests 创建
+     * <p>- 已存在：通过 Web 编辑页面更新时间等配置（API 不支持 PUT）
+     *
+     * @return {"ok": true, "contest_id": str} 或 {"ok": false, "error": str}
+     */
+    public Map<String, Object> createOrUpdateDomjudgeContest(OjConfig ojConfig, Map<String, Object> contestData) {
+        String baseUrl = stripSlash(ojConfig.getBaseUrl());
+        String contestId = String.valueOf(contestData.getOrDefault("id", ""));
+
+        try {
+            // 先检查比赛是否已存在
+            if (!contestId.isEmpty() && !"null".equals(contestId)) {
+                HttpResponse<String> checkResp = domjudge.getRaw(baseUrl, ojConfig.getUsername(), ojConfig.getPassword(),
+                        "/api/contests/" + contestId, 30);
+                if (checkResp.statusCode() == 200) {
+                    // 已存在，通过 Web 更新时间配置
+                    Object cidObj = parseJson(checkResp.body()).get("cid");
+                    if (cidObj != null) {
+                        updateContestTimesViaWeb(ojConfig, Integer.parseInt(String.valueOf(cidObj)), contestData);
+                    }
+                    return Map.of("ok", true, "contest_id", contestId);
+                }
+            }
+
+            // 不存在，创建新的
+            byte[] jsonContent = mapper.writeValueAsBytes(contestData);
+            HttpResponse<String> resp = domjudge.postMultipart(baseUrl, ojConfig.getUsername(), ojConfig.getPassword(),
+                    "/api/contests", "json", "contest.json", jsonContent, "application/json", 30);
+            if (resp.statusCode() == 200 || resp.statusCode() == 201) {
+                return Map.of("ok", true, "contest_id", resp.body().trim().replaceAll("^\\s*\"|\"\\s*$", ""));
+            }
+            return Map.of("ok", false, "error", "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200));
+        } catch (Exception e) {
+            return Map.of("ok", false, "error", e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /** 通过 Web 编辑页面更新比赛的时间配置 — 对应 _update_contest_times_via_web */
+    private void updateContestTimesViaWeb(OjConfig ojConfig, int cid, Map<String, Object> contestData) {
+        // 构建需要更新的字段
+        Map<String, Object> settings = new LinkedHashMap<>();
+
+        Object startTime = contestData.get("start_time");
+        if (startTime != null && !String.valueOf(startTime).isBlank()) {
+            settings.put("starttimeString", formatTimeForWeb(String.valueOf(startTime)));
+        }
+
+        Object duration = contestData.get("duration");
+        if (duration != null && !String.valueOf(duration).isBlank()) {
+            // duration 格式: "5:00:00" → Web 表单格式: "+5:00:00"
+            String d = String.valueOf(duration);
+            settings.put("endtimeString", d.startsWith("+") ? d : "+" + d);
+        }
+
+        Object freeze = contestData.get("scoreboard_freeze_duration");
+        if (freeze != null && !String.valueOf(freeze).isBlank()) {
+            // freeze 相对于结束时间的偏移，Web 表单格式: "+4:00:00"（从开始算的 freeze 时间点）
+            String f = String.valueOf(freeze);
+            settings.put("freezetimeString", f.startsWith("+") ? f : "+" + f);
+        }
+
+        Object name = contestData.get("name");
+        if (name != null && !String.valueOf(name).isBlank()) {
+            settings.put("name", String.valueOf(name));
+        }
+
+        if (settings.isEmpty()) {
+            return;
+        }
+
+        DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
+                ojConfig.getUsername(), ojConfig.getPassword());
+        wc.updateContestSettings(cid, settings);
+    }
+
+    /**
+     * 构建 DOMjudge contest.json 数据 — 对应 build_contest_json。
+     *
+     * @param contestType "contest" 正赛, "warmup" 热身赛
+     */
+    public Map<String, Object> buildContestJson(Contest contest, String contestType) {
+        Map<String, Object> data = new LinkedHashMap<>();
+        if ("warmup".equals(contestType)) {
+            data.put("id", contest.getPrefix() + "-warmup");
+            data.put("name", contest.getName() + " - 热身赛");
+            data.put("start_time", formatTimeForDj(contest.getWarmupStartTime()));
+            data.put("duration", contest.getWarmupDuration() == null || contest.getWarmupDuration().isBlank()
+                    ? "2:00:00" : contest.getWarmupDuration());
+            data.put("public", contest.getIsPublic());
+            data.put("penalty_time", contest.getPenaltyTime());
+            data.put("process_balloons", false);
+            data.put("medals", Map.of("enabled", false));
+        } else {
+            data.put("id", contest.getPrefix());
+            data.put("name", contest.getName());
+            data.put("start_time", formatTimeForDj(contest.getStartTime()));
+            data.put("duration", contest.getDuration() == null || contest.getDuration().isBlank()
+                    ? "5:00:00" : contest.getDuration());
+            data.put("penalty_time", contest.getPenaltyTime());
+            data.put("public", contest.getIsPublic());
+            data.put("process_balloons", true);
+            data.put("medals", Map.of("enabled", false));
+            if (contest.getFreezeDuration() != null && !contest.getFreezeDuration().isBlank()) {
+                data.put("scoreboard_freeze_duration", contest.getFreezeDuration());
+            }
+        }
+
+        // 移除 None 值
+        data.entrySet().removeIf(e -> e.getValue() == null);
+        return data;
+    }
+
+    /** 获取 DOMjudge 上的比赛列表 — 对应 get_domjudge_contests */
+    public List<Object> getDomjudgeContests(OjConfig ojConfig) {
+        try {
+            HttpResponse<String> resp = domjudge.getRaw(stripSlash(ojConfig.getBaseUrl()),
+                    ojConfig.getUsername(), ojConfig.getPassword(), "/api/contests", 30);
+            if (resp.statusCode() == 200) {
+                return mapper.readValue(resp.body(), List.class);
+            }
+            return List.of();
+        } catch (Exception e) {
+            return List.of();
+        }
+    }
+
+    /**
+     * 同步比赛到 DOMjudge（创建或更新正赛 + 热身赛）— 对应 routers/contests.py 的 _sync_contest_to_oj。
+     *
+     * @return {"contest": id 或 null, "warmup": id 或 null, "errors": list[str]}
+     */
+    @Transactional
+    public Map<String, Object> syncContestToOj(Contest contest) {
+        OjConfig ojConfig = contest.getOjConfigId() == null ? null
+                : ojConfigs.findById(contest.getOjConfigId()).orElse(null);
+        if (ojConfig == null) {
+            Map<String, Object> noConfig = new LinkedHashMap<>();
+            noConfig.put("contest", null);
+            noConfig.put("warmup", null);
+            noConfig.put("errors", List.of("OJ 配置不存在"));
+            return noConfig;
+        }
+
+        Map<String, Object> results = new LinkedHashMap<>();
+        results.put("contest", null);
+        results.put("warmup", null);
+        List<String> errors = new ArrayList<>();
+        results.put("errors", errors);
+
+        // 创建/更新正赛
+        if (contest.getStartTime() != null && contest.getDuration() != null) {
+            Map<String, Object> contestData = buildContestJson(contest, "contest");
+            Map<String, Object> result = createOrUpdateDomjudgeContest(ojConfig, contestData);
+            if (Boolean.TRUE.equals(result.get("ok"))) {
+                String cid = String.valueOf(result.get("contest_id"));
+                contest.setOjContestId(cid);
+                results.put("contest", cid);
+                applyContestWebSettings(ojConfig, cid);
+            } else {
+                errors.add("正赛: " + result.get("error"));
+            }
+        }
+
+        // 创建/更新热身赛
+        if (contest.getWarmupStartTime() != null && contest.getWarmupDuration() != null) {
+            Map<String, Object> warmupData = buildContestJson(contest, "warmup");
+            Map<String, Object> result = createOrUpdateDomjudgeContest(ojConfig, warmupData);
+            if (Boolean.TRUE.equals(result.get("ok"))) {
+                String cid = String.valueOf(result.get("contest_id"));
+                contest.setOjWarmupId(cid);
+                results.put("warmup", cid);
+                applyContestWebSettings(ojConfig, cid);
+            } else {
+                errors.add("热身赛: " + result.get("error"));
+            }
+        }
+
+        contests.save(contest);
+        return results;
+    }
+
+    /** 创建比赛后通过 Web 界面设置：关闭 openToAllTeams 和 medals — 对应 _apply_contest_web_settings */
+    private void applyContestWebSettings(OjConfig ojConfig, String contestExtId) {
+        try {
+            String baseUrl = stripSlash(ojConfig.getBaseUrl());
+            HttpResponse<String> resp = domjudge.getRaw(baseUrl, ojConfig.getUsername(), ojConfig.getPassword(),
+                    "/api/v4/contests/" + contestExtId, 10);
+            if (resp.statusCode() != 200) {
+                return;
+            }
+            Object cidObj = parseJson(resp.body()).get("cid");
+            if (cidObj == null) {
+                return;
+            }
+            Map<String, Object> settings = new LinkedHashMap<>();
+            settings.put("openToAllTeams", false);
+            settings.put("medalsEnabled", false);
+            DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
+                    ojConfig.getUsername(), ojConfig.getPassword());
+            wc.updateContestSettings(Integer.parseInt(String.valueOf(cidObj)), settings);
+        } catch (Exception e) {
+            // 设置失败不影响创建
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> parseJson(String body) throws Exception {
+        return mapper.readValue(body, Map.class);
+    }
+
+    private String stripSlash(String s) {
+        return s == null ? "" : s.replaceAll("/+$", "");
+    }
+
+    private String truncate(String s, int max) {
+        if (s == null) {
+            return "";
+        }
+        return s.length() <= max ? s : s.substring(0, max);
+    }
+}

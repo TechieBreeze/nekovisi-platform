@@ -1,0 +1,26 @@
+package com.contesthelper.repository;
+
+import com.contesthelper.model.GroupRoomMapping;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.Collection;
+import java.util.List;
+
+@Repository
+public interface GroupRoomMappingRepository extends JpaRepository<GroupRoomMapping, Long> {
+    List<GroupRoomMapping> findByContestId(Long contestId);
+    void deleteByContestId(Long contestId);
+
+    @Modifying
+    @Query("DELETE FROM GroupRoomMapping g WHERE g.contestId = :contestId AND g.groupName NOT IN :activeGroups")
+    int deleteByContestIdAndGroupNameNotIn(@Param("contestId") Long contestId,
+                                           @Param("activeGroups") Collection<String> activeGroups);
+
+    /** 获取比赛去重后的分组名列表（推送期望 group 用） */
+    @Query("SELECT DISTINCT g.groupName FROM GroupRoomMapping g WHERE g.contestId = :contestId")
+    List<String> findDistinctGroupNamesByContestId(@Param("contestId") Long contestId);
+}

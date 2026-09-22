@@ -1,0 +1,51 @@
+package com.contesthelper.repository;
+
+import com.contesthelper.model.Registration;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+import java.util.Optional;
+
+@Repository
+public interface RegistrationRepository extends JpaRepository<Registration, Long> {
+    List<Registration> findByFormIdOrderByIdAsc(Long formId);
+    List<Registration> findByFormIdAndSourceOrderByIdAsc(Long formId, String source);
+    long countByFormId(Long formId);
+    Optional<Registration> findByFormIdAndId(Long formId, Long id);
+
+    @Query("SELECT DISTINCT r.source FROM Registration r WHERE r.formId = :formId AND r.source <> ''")
+    List<String> findDistinctNonEmptySourceByFormId(@Param("formId") Long formId);
+
+    @Query("SELECT r.source, COUNT(r.id) FROM Registration r " +
+           "WHERE r.formId = :formId AND r.source <> '' GROUP BY r.source")
+    List<Object[]> sourceCountRows(@Param("formId") Long formId);
+
+    default Map<String, Object> countBySource(Long formId) {
+        Map<String, Object> m = new HashMap<>();
+        for (Object[] row : sourceCountRows(formId)) {
+            m.put(String.valueOf(row[0]), row[1]);
+        }
+        return m;
+    }
+
+    @Query("SELECT r.id FROM Registration r WHERE r.formId = :formId AND r.source = :source")
+    List<Long> findIdsByFormIdAndSource(@Param("formId") Long formId, @Param("source") String source);
+
+    @Query("SELECT r.id FROM Registration r WHERE r.formId = :formId AND r.source IN :sources")
+    List<Long> findIdsByFormIdAndSourceIn(@Param("formId") Long formId, @Param("sources") List<String> sources);
+
+    @Modifying
+    void deleteByFormId(Long formId);
+
+    @Modifying
+    int deleteByFormIdAndSource(Long formId, String source);
+
+    @Modifying
+    int deleteByFormIdAndIdIn(Long formId, List<Long> ids);
+}

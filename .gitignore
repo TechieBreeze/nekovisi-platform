@@ -38,6 +38,8 @@ ENV/
 # --- Databases / uploads ---
 *.sqlite
 *.sqlite3
+*.sqlite-shm
+*.sqlite-wal
 *.db
 uploads/
 exports/

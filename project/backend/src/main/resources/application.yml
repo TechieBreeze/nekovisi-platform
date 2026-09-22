@@ -1,0 +1,36 @@
+server:
+  port: 8800
+
+spring:
+  application:
+    name: contesthelper-backend
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:contesthelper}
+    username: ${DB_USER:contesthelper}
+    password: ${DB_PASSWORD:contesthelper}
+    hikari:
+      maximum-pool-size: 10
+  jpa:
+    hibernate:
+      ddl-auto: update
+    open-in-view: false
+    properties:
+      hibernate:
+        jdbc:
+          time_zone: UTC
+  jackson:
+    time-zone: UTC
+    property-naming-strategy: SNAKE_CASE
+    serialization:
+      write-dates-as-timestamps: false
+
+contesthelper:
+  # 数据目录（可写，用户数据）— 对应 Python get_data_dir()
+  data-dir: ${CONTESTHELPER_DATA_DIR:${user.dir}/data}
+  # 是否开发模式 — 对应 Python IS_DEV
+  is-dev: ${CONTESTHELPER_IS_DEV:true}
+
+logging:
+  level:
+    root: info
+    com.contesthelper: info

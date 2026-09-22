@@ -1,0 +1,35 @@
+package com.contesthelper.repository;
+
+import com.contesthelper.model.SeatAssignment;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+import org.springframework.stereotype.Repository;
+
+import java.util.Collection;
+import java.util.List;
+
+@Repository
+public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, Long> {
+    List<SeatAssignment> findByContestId(Long contestId);
+    List<SeatAssignment> findByContestIdAndRegistrationIdIsNotNull(Long contestId);
+    void deleteByContestId(Long contestId);
+
+    /** 获取某比赛已分配座位的 registration_id 集合（排除空值） */
+    @Query("SELECT sa.registrationId FROM SeatAssignment sa WHERE sa.contestId = :contestId AND sa.registrationId IS NOT NULL")
+    List<Long> findRegistrationIdsByContestId(@Param("contestId") Long contestId);
+
+    /** 获取某比赛已占用的 seat_id 集合（排除空值） */
+    @Query("SELECT sa.seatId FROM SeatAssignment sa WHERE sa.contestId = :contestId AND sa.seatId IS NOT NULL")
+    List<Long> findSeatIdsByContestId(@Param("contestId") Long contestId);
+
+    @Query("SELECT COUNT(sa) FROM SeatAssignment sa JOIN Contest c ON c.id = sa.contestId " +
+           "WHERE sa.seatId IN :seatIds AND c.status IN ('preparing','running')")
+    long countActiveBySeatIds(@Param("seatIds") Collection<Long> seatIds);
+
+    @Modifying
+    @Query("DELETE FROM SeatAssignment sa WHERE sa.contestId IN :contestIds AND sa.registrationId IN :registrationIds")
+    int deleteByContestIdInAndRegistrationIdIn(@Param("contestIds") List<Long> contestIds,
+                                               @Param("registrationIds") List<Long> registrationIds);
+}

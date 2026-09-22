@@ -1,0 +1,762 @@
+package com.contesthelper.service;
+
+import com.contesthelper.config.AppProperties;
+import com.contesthelper.model.Contest;
+import com.contesthelper.model.OjConfig;
+import com.contesthelper.repository.ContestRepository;
+import com.contesthelper.repository.OjConfigRepository;
+import com.fasterxml.jackson.core.JsonProcessingException;
+import com.fasterxml.jackson.databind.ObjectMapper;
+import lombok.AllArgsConstructor;
+import lombok.Builder;
+import lombok.Getter;
+import lombok.NoArgsConstructor;
+import lombok.Setter;
+import org.springframework.stereotype.Service;
+
+import java.io.IOException;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
+import java.time.Duration;
+import java.time.LocalDate;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneOffset;
+import java.time.format.DateTimeFormatter;
+import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoUnit;
+import java.util.ArrayList;
+import java.util.Comparator;
+import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+import java.util.Set;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
+import java.util.stream.Collectors;
+
+/**
+ * Event Feed 生成服务 — 生成 ICPC Contest API 标准的 NDJSON event feed 文件。
+ *
+ * 从 OJ 适配器拉取数据，生成 Resolver 可读的 NDJSON event feed。
+ * 输出路径：data/{contest_id}/resolver/event-feed.ndjson
+ * 对应 Python services/event_feed.py。
+ */
+@Service
+public class EventFeedService {
+
+    /** JSON 序列化器：紧凑、UTF-8 原始输出 — 对应 json.dumps(..., ensure_ascii=False, separators=(",", ":")) */
+    private static final ObjectMapper MAPPER = new ObjectMapper();
+
+    /** ISO-8601 秒级格式化（固定数值时区偏移，如 +08:00）— 对应 _format_iso_datetime */
+    private static final DateTimeFormatter ISO_SECONDS = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ssxxx");
+
+    /** 无时区时间默认使用的时区偏移（+08:00）— 对应 timezone(timedelta(hours=8)) */
+    private static final ZoneOffset CN_OFFSET = ZoneOffset.ofHours(8);
+
+    /** 相对时间规范化正则 — 对应 _parse_reltime_to_timedelta 中的 re.match */
+    private static final Pattern RELTIME_PATTERN = Pattern.compile("(\\d+):(\\d{2}):(\\d{2})\\.(\\d{3})");
+
+    private final AppProperties props;
+    private final ContestRepository contestRepository;
+    private final OjConfigRepository ojConfigRepository;
+    private final OjScoreboardFactory adapterFactory;
+
+    public EventFeedService(AppProperties props, ContestRepository contestRepository,
+                            OjConfigRepository ojConfigRepository, OjScoreboardFactory adapterFactory) {
+        this.props = props;
+        this.contestRepository = contestRepository;
+        this.ojConfigRepository = ojConfigRepository;
+        this.adapterFactory = adapterFactory;
+    }
+
+    // ==================== 数据结构 ====================
+
+    /** write_event_feed 的返回结果 — 对应 EventFeedBuildResult dataclass */
+    @Getter
+    @Setter
+    @NoArgsConstructor
+    @AllArgsConstructor
+    @Builder
+    public static class EventFeedBuildResult {
+        private Path path;
+        private String content = "";
+        private List<String> warnings = new ArrayList<>();
+        private boolean testMode = false;
+        private boolean finalizedSnapshot = false;
+        private String finalizedSource = ""; // "oj_state" | "user_confirmed_snapshot" | "test_only"
+        private int discardedUnjudgedCount = 0;
+    }
+
+    /** render_event_feed 的轻量返回类型：仅返回生成的文本与派生元数据 — 对应 RenderResult dataclass */
+    public record RenderResult(String content, List<String> warnings, boolean testMode,
+                               boolean finalizedSnapshot, String finalizedSource,
+                               int discardedUnjudgedCount) {
+        public RenderResult {
+            if (warnings == null) {
+                warnings = List.of();
+            }
+        }
+    }
+
+    /** _build_event_feed_content 的返回载体 — 对应 Python 元组 (content, result) */
+    private record BuildOutcome(String content, EventFeedBuildResult result) {
+    }
+
+    // ==================== 时间辅助函数 ====================
+
+    /**
+     * 规范化相对时间为 H:MM:SS.sss 格式 — 对应 _normalize_reltime。
+     * 输入 "5:00:00" → "5:00:00.000"；输入 "1:23:45.123" → "1:23:45.123"；输入 null/空 → "0:00:00.000"。
+     */
+    static String normalizeReltime(String t) {
+        if (t == null || t.isBlank()) {
+            return "0:00:00.000";
+        }
+        String s = t.strip();
+        // 分离毫秒部分
+        String mainPart;
+        String msPart;
+        int dotIdx = s.lastIndexOf('.');
+        if (dotIdx >= 0) {
+            mainPart = s.substring(0, dotIdx);
+            String ms = s.substring(dotIdx + 1);
+            // 补齐到 3 位（对应 ms_part[:3].ljust(3, "0")）
+            if (ms.length() >= 3) {
+                msPart = ms.substring(0, 3);
+            } else {
+                StringBuilder sb = new StringBuilder(ms);
+                while (sb.length() < 3) {
+                    sb.append('0');
+                }
+                msPart = sb.toString();
+            }
+        } else {
+            mainPart = s;
+            msPart = "000";
+        }
+
+        String[] parts = mainPart.split(":");
+        if (parts.length == 3) {
+            return String.format("%d:%02d:%02d.%s", parseLenientInt(parts[0]),
+                    parseLenientInt(parts[1]), parseLenientInt(parts[2]), msPart);
+        } else if (parts.length == 2) {
+            return String.format("%d:%02d:00.%s", parseLenientInt(parts[0]),
+                    parseLenientInt(parts[1]), msPart);
+        }
+        return "0:00:00.000";
+    }
+
+    /** 将 H:MM:SS.sss 格式的相对时间解析为 Duration — 对应 _parse_reltime_to_timedelta */
+    static Duration parseReltimeToDuration(String t) {
+        String normalized = normalizeReltime(t);
+        Matcher m = RELTIME_PATTERN.matcher(normalized);
+        if (!m.matches()) {
+            return Duration.ZERO;
+        }
+        long h = Long.parseLong(m.group(1));
+        long min = Long.parseLong(m.group(2));
+        long sec = Long.parseLong(m.group(3));
+        long ms = Long.parseLong(m.group(4));
+        return Duration.ofHours(h).plusMinutes(min).plusSeconds(sec).plusMillis(ms);
+    }
+
+    /** 解析 ISO 8601 时间字符串为 OffsetDateTime — 对应 _parse_iso_datetime */
+    static OffsetDateTime parseIsoDatetime(String s) {
+        if (s == null || s.isBlank()) {
+            return null;
+        }
+        String v = s.strip();
+        // Python fromisoformat 兼容空格分隔，这里统一替换为 T
+        if (v.indexOf('T') < 0) {
+            v = v.replace(' ', 'T');
+        }
+        try {
+            return OffsetDateTime.parse(v);
+        } catch (DateTimeParseException e1) {
+            try {
+                return LocalDateTime.parse(v).atOffset(CN_OFFSET);
+            } catch (DateTimeParseException e2) {
+                try {
+                    return LocalDate.parse(v).atStartOfDay().atOffset(CN_OFFSET);
+                } catch (DateTimeParseException e3) {
+                    return null;
+                }
+            }
+        }
+    }
+
+    /** 格式化 datetime 为 ISO 8601 字符串（秒级，固定时区偏移）— 对应 _format_iso_datetime */
+    static String formatIsoDatetime(OffsetDateTime dt) {
+        return dt.truncatedTo(ChronoUnit.SECONDS).format(ISO_SECONDS);
+    }
+
+    /** 将 start_time（ISO 8601）+ contest_time（相对时间）→ 绝对时间字符串 — 对应 _add_time_to_datetime */
+    static String addTimeToDatetime(String startTimeStr, String contestTime) {
+        OffsetDateTime startDt = parseIsoDatetime(startTimeStr);
+        if (startDt == null) {
+            return null;
+        }
+        Duration delta = parseReltimeToDuration(contestTime);
+        return formatIsoDatetime(startDt.plus(delta));
+    }
+
+    // ==================== 内部辅助 ====================
+
+    /** 获取 OJ 配置 — 对应 _get_oj_config */
+    private OjConfig getOjConfig(Contest contest) {
+        if (contest.getOjConfigId() == null) {
+            throw new IllegalArgumentException("比赛未关联 OJ 配置");
+        }
+        return ojConfigRepository.findById(contest.getOjConfigId())
+                .orElseThrow(() -> new IllegalArgumentException("OJ 配置不存在"));
+    }
+
+    /** 获取适配器实例 — 对应 get_scoreboard_adapter */
+    private OjScoreboardBase.OjScoreboardAdapter adapterFor(OjConfig ojConfig) {
+        return adapterFactory.getScoreboardAdapter(ojConfig.getOjType());
+    }
+
+    /** 从组织名称文本派生 org id — 对应 _derive_org_id（SHA-1 hex 前 10 位） */
+    static String deriveOrgId(String orgText) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] digest = md.digest(orgText.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(String.format("%02x", b & 0xff));
+            }
+            return "org-" + sb.substring(0, 10);
+        } catch (NoSuchAlgorithmException e) {
+            throw new IllegalStateException("SHA-1 不可用", e);
+        }
+    }
+
+    /** 将 submission status 映射为 judgement_type_id — 对应 _map_status_to_judgement_type */
+    static String mapStatusToJudgementType(String status) {
+        if ("correct".equals(status)) {
+            return "AC";
+        }
+        if ("incorrect".equals(status)) {
+            return "WA";
+        }
+        return null;
+    }
+
+    // ==================== 核心函数 ====================
+
+    /** 生成 ICPC Contest API 标准的 NDJSON event feed 文件 — 对应 write_event_feed */
+    public EventFeedBuildResult writeEventFeed(Long contestId, boolean testMode,
+                                               List<Map<String, Object>> groups,
+                                               Map<String, String> teamGroups,
+                                               List<Map<String, Object>> awards,
+                                               List<OjScoreboardBase.SubmissionRun> mockSubmissions,
+                                               OjScoreboardBase.RawScoreboardData rawScoreboard) {
+        BuildOutcome out = buildEventFeedContent(contestId, testMode, groups, teamGroups,
+                awards, mockSubmissions, rawScoreboard);
+
+        Path outputDir = props.dataDirPath().resolve(String.valueOf(contestId)).resolve("resolver");
+        try {
+            Files.createDirectories(outputDir);
+        } catch (IOException e) {
+            throw new RuntimeException("创建 event feed 目录失败: " + outputDir, e);
+        }
+        Path outputPath = outputDir.resolve("event-feed.ndjson");
+        try {
+            Files.writeString(outputPath, out.content(), StandardCharsets.UTF_8);
+        } catch (IOException e) {
+            throw new RuntimeException("写入 event feed 失败: " + outputPath, e);
+        }
+        out.result().setPath(outputPath);
+        return out.result();
+    }
+
+    /** 生成 event feed NDJSON 文本与派生元数据，不写盘 — 对应 render_event_feed */
+    public RenderResult renderEventFeed(Long contestId, boolean testMode,
+                                        List<Map<String, Object>> groups,
+                                        Map<String, String> teamGroups,
+                                        List<Map<String, Object>> awards,
+                                        List<OjScoreboardBase.SubmissionRun> mockSubmissions,
+                                        OjScoreboardBase.RawScoreboardData rawScoreboard) {
+        BuildOutcome out = buildEventFeedContent(contestId, testMode, groups, teamGroups,
+                awards, mockSubmissions, rawScoreboard);
+        EventFeedBuildResult result = out.result();
+        return new RenderResult(
+                out.content(),
+                List.copyOf(result.getWarnings()),
+                result.isTestMode(),
+                result.isFinalizedSnapshot(),
+                result.getFinalizedSource(),
+                result.getDiscardedUnjudgedCount());
+    }
+
+    /**
+     * 控制器便捷重载：给定已拉取的 raw scoreboard，渲染 event feed 文本与元数据。
+     * 返回 Map（key 与 Python RenderResult 字段一致），供上层直接读取 content / warnings。
+     */
+    public Map<String, Object> renderEventFeed(Long contestId, OjScoreboardBase.RawScoreboardData raw) {
+        RenderResult r = renderEventFeed(contestId, false, null, null, null, null, raw);
+        Map<String, Object> m = new LinkedHashMap<>();
+        m.put("content", r.content());
+        m.put("warnings", r.warnings());
+        m.put("test_mode", r.testMode());
+        m.put("finalized_snapshot", r.finalizedSnapshot());
+        m.put("finalized_source", r.finalizedSource());
+        m.put("discarded_unjudged_count", r.discardedUnjudgedCount());
+        return m;
+    }
+
+    /**
+     * 构建 event feed NDJSON 文本与 build 过程产生的元数据，不落盘 — 对应 _build_event_feed_content。
+     * 被 writeEventFeed / renderEventFeed 共享；对事件流生成逻辑的任何修改都必须保证两条调用路径产出完全一致。
+     */
+    private BuildOutcome buildEventFeedContent(Long contestId, boolean testMode,
+                                               List<Map<String, Object>> groups,
+                                               Map<String, String> teamGroups,
+                                               List<Map<String, Object>> awards,
+                                               List<OjScoreboardBase.SubmissionRun> mockSubmissions,
+                                               OjScoreboardBase.RawScoreboardData rawScoreboard) {
+        EventFeedBuildResult result = EventFeedBuildResult.builder().testMode(testMode).build();
+        List<String> events = new ArrayList<>();
+
+        // 1. 查询本地 Contest 和 OJ 配置
+        Contest contest = contestRepository.findById(contestId)
+                .orElseThrow(() -> new IllegalArgumentException("比赛不存在"));
+        if (contest.getOjContestId() == null || contest.getOjContestId().isBlank()) {
+            throw new IllegalArgumentException("比赛未关联 OJ 比赛 ID");
+        }
+        OjConfig ojConfig = getOjConfig(contest);
+        OjScoreboardBase.OjScoreboardAdapter adapter = adapterFor(ojConfig);
+
+        // 2. 通过适配器获取 scoreboard（或使用外部传入的数据）
+        OjScoreboardBase.RawScoreboardData raw;
+        if (rawScoreboard != null) {
+            raw = rawScoreboard;
+        } else {
+            raw = adapter.fetchScoreboard(ojConfig.getBaseUrl(), ojConfig.getUsername(),
+                    ojConfig.getPassword(), contest.getOjContestId(), false);
+        }
+
+        // 3. 通过适配器获取 submissions（或使用外部传入的 mock 数据）
+        List<OjScoreboardBase.SubmissionRun> submissions;
+        if (mockSubmissions != null) {
+            submissions = mockSubmissions;
+        } else {
+            submissions = adapter.fetchSubmissions(ojConfig.getBaseUrl(), ojConfig.getUsername(),
+                    ojConfig.getPassword(), contest.getOjContestId());
+        }
+
+        // 4. 获取 organizations 和 judgement-types
+        List<Map<String, Object>> organizations = adapter.fetchOrganizations(
+                ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword(), contest.getOjContestId());
+        List<Map<String, Object>> judgementTypes = adapter.fetchJudgementTypes(
+                ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword(), contest.getOjContestId());
+
+        // 5. 获取 state
+        Map<String, Object> ojState = adapter.fetchState(
+                ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword(), contest.getOjContestId());
+
+        // --- 生成事件 ---
+
+        // EVENT 1: contest
+        String durationStr = normalizeReltime(contest.getDuration());
+        String freezeStr = normalizeReltime(contest.getFreezeDuration());
+        Map<String, Object> contestData = linkedMap(
+                "id", contest.getOjContestId(),
+                "name", contest.getName(),
+                "duration", durationStr,
+                "scoreboard_freeze_duration", freezeStr,
+                "penalty_time", contest.getPenaltyTime());
+        events.add(makeEvent("contest", null, contestData));
+
+        // EVENT 2: state
+        Map<String, Object> stateData = buildStateData(contest, ojState, raw.state(), testMode, result);
+        if (stateData == null) {
+            // 硬失败：正式模式下无法确定 finalized
+            throw new IllegalArgumentException("无法确定比赛 finalized 状态，请确认比赛已结束或使用测试模式");
+        }
+        events.add(makeEvent("state", null, stateData));
+
+        // EVENT 3: judgement-types
+        for (Map<String, Object> jt : judgementTypes) {
+            events.add(makeEvent("judgement-types", String.valueOf(jt.get("id")), jt));
+        }
+
+        // EVENT 4: languages（固定 unknown）
+        Map<String, Object> langData = linkedMap(
+                "id", "unknown",
+                "name", "Unknown",
+                "extensions", List.of());
+        events.add(makeEvent("languages", "unknown", langData));
+
+        // EVENT 5: organizations
+        Map<String, String> orgIdMap = buildOrganizations(events, organizations, raw.teams());
+
+        // EVENT 5.5: groups（可选，在 organizations 之后、problems 之前）
+        if (groups != null) {
+            for (Map<String, Object> grp : groups) {
+                events.add(makeEvent("groups", String.valueOf(grp.get("id")),
+                        linkedMap("id", grp.get("id"), "name", grp.get("name"))));
+            }
+        }
+
+        // EVENT 6: problems
+        int ordinal = 1;
+        for (OjScoreboardBase.ScoreboardProblem prob : raw.problems()) {
+            events.add(makeEvent("problems", prob.label(),
+                    linkedMap("id", prob.label(), "label", prob.label(),
+                            "name", prob.name(), "ordinal", ordinal)));
+            ordinal++;
+        }
+
+        // EVENT 7: teams
+        for (Map.Entry<String, OjScoreboardBase.ScoreboardTeam> entry : raw.teams().entrySet()) {
+            String tid = entry.getKey();
+            OjScoreboardBase.ScoreboardTeam team = entry.getValue();
+            String orgId = orgIdMap.get(tid);
+            Map<String, Object> teamData = new LinkedHashMap<>();
+            teamData.put("id", tid);
+            teamData.put("name", firstNonBlank(team.name(), team.displayName(), tid));
+            teamData.put("display_name", firstNonBlank(team.displayName(), team.name(), tid));
+            teamData.put("organization_id", orgId);
+            if (teamGroups != null && teamGroups.containsKey(tid)) {
+                teamData.put("group_ids", List.of(teamGroups.get(tid)));
+            }
+            events.add(makeEvent("teams", tid, teamData));
+        }
+
+        // EVENT 8 & 9: submissions + judgements
+        buildSubmissionsAndJudgements(events, submissions, contest, raw, testMode, result);
+
+        // EVENT 10: awards（可选，在 judgements 之后）
+        if (awards != null) {
+            for (Map<String, Object> award : awards) {
+                events.add(makeEvent("awards", String.valueOf(award.get("id")),
+                        linkedMap("id", award.get("id"), "citation", award.get("citation"),
+                                "team_ids", award.get("team_ids"))));
+            }
+        }
+
+        // 7. 聚合文本（不写盘）
+        String content = String.join("\n", events) + "\n";
+        result.setContent(content);
+        return new BuildOutcome(content, result);
+    }
+
+    /** 生成单行 NDJSON 事件 — 对应 _make_event */
+    private String makeEvent(String eventType, String eventId, Map<String, Object> data) {
+        Map<String, Object> event = new LinkedHashMap<>();
+        event.put("type", eventType);
+        event.put("id", eventId);
+        event.put("op", "create");
+        event.put("data", data);
+        try {
+            return MAPPER.writeValueAsString(event);
+        } catch (JsonProcessingException e) {
+            throw new RuntimeException("序列化事件失败: " + eventType, e);
+        }
+    }
+
+    /**
+     * 构建 state 事件数据 — 对应 _build_state_data。
+     * 优先使用 OJ 返回的 state；否则从 Contest 配置推导。正式模式下若无法确定 finalized，返回 null 表示硬失败。
+     */
+    private Map<String, Object> buildStateData(Contest contest, Map<String, Object> ojState,
+                                               OjScoreboardBase.ScoreboardState scoreboardState,
+                                               boolean testMode, EventFeedBuildResult result) {
+        // 优先使用 OJ 返回的 state
+        if (ojState != null && truthy(ojState.get("finalized"))) {
+            result.setFinalizedSnapshot(true);
+            result.setFinalizedSource("oj_state");
+            return linkedMap(
+                    "started", ojState.get("started"),
+                    "frozen", ojState.get("frozen"),
+                    "ended", ojState.get("ended"),
+                    "finalized", ojState.get("finalized"));
+        }
+
+        // 尝试从 scoreboard_state 获取
+        if (scoreboardState != null && truthy(scoreboardState.finalized())) {
+            result.setFinalizedSnapshot(true);
+            result.setFinalizedSource("oj_state");
+            return linkedMap(
+                    "started", scoreboardState.started(),
+                    "frozen", scoreboardState.frozen(),
+                    "ended", scoreboardState.ended(),
+                    "finalized", scoreboardState.finalized());
+        }
+
+        // 从 Contest 配置推导
+        OffsetDateTime startDt = parseIsoDatetime(contest.getStartTime());
+        if (startDt != null) {
+            Duration durationDelta = parseReltimeToDuration(contest.getDuration());
+            Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
+
+            OffsetDateTime endedDt = startDt.plus(durationDelta);
+            OffsetDateTime frozenDt = (freezeDelta.isZero() || freezeDelta.isNegative())
+                    ? null : endedDt.minus(freezeDelta);
+            OffsetDateTime finalizedDt = endedDt.plusMinutes(1);
+
+            Map<String, Object> stateData = new LinkedHashMap<>();
+            stateData.put("started", formatIsoDatetime(startDt));
+            stateData.put("frozen", frozenDt != null ? formatIsoDatetime(frozenDt) : null);
+            stateData.put("ended", formatIsoDatetime(endedDt));
+            stateData.put("finalized", formatIsoDatetime(finalizedDt));
+            result.setFinalizedSnapshot(true);
+            result.setFinalizedSource("user_confirmed_snapshot");
+            return stateData;
+        }
+
+        // 无法推导
+        if (testMode) {
+            result.setFinalizedSnapshot(false);
+            result.setFinalizedSource("test_only");
+            // 测试模式下 state 可以不完整
+            String started = scoreboardState != null ? scoreboardState.started() : null;
+            return linkedMap("started", started, "frozen", null, "ended", null, "finalized", null);
+        }
+
+        // 正式模式硬失败
+        return null;
+    }
+
+    /** 构建 organizations 事件并返回 team_id → org_id 映射 — 对应 _build_organizations */
+    private Map<String, String> buildOrganizations(List<String> events,
+                                                   List<Map<String, Object>> organizations,
+                                                   Map<String, OjScoreboardBase.ScoreboardTeam> teams) {
+        Map<String, String> orgIdMap = new LinkedHashMap<>(); // team_id -> org_id
+
+        if (organizations != null && !organizations.isEmpty()) {
+            // DOMjudge 适配器返回了 organizations，直接使用
+            Set<String> orgSet = new LinkedHashSet<>();
+            for (Map<String, Object> org : organizations) {
+                Object idObj = org.get("id");
+                String orgId = idObj != null ? String.valueOf(idObj) : "";
+                if (!orgId.isEmpty() && !orgSet.contains(orgId)) {
+                    orgSet.add(orgId);
+                    Object nameObj = org.get("name");
+                    String name = nameObj != null ? String.valueOf(nameObj) : orgId;
+                    events.add(makeEvent("organizations", orgId,
+                            linkedMap("id", orgId, "name", name)));
+                }
+            }
+
+            // 建立 team → org 映射（从 team 的 organization 字段匹配）
+            for (Map.Entry<String, OjScoreboardBase.ScoreboardTeam> entry : teams.entrySet()) {
+                String tid = entry.getKey();
+                OjScoreboardBase.ScoreboardTeam team = entry.getValue();
+                String teamOrg = team.organization();
+                if (teamOrg != null && !teamOrg.isBlank()) {
+                    // 尝试在 organizations 中找到匹配的
+                    boolean matched = false;
+                    for (Map<String, Object> org : organizations) {
+                        String oid = String.valueOf(org.get("id"));
+                        Object nameObj = org.get("name");
+                        String oname = nameObj != null ? String.valueOf(nameObj) : null;
+                        if (oid.equals(teamOrg) || (oname != null && oname.equals(teamOrg))) {
+                            orgIdMap.put(tid, oid);
+                            matched = true;
+                            break;
+                        }
+                    }
+                    if (!matched) {
+                        // organization 字段本身可能就是 org_id
+                        orgIdMap.put(tid, teamOrg);
+                    }
+                } else {
+                    orgIdMap.put(tid, null);
+                }
+            }
+        } else {
+            // 从 teams 的 organization 文本派生
+            Map<String, String> derivedOrgs = new LinkedHashMap<>(); // org_text -> org_id
+            for (Map.Entry<String, OjScoreboardBase.ScoreboardTeam> entry : teams.entrySet()) {
+                String tid = entry.getKey();
+                OjScoreboardBase.ScoreboardTeam team = entry.getValue();
+                String orgText = (team.organization() == null ? "" : team.organization()).strip();
+                if (orgText.isEmpty()) {
+                    orgIdMap.put(tid, null);
+                    continue;
+                }
+                if (!derivedOrgs.containsKey(orgText)) {
+                    String orgId = deriveOrgId(orgText);
+                    derivedOrgs.put(orgText, orgId);
+                    events.add(makeEvent("organizations", orgId,
+                            linkedMap("id", orgId, "name", orgText)));
+                }
+                orgIdMap.put(tid, derivedOrgs.get(orgText));
+            }
+        }
+
+        return orgIdMap;
+    }
+
+    /**
+     * 生成 submissions 和 judgements 事件 — 对应 _build_submissions_and_judgements。
+     * 按 contest_time 排序。正式模式下所有 submission 必须有 judgement。
+     */
+    private void buildSubmissionsAndJudgements(List<String> events,
+                                               List<OjScoreboardBase.SubmissionRun> submissions,
+                                               Contest contest,
+                                               OjScoreboardBase.RawScoreboardData raw,
+                                               boolean testMode,
+                                               EventFeedBuildResult result) {
+        // 按 contest_time 排序（稳定排序，与 Python sorted 一致）
+        List<OjScoreboardBase.SubmissionRun> sortedSubs = new ArrayList<>(submissions);
+        sortedSubs.sort(Comparator.comparing(s -> parseReltimeToDuration(s.contestTime())));
+
+        // 校验：正式模式下检查是否有 pending
+        long pendingCount = sortedSubs.stream().filter(s -> "pending".equals(s.status())).count();
+        if (!testMode && pendingCount > 0) {
+            throw new IllegalArgumentException(
+                    "正式模式下有 " + pendingCount + " 个未判题的提交，请等待所有提交判题完成或使用测试模式");
+        }
+        result.setDiscardedUnjudgedCount((int) pendingCount);
+
+        // 建立有效 team_id 和 problem_id 集合用于引用完整性校验
+        Set<String> validTeamIds = raw.teams().keySet();
+        Set<String> validProblemIds = raw.problems().stream()
+                .map(OjScoreboardBase.ScoreboardProblem::label)
+                .collect(Collectors.toSet());
+        // 也接受 problem.id 作为有效引用（适配器可能返回 id 而非 label）
+        Map<String, String> problemIdToLabel = raw.problems().stream()
+                .collect(Collectors.toMap(OjScoreboardBase.ScoreboardProblem::id,
+                        OjScoreboardBase.ScoreboardProblem::label, (a, b) -> a, LinkedHashMap::new));
+
+        int idx = 0;
+        for (OjScoreboardBase.SubmissionRun sub : sortedSubs) {
+            int currentIdx = idx++;
+            String subIdForMsg = (sub.submissionId() == null || sub.submissionId().isBlank())
+                    ? String.valueOf(currentIdx) : sub.submissionId();
+
+            // 跳过引用不完整的 submission
+            if (!validTeamIds.contains(sub.teamId())) {
+                result.getWarnings().add("Submission " + subIdForMsg + ": team_id '" + sub.teamId()
+                        + "' 不在队伍列表中，已跳过");
+                continue;
+            }
+
+            // 规范化 problem_id（如果是 id 则映射为 label）
+            String problemId = sub.problemId();
+            if (!validProblemIds.contains(problemId)) {
+                if (problemIdToLabel.containsKey(problemId)) {
+                    problemId = problemIdToLabel.get(problemId);
+                } else {
+                    result.getWarnings().add("Submission " + subIdForMsg + ": problem_id '"
+                            + sub.problemId() + "' 不在题目列表中，已跳过");
+                    continue;
+                }
+            }
+
+            // submission id
+            String subId = (sub.submissionId() == null || sub.submissionId().isBlank())
+                    ? "sub-" + currentIdx : sub.submissionId();
+            String contestTimeStr = normalizeReltime(sub.contestTime());
+
+            // 计算绝对时间
+            String absTime = addTimeToDatetime(contest.getStartTime(), sub.contestTime());
+
+            Map<String, Object> subData = new LinkedHashMap<>();
+            subData.put("id", subId);
+            subData.put("team_id", sub.teamId());
+            subData.put("problem_id", problemId);
+            subData.put("language_id", "unknown");
+            subData.put("contest_time", contestTimeStr);
+            if (absTime != null) {
+                subData.put("time", absTime);
+            }
+            events.add(makeEvent("submissions", subId, subData));
+
+            // judgement 事件（仅为有最终 judgement 的 submission 生成）
+            if ("pending".equals(sub.status())) {
+                // 测试模式下 pending 的 submission 已写入但不生成 judgement
+                continue;
+            }
+
+            // 确定 judgement_type_id
+            String jtId = sub.judgementTypeId();
+            if (jtId == null || jtId.isBlank()) {
+                jtId = mapStatusToJudgementType(sub.status());
+            }
+            if (jtId == null || jtId.isBlank()) {
+                // 无法确定 verdict，用 status 本身作为 fallback
+                jtId = (sub.status() == null || sub.status().isBlank())
+                        ? "WA" : sub.status().toUpperCase(Locale.ROOT);
+            }
+
+            // judgement id
+            String jId = (sub.judgementId() == null || sub.judgementId().isBlank())
+                    ? "judgement-" + subId : sub.judgementId();
+
+            Map<String, Object> jData = new LinkedHashMap<>();
+            jData.put("id", jId);
+            jData.put("submission_id", subId);
+            jData.put("judgement_type_id", jtId);
+            jData.put("start_contest_time", contestTimeStr);
+            jData.put("end_contest_time", contestTimeStr);
+            if (absTime != null) {
+                jData.put("start_time", absTime);
+                jData.put("end_time", absTime);
+            }
+            events.add(makeEvent("judgements", jId, jData));
+        }
+    }
+
+    // ==================== 取值辅助 ====================
+
+    /** 宽松整型解析（容忍首尾空白）— 对应 Python int(str.strip()) */
+    private static int parseLenientInt(String s) {
+        try {
+            return Integer.parseInt(s.strip());
+        } catch (NumberFormatException e) {
+            return 0;
+        }
+    }
+
+    /** Python 真值语义（None/空串/0/空集合为假） */
+    private static boolean truthy(Object o) {
+        if (o == null) {
+            return false;
+        }
+        if (o instanceof Boolean b) {
+            return b;
+        }
+        if (o instanceof Number n) {
+            return n.doubleValue() != 0;
+        }
+        if (o instanceof String s) {
+            return !s.isBlank();
+        }
+        if (o instanceof Map<?, ?> m) {
+            return !m.isEmpty();
+        }
+        if (o instanceof java.util.Collection<?> c) {
+            return !c.isEmpty();
+        }
+        return true;
+    }
+
+    /** 返回第一个非空字符串（对应 Python "a or b or c"） */
+    private static String firstNonBlank(String... values) {
+        for (String v : values) {
+            if (v != null && !v.isBlank()) {
+                return v;
+            }
+        }
+        return values.length > 0 ? values[values.length - 1] : null;
+    }
+
+    /** 按插入顺序构建 Map（允许 null 值，key 与 Python dict 完全一致） */
+    private static Map<String, Object> linkedMap(Object... kv) {
+        Map<String, Object> m = new LinkedHashMap<>();
+        for (int i = 0; i + 1 < kv.length; i += 2) {
+            m.put(String.valueOf(kv[i]), kv[i + 1]);
+        }
+        return m;
+    }
+}
