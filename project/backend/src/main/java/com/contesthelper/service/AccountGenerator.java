@@ -69,15 +69,9 @@ public class AccountGenerator {
 
     /** 获取未分配账号的报名记录（增量生成用）— 对应 get_unassigned_registrations */
     public List<Registration> getUnassignedRegistrations(Long formId, Long batchId) {
-        List<Long> assignedIds = accounts.findNonAbandonedRegistrationIdsByBatchId(batchId);
-        List<Registration> all = registrations.findByFormIdOrderByIdAsc(formId);
-        List<Registration> result = new ArrayList<>();
-        for (Registration r : all) {
-            if (!assignedIds.contains(r.getId())) {
-                result.add(r);
-            }
-        }
-        return result;
+        return SeatAssignmentService.filterExcluded(
+                registrations.findByFormIdOrderByIdAsc(formId),
+                accounts.findNonAbandonedRegistrationIdsByBatchId(batchId));
     }
 
     /** 为每个 registration 生成 username + password — 对应 generate_accounts_for_batch */

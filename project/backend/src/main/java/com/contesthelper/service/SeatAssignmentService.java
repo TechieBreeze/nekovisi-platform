@@ -94,19 +94,29 @@ public class SeatAssignmentService {
         return allocation;
     }
 
-    /** 获取该比赛关联报名表中尚未分配座位的选手 — 对应 get_unassigned_registrations */
-    public List<Registration> getUnassignedRegistrations(Contest contest) {
-        // 已分配的 registration_id 集合
-        Set<Long> assignedIds = new HashSet<>(seatAssignments.findRegistrationIdsByContestId(contest.getId()));
-        // 查询该表单下所有报名记录
-        List<Registration> registrations = this.registrations.findByFormIdOrderByIdAsc(contest.getFormId());
+    /**
+     * 统一实现：从报名记录中过滤掉已分配（账号/座位）的记录 — 对应 Python get_unassigned_registrations。
+     * AccountGenerator 与 SeatAssignmentService 共用此过滤逻辑，避免重复实现。
+     */
+    public static List<Registration> filterExcluded(List<Registration> all, Collection<Long> excludedIds) {
+        if (all == null || all.isEmpty()) {
+            return new ArrayList<>();
+        }
+        Set<Long> excluded = excludedIds == null ? Set.of() : new HashSet<>(excludedIds);
         List<Registration> result = new ArrayList<>();
-        for (Registration r : registrations) {
-            if (!assignedIds.contains(r.getId())) {
+        for (Registration r : all) {
+            if (!excluded.contains(r.getId())) {
                 result.add(r);
             }
         }
         return result;
+    }
+
+    /** 获取该比赛关联报名表中尚未分配座位的选手 — 对应 get_unassigned_registrations */
+    public List<Registration> getUnassignedRegistrations(Contest contest) {
+        return filterExcluded(
+                registrations.findByFormIdOrderByIdAsc(contest.getFormId()),
+                seatAssignments.findRegistrationIdsByContestId(contest.getId()));
     }
 
     /** 获取某机房中尚未被该比赛占用的座位 — 对应 get_available_seats */
