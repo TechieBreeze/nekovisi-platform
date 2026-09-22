@@ -64,12 +64,60 @@ public class ToolRegistry {
                 if (id == null || id.isBlank() || "null".equals(id)) {
                     continue;
                 }
+                // 规范化 input 字段：补齐所有声明键（缺失置 null），与 Python Pydantic 序列化行为对齐
+                normalizeInputs(manifest);
                 tools.put(id, manifest);
             } catch (Exception e) {
                 System.err.println("[ToolRegistry] 跳过无效工具 " + toolDir.getName() + ": " + e.getMessage());
             }
         }
     }
+
+    /**
+     * 规范化 manifest 的 inputs：为每个 input 补齐前端 ManifestInput 声明的全部键
+     * （缺失置 null），使响应与 Python Pydantic 序列化所有声明字段的行为一致。
+     */
+    @SuppressWarnings("unchecked")
+    private void normalizeInputs(Map<String, Object> manifest) {
+        Object inputs = manifest.get("inputs");
+        if (!(inputs instanceof List<?> list)) {
+            return;
+        }
+        for (Object item : list) {
+            if (!(item instanceof Map<?, ?> raw)) {
+                continue;
+            }
+            Map<String, Object> input = new LinkedHashMap<>();
+            input.putAll((Map<String, Object>) raw);
+            for (String key : INPUT_FIELD_KEYS) {
+                input.putIfAbsent(key, null);
+            }
+            // 用规范化后的 map 替换原位置
+            int idx = ((List<Object>) list).indexOf(item);
+            if (idx >= 0) {
+                ((List<Object>) list).set(idx, input);
+            }
+        }
+        // 输出字段补齐 filename（Python ManifestOutput 声明的可选键）
+        Object outputs = manifest.get("outputs");
+        if (outputs instanceof List<?> outList) {
+            for (Object item : outList) {
+                if (item instanceof Map<?, ?> raw) {
+                    Map<String, Object> output = new LinkedHashMap<>((Map<String, Object>) raw);
+                    output.putIfAbsent("filename", null);
+                    int idx = ((List<Object>) outList).indexOf(item);
+                    if (idx >= 0) {
+                        ((List<Object>) outList).set(idx, output);
+                    }
+                }
+            }
+        }
+    }
+
+    /** 前端 ManifestInput 声明的完整字段集（含可选字段） */
+    private static final List<String> INPUT_FIELD_KEYS = List.of(
+            "name", "type", "label", "required", "default",
+            "placeholder", "description", "min", "max", "options", "accept", "rows");
 
     public List<Map<String, Object>> getAll() {
         return new ArrayList<>(tools.values());
@@ -85,7 +133,8 @@ public class ToolRegistry {
             return error("工具 '" + toolId + "' 未注册");
         }
         Path toolsDir = props.toolsDir();
-        Path handlerPath = toolsDir.resolve(toolId).resolve("handler.py").normalize().toAbsolutePath();
+        // 先 toAbsolutePath 再 normalize，确保相对数据目录下的 ".." 被正确消解
+        Path handlerPath = toolsDir.resolve(toolId).resolve("handler.py").toAbsolutePath().normalize();
         // 路径安全
         if (toolId.contains("..") || !handlerPath.startsWith(toolsDir.toAbsolutePath().normalize())) {
             return error("非法工具 ID: " + toolId);

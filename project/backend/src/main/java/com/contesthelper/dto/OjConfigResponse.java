@@ -1,8 +1,6 @@
 package com.contesthelper.dto;
 
-import jakarta.validation.constraints.NotBlank;
-import jakarta.validation.constraints.Pattern;
-import jakarta.validation.constraints.Size;
+import com.fasterxml.jackson.annotation.JsonProperty;
 import lombok.Data;
 import java.time.LocalDateTime;
 
@@ -13,6 +11,7 @@ public class OjConfigResponse {
     private String baseUrl;
     private String username;
     private String ojType;
+    @JsonProperty("is_active")
     private boolean isActive;
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

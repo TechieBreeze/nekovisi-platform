@@ -11,6 +11,7 @@ import org.apache.poi.ss.usermodel.Sheet;
 import org.apache.poi.ss.usermodel.Workbook;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.HttpStatus;
 import org.springframework.http.MediaType;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
@@ -105,13 +106,47 @@ public class RegistrationController {
 
     // ============ 辅助函数 ============
 
+    /** FieldDef 完整键集（Python FieldDef 模型声明字段，序列化时缺失置默认值） */
+    private static final List<String> FIELD_DEF_KEYS =
+            List.of("key", "label", "type", "required", "maxLength", "min", "max", "options");
+
+    /**
+     * 补齐字段定义的完整键集（缺失置默认值），与 Python FieldDef 模型序列化行为一致。
+     * 存储层（Hibernate JSON / 种子 Map）可能缺少可选键，读取时必须规范化。
+     */
+    @SuppressWarnings("unchecked")
+    private List<Object> normalizeFieldDefs(List<Object> fields) {
+        if (fields == null) {
+            return new ArrayList<>();
+        }
+        List<Object> out = new ArrayList<>(fields.size());
+        for (Object f : fields) {
+            if (f instanceof Map<?, ?> raw) {
+                Map<String, Object> m = new LinkedHashMap<>();
+                m.putAll((Map<String, Object>) raw);
+                m.putIfAbsent("key", null);
+                m.putIfAbsent("label", null);
+                m.putIfAbsent("type", null);
+                m.putIfAbsent("required", false);
+                m.putIfAbsent("maxLength", null);
+                m.putIfAbsent("min", null);
+                m.putIfAbsent("max", null);
+                m.putIfAbsent("options", null);
+                out.add(m);
+            } else {
+                out.add(f);
+            }
+        }
+        return out;
+    }
+
     @SuppressWarnings("unchecked")
     private FormResponse formToResponse(RegistrationForm form, long recordCount,
                                         List<String> sources, Map<String, Object> sourceCounts) {
         FormResponse r = new FormResponse();
         r.setId(form.getId());
         r.setName(form.getName());
-        r.setFields(form.getFields() == null ? new ArrayList<>() : new ArrayList<>(form.getFields()));
+        r.setFields(normalizeFieldDefs(form.getFields()));
         r.setSourceGroups(form.getSourceGroups() == null ? new HashMap<>() : new HashMap<>(form.getSourceGroups()));
         r.setSourceCounts(sourceCounts == null ? new HashMap<>() : sourceCounts);
         r.setCreatedAt(form.getCreatedAt());
@@ -190,6 +225,7 @@ public class RegistrationController {
     // ============ 报名表 CRUD ============
 
     @PostMapping("/forms")
+    @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public FormResponse createForm(@Valid @RequestBody FormCreate payload) {
         List<String> keys = payload.getFields().stream().map(FieldDefSchema::getKey).toList();
@@ -266,6 +302,7 @@ public class RegistrationController {
     }
 
     @PostMapping("/forms/{formId}/records")
+    @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public RegistrationResponse createRecord(@PathVariable Long formId, @Valid @RequestBody RegistrationCreate payload) {
         RegistrationForm form = forms.findById(formId)
@@ -464,7 +501,7 @@ public class RegistrationController {
             TemplateResponse r = new TemplateResponse();
             r.setId(t.getId());
             r.setName(t.getName());
-            r.setFields(t.getFields() == null ? new ArrayList<>() : new ArrayList<>(t.getFields()));
+            r.setFields(normalizeFieldDefs(t.getFields()));
             r.setBuiltin(Boolean.TRUE.equals(t.getIsBuiltin()));
             r.setCreatedAt(t.getCreatedAt());
             return r;
@@ -472,6 +509,7 @@ public class RegistrationController {
     }
 
     @PostMapping("/templates")
+    @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public TemplateResponse createTemplate(@Valid @RequestBody TemplateCreate payload) {
         FieldTemplate t = new FieldTemplate();
@@ -483,7 +521,7 @@ public class RegistrationController {
         TemplateResponse r = new TemplateResponse();
         r.setId(t.getId());
         r.setName(t.getName());
-        r.setFields(t.getFields() == null ? new ArrayList<>() : new ArrayList<>(t.getFields()));
+        r.setFields(normalizeFieldDefs(t.getFields()));
         r.setBuiltin(false);
         r.setCreatedAt(t.getCreatedAt());
         return r;
@@ -500,7 +538,7 @@ public class RegistrationController {
         TemplateResponse r = new TemplateResponse();
         r.setId(t.getId());
         r.setName(t.getName());
-        r.setFields(t.getFields() == null ? new ArrayList<>() : new ArrayList<>(t.getFields()));
+        r.setFields(normalizeFieldDefs(t.getFields()));
         r.setBuiltin(Boolean.TRUE.equals(t.getIsBuiltin()));
         r.setCreatedAt(t.getCreatedAt());
         return r;

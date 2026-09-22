@@ -42,7 +42,8 @@ public class FilesController {
             throw ApiException.badRequest("非法路径");
         }
         String rp = relativePath == null ? "" : relativePath;
-        Path resolved = baseDir.resolve(rp).normalize().toAbsolutePath();
+        // 先 toAbsolutePath 再 normalize，确保相对数据目录下的 ".." 被正确消解
+        Path resolved = baseDir.resolve(rp).toAbsolutePath().normalize();
         if (!resolved.startsWith(baseDir.toAbsolutePath().normalize())) {
             throw ApiException.badRequest("非法路径");
         }

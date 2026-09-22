@@ -44,7 +44,8 @@ public class StaticFileConfig implements WebMvcConfigurer {
         // 其余路径：直接文件或 SPA fallback 到 index.html
         registry.addResourceHandler("/**")
                 .addResourceLocations("file:" + bundle + "/")
-                .setCachePeriod(0);
+                .setCachePeriod(0)
+                .setUseLastModified(true);
     }
 
     /** SPA fallback controller：非 /api 且文件不存在的 GET 请求返回 index.html */
@@ -56,13 +57,13 @@ public class StaticFileConfig implements WebMvcConfigurer {
             this.props = props;
         }
 
-        @org.springframework.web.bind.annotation.RequestMapping(value = {"/{path:[^\\.]*}", "/{path:^(?!api|assets).*}/{sub:[^\\.]*}"})
+        @org.springframework.web.bind.annotation.RequestMapping(value = {"/{path:^(?!api|assets)[^\\.]*}", "/{path:^(?!api|assets).*}/{sub:[^\\.]*}"})
         public ResponseEntity<Resource> spaFallback(@org.springframework.web.bind.annotation.PathVariable String path) {
             if (props.isDev()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
             }
             Path bundle = props.bundleDir();
-            Path file = bundle.resolve(path == null ? "" : path).normalize().toAbsolutePath();
+            Path file = bundle.resolve(path == null ? "" : path).toAbsolutePath().normalize();
             if (!file.startsWith(bundle.toAbsolutePath().normalize())) {
                 file = bundle.resolve("index.html");
             }
@@ -74,6 +75,21 @@ public class StaticFileConfig implements WebMvcConfigurer {
                 return ResponseEntity.ok(new FileSystemResource(index));
             }
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+        }
+    }
+
+    /**
+     * /api/* 未匹配路由兜底 — 对应 FastAPI 无 SPA 兜底时的 404 语义。
+     * 生产模式下 /api/* 路径一律返回 404 JSON（不回落 index.html），
+     * 避免前端把 API 错误当作页面路由处理。
+     */
+    @org.springframework.web.bind.annotation.RestController
+    static class ApiFallbackController {
+
+        @org.springframework.web.bind.annotation.RequestMapping(value = "/api/**", method = org.springframework.web.bind.annotation.RequestMethod.GET)
+        public ResponseEntity<java.util.Map<String, String>> apiFallback() {
+            return ResponseEntity.status(HttpStatus.NOT_FOUND)
+                    .body(java.util.Map.of("detail", "资源不存在"));
         }
     }
 }

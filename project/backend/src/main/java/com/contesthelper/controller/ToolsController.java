@@ -57,7 +57,7 @@ public class ToolsController {
             throw ApiException.badRequest("非法工具 ID");
         }
         Path toolsDir = props.toolsDir();
-        Path pageFile = toolsDir.resolve(toolId).resolve("page.js").normalize().toAbsolutePath();
+        Path pageFile = toolsDir.resolve(toolId).resolve("page.js").toAbsolutePath().normalize();
         if (!Files.exists(pageFile) || !pageFile.startsWith(toolsDir.toAbsolutePath().normalize())) {
             throw ApiException.notFound("该工具没有自定义页面");
         }
