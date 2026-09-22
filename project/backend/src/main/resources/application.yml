@@ -28,8 +28,8 @@ spring:
 contesthelper:
   # 数据目录（可写，用户数据）— 对应 Python get_data_dir()
   data-dir: ${CONTESTHELPER_DATA_DIR:${user.dir}/data}
-  # 是否开发模式 — 对应 Python IS_DEV
-  is-dev: ${CONTESTHELPER_IS_DEV:true}
+  # 是否开发模式 — 对应 IS_DEV（字段名为 dev：isDev+Lombok 会生成 setDev()，bean 属性名是 dev）
+  dev: ${CONTESTHELPER_IS_DEV:true}
 
 logging:
   level:

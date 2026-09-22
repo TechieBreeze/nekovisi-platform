@@ -59,6 +59,16 @@ public class StaticFileConfig implements WebMvcConfigurer {
 
         @org.springframework.web.bind.annotation.RequestMapping(value = {"/{path:^(?!api|assets)[^\\.]*}", "/{path:^(?!api|assets).*}/{sub:[^\\.]*}"})
         public ResponseEntity<Resource> spaFallback(@org.springframework.web.bind.annotation.PathVariable String path) {
+            return serve(path);
+        }
+
+        /** 根路径 — 与 FastAPI 的 catch-all 一致，直接返回 index.html */
+        @org.springframework.web.bind.annotation.GetMapping("/")
+        public ResponseEntity<Resource> root() {
+            return serve("");
+        }
+
+        private ResponseEntity<Resource> serve(String path) {
             if (props.isDev()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
             }

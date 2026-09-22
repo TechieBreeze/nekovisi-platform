@@ -201,7 +201,7 @@ public class AccountsController {
     }
 
     @GetMapping("/accounts/batches")
-    public List<AccountBatchResponse> listBatches(@RequestParam Long formId) {
+    public List<AccountBatchResponse> listBatches(@RequestParam("form_id") Long formId) {
         List<AccountBatchResponse> out = new ArrayList<>();
         for (AccountBatch b : batches.findByFormIdOrderByCreatedAtDesc(formId)) {
             out.add(toBatchResponse(b, accounts.findByBatchIdOrderByIdAsc(b.getId())));
@@ -446,7 +446,7 @@ public class AccountsController {
 
     @GetMapping("/oj-proxy/{configId}/categories")
     public Object proxyCategories(@PathVariable Long configId,
-                                  @RequestParam(required = false) String contestId) {
+                                  @RequestParam(value = "contest_id", required = false) String contestId) {
         OjConfig c = requireConfig(configId);
         try {
             if (contestId != null && !contestId.isBlank()) {
@@ -475,7 +475,7 @@ public class AccountsController {
 
     @GetMapping("/oj-proxy/{configId}/organizations")
     public Object proxyOrganizations(@PathVariable Long configId,
-                                     @RequestParam(required = false) String contestId) {
+                                     @RequestParam(value = "contest_id", required = false) String contestId) {
         OjConfig c = requireConfig(configId);
         try {
             if (contestId != null && !contestId.isBlank()) {

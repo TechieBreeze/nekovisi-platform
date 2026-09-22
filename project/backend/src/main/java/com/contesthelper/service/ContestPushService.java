@@ -15,6 +15,7 @@ import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.repository.RegistrationRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
 import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.net.http.HttpResponse;
 import java.nio.charset.StandardCharsets;
@@ -415,6 +416,7 @@ public class ContestPushService {
         return pushContestToDomjudge(contestId, accountType, false, null);
     }
 
+    @Transactional
     public Map<String, Object> pushContestToDomjudge(Long contestId, String accountType, boolean force,
                                                      ProgressCallback progressCb) {
         Contest contest = contestRepository.findById(contestId).orElse(null);
@@ -424,7 +426,6 @@ public class ContestPushService {
 
         // 恢复上次中断的 pushing 状态账号为 pending（只恢复对应类型）
         contestAccountRepository.resetPushingToPending(contestId, accountType);
-
         if (contest.getOjConfigId() == null) {
             return simpleResult("OJ 配置不存在");
         }
@@ -1147,6 +1148,7 @@ public class ContestPushService {
      *
      * 返回: {"deleted": int, "failed": int, "errors": list[str]}
      */
+    @Transactional
     public Map<String, Object> cleanupContestEntities(Long contestId) {
         Contest contest = contestRepository.findById(contestId).orElse(null);
         if (contest == null) {
@@ -1256,7 +1258,14 @@ public class ContestPushService {
         }
 
         // --- 4. 删除 DOMjudge 上的比赛 ---
-        for (String cidExt : List.of(contest.getOjContestId(), contest.getOjWarmupId())) {
+        List<String> contestIds = new ArrayList<>();
+        if (contest.getOjContestId() != null) {
+            contestIds.add(contest.getOjContestId());
+        }
+        if (contest.getOjWarmupId() != null) {
+            contestIds.add(contest.getOjWarmupId());
+        }
+        for (String cidExt : contestIds) {
             if (cidExt == null || cidExt.isEmpty()) {
                 continue;
             }

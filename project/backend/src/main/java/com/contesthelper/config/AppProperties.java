@@ -19,7 +19,7 @@ public class AppProperties {
     private String dataDir;
 
     /** 是否开发模式 — 对应 IS_DEV */
-    private boolean isDev = true;
+    private boolean dev = true;
 
     /** 数据目录 Path */
     public Path dataDirPath() {

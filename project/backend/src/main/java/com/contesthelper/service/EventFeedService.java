@@ -85,10 +85,13 @@ public class EventFeedService {
     @Builder
     public static class EventFeedBuildResult {
         private Path path;
+        @Builder.Default
         private String content = "";
+        @Builder.Default
         private List<String> warnings = new ArrayList<>();
         private boolean testMode = false;
         private boolean finalizedSnapshot = false;
+        @Builder.Default
         private String finalizedSource = ""; // "oj_state" | "user_confirmed_snapshot" | "test_only"
         private int discardedUnjudgedCount = 0;
     }
@@ -286,9 +289,10 @@ public class EventFeedService {
         BuildOutcome out = buildEventFeedContent(contestId, testMode, groups, teamGroups,
                 awards, mockSubmissions, rawScoreboard);
         EventFeedBuildResult result = out.result();
+        List<String> warnings = result.getWarnings() == null ? List.of() : result.getWarnings();
         return new RenderResult(
                 out.content(),
-                List.copyOf(result.getWarnings()),
+                List.copyOf(warnings),
                 result.isTestMode(),
                 result.isFinalizedSnapshot(),
                 result.getFinalizedSource(),

@@ -7,7 +7,8 @@ services:
       POSTGRES_USER: contesthelper
       POSTGRES_PASSWORD: contesthelper
     ports:
-      - "5432:5432"
+      # 宿主机已有原生 postgres 占用 5432，这里映射到 5433
+      - "127.0.0.1:5433:5432"
     volumes:
       - db_data:/var/lib/postgresql/data
     healthcheck:
@@ -30,7 +31,7 @@ services:
       DB_USER: contesthelper
       DB_PASSWORD: contesthelper
       CONTESTHELPER_DATA_DIR: /app/data
-      CONTESTHELPER_IS_DEV: "0"
+      CONTESTHELPER_IS_DEV: "false"
     ports:
       - "8800:8800"
     volumes:

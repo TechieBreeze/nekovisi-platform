@@ -99,11 +99,12 @@ public class DomjudgeClient {
         }
     }
 
-    /** 通用 GET — 返回 JSON body（Map 或 List） */
+    /** 通用 GET — 返回 JSON body（Map 或 List）。path 可以是相对路径（自动拼 baseUrl）或完整 URL */
     public Object getJson(String baseUrl, String username, String password, String path, int timeoutSeconds) throws IOException, InterruptedException {
+        String uri = (path != null && (path.startsWith("http://") || path.startsWith("https://"))) ? path : baseUrl + path;
         HttpResponse<String> resp = client.send(
                 builder(baseUrl, username, password).timeout(Duration.ofSeconds(timeoutSeconds))
-                        .uri(URI.create(baseUrl + path))
+                        .uri(URI.create(uri))
                         .GET().build(),
                 HttpResponse.BodyHandlers.ofString());
         if (resp.statusCode() < 200 || resp.statusCode() >= 300) {
