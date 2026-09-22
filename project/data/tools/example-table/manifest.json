@@ -1,0 +1,24 @@
+{
+  "id": "example-table",
+  "name": "表格示例",
+  "description": "演示 table 和 text 两种输出类型",
+  "version": "1.0.0",
+  "category": "示例",
+  "icon": "table",
+  "type": "declarative",
+  "inputs": [
+    {
+      "name": "rows",
+      "type": "number",
+      "label": "生成行数",
+      "min": 1,
+      "max": 20,
+      "default": 5,
+      "required": true
+    }
+  ],
+  "outputs": [
+    { "type": "text" },
+    { "type": "table" }
+  ]
+}

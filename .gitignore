@@ -1,0 +1,56 @@
+# --- Python ---
+__pycache__/
+*.py[cod]
+*$py.class
+*.so
+.Python
+*.egg-info/
+*.egg
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.coverage
+.coverage.*
+htmlcov/
+.tox/
+.venv/
+venv/
+env/
+ENV/
+.uv-cache/
+
+# --- IDE / Editor ---
+.vscode/
+.idea/
+*.swp
+*.swo
+.DS_Store
+
+# --- Logs / runtime ---
+*.log
+*.pid
+*.seed
+*.pid.lock
+
+# --- Databases / uploads ---
+*.sqlite
+*.sqlite3
+*.db
+uploads/
+exports/
+.cache/
+.pytest_cache/
+
+# --- Local environment / secrets ---
+.env
+.env.*
+!.env.example
+
+# --- Tooling caches ---
+.eslintcache
+.stylelintcache
+.tsbuildinfo
+node_modules/
