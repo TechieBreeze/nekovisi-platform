@@ -1,0 +1,289 @@
+import { request } from './http'
+
+import type {
+  AssignSeatsResult,
+  CleanupStatus,
+  Contest,
+  ContestCreate,
+  ContestListItem,
+  ContestStatus,
+  CreateOjContestsResult,
+  ExportCheckResult,
+  FixPushResult,
+  GenerateAccountsResult,
+  GroupRoomMapping,
+  MedalConfig,
+  PushTaskStatus,
+  ScoreboardCacheResponse,
+  ScoreboardData,
+  SeatAssignmentsResponse,
+  VerifyPushResult,
+} from '@/types/contest'
+
+// ─── 比赛 CRUD ────────────────────────────────────────────────
+
+/** GET /api/contests/ */
+export function listContests(): Promise<ContestListItem[]> {
+  return request<ContestListItem[]>('/api/contests/')
+}
+
+/** GET /api/contests/{id}（完整详情，含计算字段） */
+export function getContest(id: number): Promise<Contest> {
+  return request<Contest>(`/api/contests/${id}`)
+}
+
+/** POST /api/contests/ */
+export function createContest(data: ContestCreate): Promise<Contest> {
+  return request<Contest>('/api/contests/', { method: 'POST', body: JSON.stringify(data) })
+}
+
+/** PUT /api/contests/{id}（部分字段） */
+export function updateContest(id: number, data: Record<string, unknown>): Promise<Contest> {
+  return request<Contest>(`/api/contests/${id}`, { method: 'PUT', body: JSON.stringify(data) })
+}
+
+/** DELETE /api/contests/{id} */
+export function deleteContest(id: number): Promise<void> {
+  return request<void>(`/api/contests/${id}`, { method: 'DELETE' })
+}
+
+/** PUT /api/contests/{id}/status */
+export function updateContestStatus(id: number, status: ContestStatus): Promise<Contest> {
+  return request<Contest>(`/api/contests/${id}/status`, { method: 'PUT', body: JSON.stringify({ status }) })
+}
+
+// ─── 组别-机房映射 ────────────────────────────────────────────
+
+/** PUT /api/contests/{id}/group-mappings */
+export function updateGroupMappings(id: number, mappings: GroupRoomMapping[]): Promise<Contest> {
+  return request<Contest>(`/api/contests/${id}/group-mappings`, {
+    method: 'PUT',
+    body: JSON.stringify({ mappings }),
+  })
+}
+
+// ─── 座位分配 ─────────────────────────────────────────────────
+
+/** GET /api/contests/{id}/seat-assignments */
+export function getSeatAssignments(id: number): Promise<SeatAssignmentsResponse> {
+  return request<SeatAssignmentsResponse>(`/api/contests/${id}/seat-assignments`)
+}
+
+/** POST /api/contests/{id}/assign-seats?force=&mode= */
+export function assignSeats(id: number, opts: { force?: boolean; mode?: string } = {}): Promise<AssignSeatsResult> {
+  const params = new URLSearchParams()
+  if (opts.force) params.set('force', 'true')
+  if (opts.mode) params.set('mode', opts.mode)
+  const qs = params.toString()
+  return request<AssignSeatsResult>(`/api/contests/${id}/assign-seats${qs ? `?${qs}` : ''}`, { method: 'POST' })
+}
+
+/** DELETE /api/contests/{id}/seat-assignments */
+export function clearSeatAssignments(id: number): Promise<{ ok: boolean; deleted_count: number }> {
+  return request<{ ok: boolean; deleted_count: number }>(`/api/contests/${id}/seat-assignments`, { method: 'DELETE' })
+}
+
+// ─── 账号生成 / 推送 / 核验 ───────────────────────────────────
+
+/** GET /api/contests/{id}/accounts */
+export function getContestAccounts(id: number): Promise<import('@/types/contest').ContestAccount[]> {
+  return request<import('@/types/contest').ContestAccount[]>(`/api/contests/${id}/accounts`)
+}
+
+/** POST /api/contests/{id}/generate-accounts */
+export function generateAccounts(id: number, passwordLength?: number): Promise<GenerateAccountsResult> {
+  return request<GenerateAccountsResult>(`/api/contests/${id}/generate-accounts`, {
+    method: 'POST',
+    body: JSON.stringify({ password_length: passwordLength }),
+  })
+}
+
+/** POST /api/contests/{id}/push-to-oj?account_type=&force= */
+export function pushToOj(id: number, accountType = 'all', force = false): Promise<{ ok: boolean; message: string }> {
+  const params = new URLSearchParams({ account_type: accountType })
+  if (force) params.set('force', 'true')
+  return request<{ ok: boolean; message: string }>(`/api/contests/${id}/push-to-oj?${params.toString()}`, {
+    method: 'POST',
+  })
+}
+
+/** GET /api/contests/{id}/push-status?account_type= */
+export function getPushStatus(id: number, accountType = 'all'): Promise<PushTaskStatus> {
+  return request<PushTaskStatus>(`/api/contests/${id}/push-status?account_type=${accountType}`)
+}
+
+/** GET /api/contests/{id}/verify-push?account_type= */
+export function verifyPush(id: number, accountType = 'all'): Promise<VerifyPushResult> {
+  return request<VerifyPushResult>(`/api/contests/${id}/verify-push?account_type=${accountType}`)
+}
+
+/** POST /api/contests/{id}/fix-push?account_type= */
+export function fixPush(id: number, accountType = 'all'): Promise<FixPushResult> {
+  return request<FixPushResult>(`/api/contests/${id}/fix-push?account_type=${accountType}`, { method: 'POST' })
+}
+
+// ─── 归档清理 ─────────────────────────────────────────────────
+
+/** GET /api/contests/{id}/cleanup-status */
+export function getCleanupStatus(id: number): Promise<CleanupStatus> {
+  return request<CleanupStatus>(`/api/contests/${id}/cleanup-status`)
+}
+
+/** POST /api/contests/{id}/cleanup */
+export function startCleanup(id: number): Promise<{ ok: boolean; message: string }> {
+  return request<{ ok: boolean; message: string }>(`/api/contests/${id}/cleanup`, { method: 'POST' })
+}
+
+// ─── DOMjudge 同步 ────────────────────────────────────────────
+
+/** POST /api/contests/{id}/create-oj-contests */
+export function createOjContests(id: number): Promise<CreateOjContestsResult> {
+  return request<CreateOjContestsResult>(`/api/contests/${id}/create-oj-contests`, { method: 'POST' })
+}
+
+// ─── 导出 ─────────────────────────────────────────────────────
+
+/** GET /api/contests/{id}/export-check */
+export function getExportCheck(id: number): Promise<ExportCheckResult> {
+  return request<ExportCheckResult>(`/api/contests/${id}/export-check`)
+}
+
+/** PUT /api/contests/{id}/export-fields */
+export function updateExportFields(id: number, fields: string[]): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/contests/${id}/export-fields`, {
+    method: 'PUT',
+    body: JSON.stringify(fields),
+  })
+}
+
+/** POST /api/contests/{id}/export（二进制流 → 直接触发下载） */
+export async function exportPrintTable(
+  id: number,
+  contestName: string,
+  data: { format: 'excel' | 'pdf'; fields: string[]; room_ids: number[] | null },
+): Promise<void> {
+  const res = await fetch(`/api/contests/${id}/export`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(data),
+  })
+  if (!res.ok) {
+    let detail = `${res.status} ${res.statusText}`
+    try {
+      const body = await res.json()
+      if (body.detail) detail = body.detail
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail)
+  }
+  const blob = await res.blob()
+  const ext = data.format === 'excel' ? 'xlsx' : 'pdf'
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${contestName}_打印表.${ext}`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
+// ─── 榜单 ─────────────────────────────────────────────────────
+
+/** GET /api/contests/{id}/scoreboard */
+export function getScoreboard(id: number): Promise<ScoreboardData> {
+  return request<ScoreboardData>(`/api/contests/${id}/scoreboard`)
+}
+
+/** POST /api/contests/{id}/scoreboard/fetch */
+export function fetchScoreboard(id: number): Promise<{ source: 'draft'; scoreboard: ScoreboardData; warnings: string[] }> {
+  return request<{ source: 'draft'; scoreboard: ScoreboardData; warnings: string[] }>(
+    `/api/contests/${id}/scoreboard/fetch`,
+    { method: 'POST' },
+  )
+}
+
+/** GET /api/contests/{id}/scoreboard/cache */
+export function getScoreboardCache(id: number): Promise<ScoreboardCacheResponse> {
+  return request<ScoreboardCacheResponse>(`/api/contests/${id}/scoreboard/cache`)
+}
+
+/** POST /api/contests/{id}/scoreboard/restore-last-good */
+export function restoreLastGood(id: number): Promise<{ has_last_good: boolean; scoreboard: ScoreboardData }> {
+  return request<{ has_last_good: boolean; scoreboard: ScoreboardData }>(
+    `/api/contests/${id}/scoreboard/restore-last-good`,
+    { method: 'POST' },
+  )
+}
+
+/** PUT /api/contests/{id}/medal-config */
+export function updateMedalConfig(id: number, config: MedalConfig): Promise<{ ok: boolean; medal_config: MedalConfig }> {
+  return request<{ ok: boolean; medal_config: MedalConfig }>(`/api/contests/${id}/medal-config`, {
+    method: 'PUT',
+    body: JSON.stringify(config),
+  })
+}
+
+/** POST /api/contests/{id}/mock-generate */
+export function mockGenerate(id: number): Promise<ScoreboardData & { mock: boolean }> {
+  return request<ScoreboardData & { mock: boolean }>(`/api/contests/${id}/mock-generate`, { method: 'POST' })
+}
+
+/** POST /api/contests/{id}/scoreboard/export（二进制流 → 下载） */
+export async function exportScoreboard(id: number, contestName: string, medalConfig: MedalConfig): Promise<void> {
+  const res = await fetch(`/api/contests/${id}/scoreboard/export`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ medal_config: medalConfig }),
+  })
+  if (!res.ok) {
+    let detail = `${res.status}`
+    try {
+      const b = await res.json()
+      if (b.detail) detail = b.detail
+    } catch {
+      /* ignore */
+    }
+    throw new Error(detail)
+  }
+  const blob = await res.blob()
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = `${contestName}_榜单.xlsx`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
+}
+
+// ─── Resolver / 现场操控台 ────────────────────────────────────
+
+export interface ResolverStatus {
+  running: boolean
+  ready?: boolean
+}
+
+export function getResolverStatus(id: number): Promise<ResolverStatus> {
+  return request<ResolverStatus>(`/api/contests/${id}/resolver/status`)
+}
+
+export function startResolver(id: number, payload: Record<string, unknown>): Promise<{
+  ok: boolean
+  pid: number
+  test_mode: boolean
+  warnings: string[]
+  event_feed_path: string
+}> {
+  return request(`/api/contests/${id}/resolver/start`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+export function stopResolver(id: number): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/contests/${id}/resolver/stop`, { method: 'POST' })
+}

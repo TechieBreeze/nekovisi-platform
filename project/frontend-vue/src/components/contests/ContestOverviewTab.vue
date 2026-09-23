@@ -1,0 +1,293 @@
+<script setup lang="ts">
+// 比赛详情 · 概览 Tab（05 §8.2）：信息卡 + 时间配置（InlineSaveStatus）+ 同步 DOMjudge + 组别-机房映射
+import { computed, onMounted, ref } from 'vue'
+import { CheckCircle2, Upload, XCircle } from 'lucide-vue-next'
+import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
+import { toast } from 'vue-sonner'
+
+import { createOjContests, updateContest } from '@/api/contests'
+import { getForm } from '@/api/registration'
+import { listOjConfigs } from '@/api/oj'
+import { listRooms } from '@/api/rooms'
+import { Badge } from '@/components/ui/badge'
+import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { cn } from '@/lib/utils'
+import type { Contest } from '@/types/contest'
+
+import GroupRoomMappingEditor from './GroupRoomMappingEditor.vue'
+import InlineSaveStatus, { type SaveStatus } from './InlineSaveStatus.vue'
+
+const props = defineProps<{
+  contest: Contest
+}>()
+
+const emit = defineEmits<{
+  updated: []
+}>()
+
+const formName = ref('')
+const ojName = ref('')
+const contestRooms = ref<Array<{ id: number; name: string; seat_count: number }>>([])
+const syncing = ref(false)
+const syncResult = ref<{ contest: string | null; warmup: string | null; errors: string[] } | null>(null)
+const syncPopoverOpen = ref(false)
+const saveStatus = ref<SaveStatus>('idle')
+let lastPayload: Record<string, unknown> | null = null
+let savedTimer: ReturnType<typeof setTimeout> | undefined
+
+const totalSeats = computed(() => contestRooms.value.reduce((sum, r) => sum + r.seat_count, 0))
+const pendingAssign = computed(() => Math.max(0, props.contest.registration_count - props.contest.assigned_count))
+const pendingAccount = computed(() => Math.max(0, props.contest.assigned_count - props.contest.account_count))
+const hasPending = computed(() => pendingAssign.value > 0 || pendingAccount.value > 0)
+
+const canEdit = computed(() => props.contest.status === 'preparing' || props.contest.status === 'running')
+const canSync = computed(
+  () => !!props.contest.oj_config_id && props.contest.status !== 'archived' && props.contest.status !== 'archiving',
+)
+
+onMounted(async () => {
+  try {
+    const [form, ojConfigs, rooms] = await Promise.all([getForm(props.contest.form_id), listOjConfigs(), listRooms()])
+    formName.value = form.name
+    ojName.value = ojConfigs.find((c) => c.id === props.contest.oj_config_id)?.name ?? ''
+    contestRooms.value = rooms.filter((r) => props.contest.room_ids.includes(r.id)).map((r) => ({ id: r.id, name: r.name, seat_count: r.seat_count }))
+  } catch {
+    /* 信息卡字段缺失时显示 - */
+  }
+})
+
+function parseDuration(val: string | null | undefined): { h: string; m: string } {
+  if (!val) return { h: '0', m: '0' }
+  const parts = val.split(':')
+  return { h: parts[0] || '0', m: parts[1] || '0' }
+}
+
+function toLocalDatetime(iso: string | null | undefined): string {
+  if (!iso) return ''
+  try {
+    const d = new Date(iso)
+    const pad = (n: number) => String(n).padStart(2, '0')
+    return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}T${pad(d.getHours())}:${pad(d.getMinutes())}`
+  } catch {
+    return ''
+  }
+}
+
+function markSaved() {
+  saveStatus.value = 'saved'
+  if (savedTimer) clearTimeout(savedTimer)
+  savedTimer = setTimeout(() => (saveStatus.value = 'idle'), 2000)
+}
+
+async function save(payload: Record<string, unknown>) {
+  lastPayload = payload
+  saveStatus.value = 'saving'
+  try {
+    await updateContest(props.contest.id, payload)
+    markSaved()
+    emit('updated')
+  } catch (err) {
+    saveStatus.value = 'error'
+    toast.error(`保存失败：${(err as Error).message}`)
+  }
+}
+
+function saveDuration(field: string, h: string, m: string) {
+  void save({ [field]: `${parseInt(h) || 0}:${String(parseInt(m) || 0).padStart(2, '0')}:00` })
+}
+
+function saveTime(field: string, localValue: string) {
+  void save({ [field]: localValue ? new Date(localValue).toISOString() : null })
+}
+
+function retrySave() {
+  if (lastPayload) void save(lastPayload)
+}
+
+async function handleSyncToOj() {
+  syncing.value = true
+  syncResult.value = null
+  try {
+    const res = await createOjContests(props.contest.id)
+    syncResult.value = res
+    if (res.errors.length > 0) {
+      syncPopoverOpen.value = true
+      toast.error(`部分失败：${res.errors.length} 项`)
+    } else {
+      const parts: string[] = []
+      if (res.contest) parts.push(`正赛: ${res.contest}`)
+      if (res.warmup) parts.push(`热身赛: ${res.warmup}`)
+      toast.success(parts.length > 0 ? `已创建 ${parts.join(', ')}` : '无需创建（未配置时间）')
+    }
+    emit('updated')
+  } catch (err) {
+    toast.error(`同步失败：${(err as Error).message}`)
+  } finally {
+    syncing.value = false
+  }
+}
+
+const dur = computed(() => parseDuration(props.contest.duration))
+const freeze = computed(() => parseDuration(props.contest.freeze_duration))
+const warmupDur = computed(() => parseDuration(props.contest.warmup_duration))
+
+const timeFieldClass = 'h-8 w-48 text-sm'
+const numClass = 'h-8 text-sm'
+</script>
+
+<template>
+  <div class="space-y-6">
+    <!-- 待办提示 -->
+    <div v-if="hasPending" class="flex flex-wrap gap-2">
+      <Badge variant="warning">{{ pendingAssign }} 名待分配</Badge>
+      <Badge variant="warning">{{ pendingAccount }} 名待生成账号</Badge>
+    </div>
+
+    <!-- 比赛信息 -->
+    <div class="space-y-3 rounded-lg border bg-card p-4">
+      <h3 class="text-sm font-semibold">比赛信息</h3>
+      <div class="grid grid-cols-2 gap-x-4 gap-y-2 text-sm">
+        <div><span class="text-muted-foreground">名称：</span>{{ contest.name }}</div>
+        <div><span class="text-muted-foreground">前缀：</span><span class="font-mono">{{ contest.prefix }}</span></div>
+        <div><span class="text-muted-foreground">关联报名表：</span>{{ formName || '-' }}</div>
+        <div><span class="text-muted-foreground">关联 OJ：</span>{{ ojName || '未配置' }}</div>
+        <div><span class="text-muted-foreground">机房/座位：</span>{{ contestRooms.length }} 个机房 / {{ totalSeats }} 个座位</div>
+        <div><span class="text-muted-foreground">选手数：</span>{{ contest.registration_count }}</div>
+        <div class="flex items-center gap-2">
+          <span class="text-muted-foreground">正赛 ID：</span>
+          <span v-if="contest.oj_contest_id" class="font-mono">{{ contest.oj_contest_id }}</span>
+          <span v-else class="text-muted-foreground">未创建</span>
+          <Button v-if="!contest.oj_contest_id && canSync" variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="syncing" @click="handleSyncToOj">
+            创建
+          </Button>
+        </div>
+        <div class="flex items-center gap-2">
+          <span class="text-muted-foreground">热身赛 ID：</span>
+          <span v-if="contest.oj_warmup_id" class="font-mono">{{ contest.oj_warmup_id }}</span>
+          <span v-else class="text-muted-foreground">未创建</span>
+          <Button v-if="!contest.oj_warmup_id && canSync" variant="outline" size="sm" class="h-6 px-2 text-xs" :disabled="syncing" @click="handleSyncToOj">
+            创建
+          </Button>
+        </div>
+      </div>
+    </div>
+
+    <!-- 比赛时间配置 -->
+    <div class="space-y-4 rounded-lg border bg-card p-4">
+      <div class="flex items-center justify-between">
+        <div class="flex items-center gap-3">
+          <h3 class="text-sm font-semibold">比赛时间配置</h3>
+          <InlineSaveStatus :status="saveStatus" @retry="retrySave" />
+        </div>
+        <div class="flex items-center gap-2">
+          <Button variant="outline" size="sm" class="h-7 text-xs" :disabled="syncing || !canSync" @click="handleSyncToOj">
+            <Upload class="size-3.5" />
+            {{ syncing ? '同步中...' : '同步到 DOMjudge' }}
+          </Button>
+          <!-- 同步结果 popover（部分失败时展示明细；trigger 与操作按钮分离，避免 as-child 吞掉点击） -->
+          <PopoverRoot v-model:open="syncPopoverOpen">
+            <PopoverTrigger as-child>
+              <Button
+                variant="ghost"
+                size="icon"
+                class="size-7 text-muted-foreground"
+                :aria-label="syncResult && syncResult.errors.length > 0 ? '同步失败详情' : '同步结果'"
+              >
+                <XCircle v-if="syncResult && syncResult.errors.length > 0" class="size-4 text-destructive" />
+                <CheckCircle2 v-else-if="syncResult" class="size-4 text-success" />
+                <Upload v-else class="size-4" />
+              </Button>
+            </PopoverTrigger>
+            <PopoverPortal>
+              <PopoverContent class="z-50 w-80 rounded-lg border bg-popover p-3 text-[13px] shadow-lg" side="bottom" align="end">
+                <div v-if="syncResult && syncResult.errors.length > 0" class="space-y-1.5">
+                  <p class="flex items-center gap-1.5 font-medium text-destructive">
+                    <XCircle class="size-4" /> 部分同步失败
+                  </p>
+                  <ul class="max-h-40 space-y-1 overflow-y-auto">
+                    <li v-for="(err, i) in syncResult.errors" :key="i" class="text-xs leading-relaxed text-destructive">{{ err }}</li>
+                  </ul>
+                  <p class="text-xs text-muted-foreground">成功部分：正赛 {{ syncResult.contest ?? '—' }} / 热身赛 {{ syncResult.warmup ?? '—' }}</p>
+                </div>
+                <div v-else-if="syncResult" class="flex items-center gap-1.5 text-success">
+                  <CheckCircle2 class="size-4" />
+                  正赛/热身赛已创建（ID: {{ syncResult.contest ?? '-' }} / {{ syncResult.warmup ?? '-' }}）
+                </div>
+                <div v-else class="text-muted-foreground">等待同步结果...</div>
+              </PopoverContent>
+            </PopoverPortal>
+          </PopoverRoot>
+        </div>
+      </div>
+
+      <div class="space-y-4 text-sm">
+        <!-- 正赛 -->
+        <div class="space-y-2">
+          <span class="text-xs font-semibold text-muted-foreground">正赛</span>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <Label class="text-xs">开始时间</Label>
+              <Input :value="toLocalDatetime(contest.start_time)" type="datetime-local" :class="timeFieldClass" :disabled="!canEdit" @blur="(e: Event) => saveTime('start_time', (e.target as HTMLInputElement).value)" />
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs">时长</Label>
+              <div class="flex items-center gap-1">
+                <Input :value="dur.h" class="w-14" :class="numClass" type="number" min="0" max="24" :disabled="!canEdit" @blur="(e: Event) => saveDuration('duration', (e.target as HTMLInputElement).value, dur.m)" />
+                <span class="text-xs text-muted-foreground">时</span>
+                <Input :value="dur.m" class="w-14" :class="numClass" type="number" min="0" max="59" :disabled="!canEdit" @blur="(e: Event) => saveDuration('duration', dur.h, (e.target as HTMLInputElement).value)" />
+                <span class="text-xs text-muted-foreground">分</span>
+              </div>
+            </div>
+          </div>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <Label class="text-xs">封榜时长</Label>
+              <div class="flex items-center gap-1">
+                <Input :value="freeze.h" class="w-14" :class="numClass" type="number" min="0" max="24" :disabled="!canEdit" @blur="(e: Event) => saveDuration('freeze_duration', (e.target as HTMLInputElement).value, freeze.m)" />
+                <span class="text-xs text-muted-foreground">时</span>
+                <Input :value="freeze.m" class="w-14" :class="numClass" type="number" min="0" max="59" :disabled="!canEdit" @blur="(e: Event) => saveDuration('freeze_duration', freeze.h, (e.target as HTMLInputElement).value)" />
+                <span class="text-xs text-muted-foreground">分</span>
+              </div>
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs">罚时（分钟）</Label>
+              <Input :value="contest.penalty_time" class="w-20" :class="numClass" type="number" min="0" :disabled="!canEdit" @blur="(e: Event) => save({ penalty_time: parseInt((e.target as HTMLInputElement).value) || 20 })" />
+            </div>
+          </div>
+        </div>
+
+        <!-- 热身赛 -->
+        <div class="space-y-2">
+          <span class="text-xs font-semibold text-muted-foreground">热身赛</span>
+          <div class="grid grid-cols-2 gap-3">
+            <div class="space-y-1">
+              <Label class="text-xs">开始时间</Label>
+              <Input :value="toLocalDatetime(contest.warmup_start_time)" type="datetime-local" :class="timeFieldClass" :disabled="!canEdit" @blur="(e: Event) => saveTime('warmup_start_time', (e.target as HTMLInputElement).value)" />
+            </div>
+            <div class="space-y-1">
+              <Label class="text-xs">时长</Label>
+              <div class="flex items-center gap-1">
+                <Input :value="warmupDur.h" class="w-14" :class="numClass" type="number" min="0" max="24" :disabled="!canEdit" @blur="(e: Event) => saveDuration('warmup_duration', (e.target as HTMLInputElement).value, warmupDur.m)" />
+                <span class="text-xs text-muted-foreground">时</span>
+                <Input :value="warmupDur.m" class="w-14" :class="numClass" type="number" min="0" max="59" :disabled="!canEdit" @blur="(e: Event) => saveDuration('warmup_duration', warmupDur.h, (e.target as HTMLInputElement).value)" />
+                <span class="text-xs text-muted-foreground">分</span>
+              </div>
+            </div>
+          </div>
+        </div>
+
+        <!-- 公开 -->
+        <div class="flex items-center gap-2">
+          <Checkbox id="is-public" :checked="contest.is_public" :disabled="!canEdit" @update:checked="(v: boolean) => save({ is_public: !!v })" />
+          <label for="is-public" class="cursor-pointer text-sm" :class="cn(!canEdit && 'text-muted-foreground')">公开榜单</label>
+        </div>
+      </div>
+    </div>
+
+    <!-- 组别-机房映射 -->
+    <GroupRoomMappingEditor :contest="contest" @updated="emit('updated')" />
+  </div>
+</template>

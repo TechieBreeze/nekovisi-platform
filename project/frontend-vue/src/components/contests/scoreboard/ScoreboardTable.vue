@@ -1,0 +1,82 @@
+<script setup lang="ts">
+// 榜单表（05 §8.6 ScoreboardTable）：ICPC 惯例配色 + 金/银/铜行浅底（令牌化，亮暗适配）
+import { computed } from 'vue'
+
+import { cn } from '@/lib/utils'
+import type { ScoreboardData } from '@/types/contest'
+
+import ProblemCell from './ProblemCell.vue'
+
+const props = defineProps<{
+  scoreboard: ScoreboardData
+}>()
+
+const MEDAL_LABELS: Record<string, string> = {
+  gold: '🥇 金奖',
+  silver: '🥈 银奖',
+  bronze: '🥉 铜奖',
+}
+
+const medalRowClass = (medal: string | null | undefined): string =>
+  medal === 'gold'
+    ? 'bg-medal-gold-muted'
+    : medal === 'silver'
+      ? 'bg-medal-silver-muted'
+      : medal === 'bronze'
+        ? 'bg-medal-bronze-muted'
+        : ''
+
+const medalCounts = computed(() => ({
+  gold: props.scoreboard.rows.filter((r) => r.medal === 'gold').length,
+  silver: props.scoreboard.rows.filter((r) => r.medal === 'silver').length,
+  bronze: props.scoreboard.rows.filter((r) => r.medal === 'bronze').length,
+}))
+
+defineExpose({ medalCounts })
+</script>
+
+<template>
+  <div class="max-h-[600px] overflow-auto rounded-lg border bg-card">
+    <table class="w-full text-[13px]">
+      <thead class="sticky top-0 z-10 bg-muted/80 backdrop-blur-sm">
+        <tr class="border-b">
+          <th class="w-12 px-3 py-2 text-left text-xs font-medium text-muted-foreground">#</th>
+          <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">队伍</th>
+          <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
+          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">解题</th>
+          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">罚时</th>
+          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">奖项</th>
+          <th
+            v-for="p in scoreboard.problems"
+            :key="p.id"
+            class="w-14 px-2 py-2 text-center text-xs font-medium text-muted-foreground"
+            :title="p.name"
+          >
+            {{ p.label }}
+          </th>
+        </tr>
+      </thead>
+      <tbody>
+        <tr
+          v-for="row in scoreboard.rows"
+          :key="row.team_id"
+          :class="cn('border-b transition-colors duration-100 last:border-0 hover:bg-muted/30', medalRowClass(row.medal))"
+        >
+          <td class="px-3 py-1.5 font-mono">{{ row.rank }}</td>
+          <td class="px-3 py-1.5 font-medium">{{ row.team_name }}</td>
+          <td class="px-3 py-1.5 text-muted-foreground">{{ row.organization }}</td>
+          <td class="px-3 py-1.5 text-center font-semibold">{{ row.num_solved }}</td>
+          <td class="px-3 py-1.5 text-center text-muted-foreground">{{ row.total_time }}</td>
+          <td class="px-3 py-1.5 text-center text-xs">
+            <span v-if="row.medal" :class="cn('font-medium', row.medal === 'gold' && 'text-medal-gold', row.medal === 'silver' && 'text-medal-silver', row.medal === 'bronze' && 'text-medal-bronze')">
+              {{ MEDAL_LABELS[row.medal] }}
+            </span>
+          </td>
+          <td v-for="p in scoreboard.problems" :key="p.id" class="px-2 py-1.5 text-center">
+            <ProblemCell :result="row.problems.find((x) => x.problem_id === p.id)" />
+          </td>
+        </tr>
+      </tbody>
+    </table>
+  </div>
+</template>

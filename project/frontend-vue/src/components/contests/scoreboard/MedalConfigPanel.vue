@@ -1,0 +1,133 @@
+<script setup lang="ts">
+// 奖牌配置面板（05 §8.6 / scoreboard/MedalConfigPanel）：模式（百分比/名额）+ 全局或分组配置 + 统计
+import { Trophy } from 'lucide-vue-next'
+
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
+import type { GroupMedalConfig, MedalConfig } from '@/types/contest'
+
+const props = defineProps<{
+  medalConfig: MedalConfig
+  isSaving: boolean
+  medalStats: { gold: number; silver: number; bronze: number } | null
+  contestGroups?: string[]
+}>()
+
+const emit = defineEmits<{
+  change: [config: MedalConfig]
+  save: []
+}>()
+
+const DEFAULT_GROUP_CONFIG: GroupMedalConfig = {
+  gold: 10,
+  gold_max: 0,
+  silver: 20,
+  silver_max: 0,
+  bronze: 30,
+  bronze_max: 0,
+}
+
+const hasGroups = (props.contestGroups?.length ?? 0) > 0
+
+function setField<K extends keyof MedalConfig>(field: K, value: MedalConfig[K]) {
+  emit('change', { ...props.medalConfig, [field]: value })
+}
+
+function setGroupField(groupName: string, field: keyof GroupMedalConfig, value: number) {
+  const groups = { ...(props.medalConfig.groups ?? {}) }
+  groups[groupName] = { ...(groups[groupName] ?? DEFAULT_GROUP_CONFIG), [field]: value }
+  emit('change', { ...props.medalConfig, groups })
+}
+
+function groupConfig(groupName: string): GroupMedalConfig {
+  return props.medalConfig.groups?.[groupName] ?? DEFAULT_GROUP_CONFIG
+}
+</script>
+
+<template>
+  <div class="shrink-0 space-y-3 rounded-lg border bg-card p-4">
+    <div class="flex items-center gap-2">
+      <Trophy class="size-4 text-medal-gold" />
+      <span class="text-sm font-semibold">奖牌配置</span>
+    </div>
+
+    <div class="flex flex-wrap items-end gap-4">
+      <div class="space-y-1">
+        <Label class="text-xs">模式</Label>
+        <Select
+          :model-value="medalConfig.mode"
+          class="h-8 w-28"
+          :options="[
+            { value: 'percent', label: '按百分比' },
+            { value: 'count', label: '按人数' },
+          ]"
+          @update:model-value="(v: string) => setField('mode', v as 'percent' | 'count')"
+        />
+      </div>
+      <template v-if="!hasGroups">
+        <div class="space-y-1">
+          <Label class="text-xs">金奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
+          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.gold)" @update:model-value="(v: string) => setField('gold', Number(v))" />
+        </div>
+        <div class="space-y-1">
+          <Label class="text-xs">银奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
+          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.silver)" @update:model-value="(v: string) => setField('silver', Number(v))" />
+        </div>
+        <div class="space-y-1">
+          <Label class="text-xs">铜奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
+          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.bronze)" @update:model-value="(v: string) => setField('bronze', Number(v))" />
+        </div>
+      </template>
+      <Button size="sm" variant="secondary" :disabled="isSaving" @click="emit('save')">
+        保存配置
+      </Button>
+    </div>
+
+    <!-- 分组配置表格 -->
+    <div v-if="hasGroups" class="space-y-2">
+      <p class="text-xs font-medium text-muted-foreground">分组奖牌配置</p>
+      <div class="overflow-x-auto">
+        <table class="w-full border-collapse text-xs">
+          <thead>
+            <tr class="border-b">
+              <th class="py-1.5 pr-3 text-left font-medium">组别</th>
+              <th class="px-1 py-1.5 text-center font-medium">金 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">金上限</th>
+              <th class="px-1 py-1.5 text-center font-medium">银 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">银上限</th>
+              <th class="px-1 py-1.5 text-center font-medium">铜 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">铜上限</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="group in contestGroups" :key="group" class="border-b last:border-0">
+              <td class="whitespace-nowrap py-1.5 pr-3 font-medium">{{ group }}</td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).gold)" @update:model-value="(v: string) => setGroupField(group, 'gold', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).gold_max)" @update:model-value="(v: string) => setGroupField(group, 'gold_max', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).silver)" @update:model-value="(v: string) => setGroupField(group, 'silver', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).silver_max)" @update:model-value="(v: string) => setGroupField(group, 'silver_max', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).bronze)" @update:model-value="(v: string) => setGroupField(group, 'bronze', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).bronze_max)" @update:model-value="(v: string) => setGroupField(group, 'bronze_max', Number(v))" /></td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+      <p class="text-xs text-muted-foreground">上限为 0 表示不限制数量</p>
+    </div>
+
+    <p v-if="medalConfig.mode === 'percent' && !hasGroups" class="text-xs text-muted-foreground">
+      百分比基于组内有提交的人数计算。金10% 银20% 铜30% 表示：前10%金、前10%-20%银、前20%-30%铜。
+    </p>
+    <p v-if="medalConfig.mode === 'percent' && hasGroups" class="text-xs text-muted-foreground">
+      百分比基于各组内有提交的人数独立计算，上限为 0 表示不限制。
+    </p>
+    <p class="text-xs text-muted-foreground">奖牌配置只影响 ContestHelper 榜单展示、Excel 导出和本系统颁奖页。</p>
+    <div v-if="medalStats" class="flex gap-4 text-xs">
+      <span class="text-medal-gold">金奖 {{ medalStats.gold }} 人</span>
+      <span class="text-medal-silver">银奖 {{ medalStats.silver }} 人</span>
+      <span class="text-medal-bronze">铜奖 {{ medalStats.bronze }} 人</span>
+    </div>
+  </div>
+</template>
