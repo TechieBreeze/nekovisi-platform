@@ -24,6 +24,9 @@ public class AppProperties {
     /** 可选 API 鉴权密钥 — 设置后所有 /api/* 请求需携带 X-API-Key 头（W1） */
     private String apiKey = "";
 
+    /** 初始管理员密码 — 环境变量 ADMIN_PASSWORD；users 表无管理员时用于创建 admin（prod 下缺失则启动失败） */
+    private String adminPassword = "";
+
     /** 数据目录 Path */
     public Path dataDirPath() {
         Path p = Paths.get(dataDir);

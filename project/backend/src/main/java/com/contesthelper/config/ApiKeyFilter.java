@@ -5,6 +5,8 @@ import jakarta.servlet.FilterChain;
 import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.stereotype.Component;
 import org.springframework.web.filter.OncePerRequestFilter;
 
@@ -22,6 +24,7 @@ import java.security.MessageDigest;
  * <p>放行规则：/api/health（健康检查）、CORS 预检 OPTIONS。
  */
 @Component
+@Order(Ordered.HIGHEST_PRECEDENCE + 1) // M2：会话鉴权（HIGHEST_PRECEDENCE）之后执行
 public class ApiKeyFilter extends OncePerRequestFilter {
 
     private final AppProperties props;

@@ -27,4 +27,8 @@ public class ApiException extends RuntimeException {
     public static ApiException conflict(String detail) {
         return new ApiException(409, detail);
     }
+
+    public static ApiException unauthorized(String detail) {
+        return new ApiException(401, detail);
+    }
 }

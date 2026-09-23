@@ -22,3 +22,5 @@ contesthelper:
   dev: false
   # 生产环境应设置 CONTESTHELPER_API_KEY 启用鉴权（W1）
   api-key: ${CONTESTHELPER_API_KEY:}
+  # 初始管理员密码 — 生产必须设置 ADMIN_PASSWORD（users 表无管理员时缺失会导致启动失败）
+  admin-password: ${ADMIN_PASSWORD:}

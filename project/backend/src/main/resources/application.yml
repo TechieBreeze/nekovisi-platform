@@ -1,5 +1,12 @@
 server:
   port: 8800
+  servlet:
+    session:
+      timeout: 8h
+      cookie:
+        # 会话 cookie：httpOnly + SameSite=Lax（前端跨站 Cookie 策略所需）
+        http-only: true
+        same-site: lax
 
 spring:
   application:
@@ -10,6 +17,13 @@ spring:
     password: ${DB_PASSWORD:contesthelper}
     hikari:
       maximum-pool-size: 10
+  # Flyway 先于 Hibernate 执行：baseline-on-migrate 兼容既有 schema（14 张业务表由 Hibernate update 历史生成），
+  # baseline-version=0 保证首次基线后 V1 迁移仍会执行（默认基线版本 1 会跳过 V1）
+  flyway:
+    enabled: true
+    baseline-on-migrate: true
+    baseline-version: 0
+    locations: classpath:db/migration
   jpa:
     hibernate:
       ddl-auto: update
@@ -32,6 +46,8 @@ contesthelper:
   dev: ${CONTESTHELPER_IS_DEV:true}
   # 可选 API 鉴权密钥 — 设置后 /api/* 需携带 X-API-Key（W1）；留空则不启用
   api-key: ${CONTESTHELPER_API_KEY:}
+  # 初始管理员密码 — 环境变量 ADMIN_PASSWORD；users 表无管理员时用于创建 admin（prod 下缺失则启动失败）
+  admin-password: ${ADMIN_PASSWORD:}
 
 logging:
   level:
