@@ -21,6 +21,9 @@ public class AppProperties {
     /** 是否开发模式 — 对应 IS_DEV */
     private boolean dev = true;
 
+    /** 可选 API 鉴权密钥 — 设置后所有 /api/* 请求需携带 X-API-Key 头（W1） */
+    private String apiKey = "";
+
     /** 数据目录 Path */
     public Path dataDirPath() {
         Path p = Paths.get(dataDir);

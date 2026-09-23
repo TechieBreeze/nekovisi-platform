@@ -155,6 +155,8 @@ public class RoomsController {
             }
             throw ApiException.badRequest("该机房被以下活跃比赛引用，无法删除: " + String.join(", ", names));
         }
+        // 同步删除机房下座位，避免孤儿座位残留、历史 seatAssignments 悬空引用（W13）
+        seats.deleteByRoomId(roomId);
         rooms.delete(room);
         return java.util.Map.of("ok", true);
     }

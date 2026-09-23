@@ -28,6 +28,7 @@ public class DomjudgeWebClient {
     private final String username;
     private final String password;
     private final HttpClient client;
+    private final CookieManager cookieManager;
     private boolean loggedIn = false;
     private long lastVerified = 0;
 
@@ -35,9 +36,9 @@ public class DomjudgeWebClient {
         this.baseUrl = baseUrl.replaceAll("/+$", "");
         this.username = username;
         this.password = password;
-        CookieManager cm = new CookieManager();
+        this.cookieManager = new CookieManager();
         this.client = HttpClient.newBuilder()
-                .cookieHandler(cm)
+                .cookieHandler(cookieManager)
                 .followRedirects(HttpClient.Redirect.NORMAL)
                 .connectTimeout(Duration.ofSeconds(30))
                 .build();
@@ -51,13 +52,22 @@ public class DomjudgeWebClient {
         return username;
     }
 
+    /** 供工厂校验缓存键（B4：凭据轮换后不得复用旧密码客户端） */
+    public String getPassword() {
+        return password;
+    }
+
     /** 确保已登录并 GET 页面（校验逻辑读取编辑页用）— 对应 _ensure_login + client.get */
     public HttpResponse<String> getPage(String url) throws IOException, InterruptedException {
         ensureLogin();
         return get(url);
     }
 
-    private void ensureLogin() throws IOException, InterruptedException {
+    /**
+     * 登录态检查/刷新加锁：该客户端被推送、校验、清理并发共享，
+     * 不加锁会导致多个线程同时触发 login()，CookieManager 被并发修改（B4）。
+     */
+    private synchronized void ensureLogin() throws IOException, InterruptedException {
         long now = System.currentTimeMillis();
         if (loggedIn && (now - lastVerified) < LOGIN_CACHE_TTL_MS) {
             return;
@@ -392,7 +402,10 @@ public class DomjudgeWebClient {
         }
     }
 
-    public void close() {
-        // no-op; client GC'd
+    /** 关闭并清理会话：清空 Cookie、重置登录态（B4：close 不得是 no-op） */
+    public synchronized void close() {
+        cookieManager.getCookieStore().removeAll();
+        loggedIn = false;
+        lastVerified = 0;
     }
 }

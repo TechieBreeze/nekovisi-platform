@@ -416,7 +416,9 @@ public class ContestPushService {
         return pushContestToDomjudge(contestId, accountType, false, null);
     }
 
-    @Transactional
+    // 注意：不能加 @Transactional —— 整个推送流程含数十次远程 HTTP 调用（单次 30s 超时），
+    // 包在事务里会长时间占用 DB 连接（Hikari 池 10）并在任一 HTTP 失败时回滚全部本地变更（B5）。
+    // 与 Python 基线的增量 commit 语义一致：无外层事务时每个 Repository 调用独立提交。
     public Map<String, Object> pushContestToDomjudge(Long contestId, String accountType, boolean force,
                                                      ProgressCallback progressCb) {
         Contest contest = contestRepository.findById(contestId).orElse(null);
@@ -986,16 +988,21 @@ public class ContestPushService {
         ExecutorService executor = Executors.newFixedThreadPool(Math.min(PUSH_CONCURRENCY, Math.max(1, pushTasks.size())));
         try {
             List<Future<Map<String, Object>>> futures = new ArrayList<>();
+            // future → team_id 映射：future.get() 抛异常时仍能定位任务，避免账号卡在 pushing（B3）
+            Map<Future<Map<String, Object>>, String> futureTeamIds = new HashMap<>();
             for (Map<String, Object> task : pushTasks) {
-                futures.add(executor.submit(() -> pushOne(baseUrl, username, password, task)));
+                Future<Map<String, Object>> f = executor.submit(() -> pushOne(baseUrl, username, password, task));
+                futures.add(f);
+                futureTeamIds.put(f, String.valueOf(task.get("team_id")));
             }
             for (Future<Map<String, Object>> future : futures) {
                 Map<String, Object> result;
                 try {
                     result = future.get();
                 } catch (Exception ex) {
+                    // 用任务携带的真实 team_id 构造失败结果，走下方统一失败分支（标记 failed 并落库）
                     Map<String, Object> err = new LinkedHashMap<>();
-                    err.put("team_id", "");
+                    err.put("team_id", futureTeamIds.get(future));
                     err.put("ok", false);
                     err.put("error", truncate(String.valueOf(ex.getMessage()), 200));
                     result = err;
@@ -1148,7 +1155,7 @@ public class ContestPushService {
      *
      * 返回: {"deleted": int, "failed": int, "errors": list[str]}
      */
-    @Transactional
+    // 同 pushContestToDomjudge：清理流程含远程删除调用，不包长事务（B5）
     public Map<String, Object> cleanupContestEntities(Long contestId) {
         Contest contest = contestRepository.findById(contestId).orElse(null);
         if (contest == null) {

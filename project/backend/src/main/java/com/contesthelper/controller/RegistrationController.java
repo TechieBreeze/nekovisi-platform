@@ -88,8 +88,9 @@ public class RegistrationController {
         return m;
     }
 
-    /** 确保内置模板存在 — 对应 seed_builtin_templates */
-    @Transactional
+    /** 确保内置模板存在 — 对应 seed_builtin_templates。
+     *  注意：此方法由同类内 listTemplates() 自调用，@Transactional 经 Spring AOP 代理不生效，
+     *  故不加注解（S5）；依赖 Repository 的独立事务即可。 */
     public void seedBuiltinTemplates() {
         long existing = templates.countByIsBuiltinTrue();
         if (existing == 0) {

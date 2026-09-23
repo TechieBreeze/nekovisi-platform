@@ -30,6 +30,8 @@ contesthelper:
   data-dir: ${CONTESTHELPER_DATA_DIR:${user.dir}/data}
   # 是否开发模式 — 对应 IS_DEV（字段名为 dev：isDev+Lombok 会生成 setDev()，bean 属性名是 dev）
   dev: ${CONTESTHELPER_IS_DEV:true}
+  # 可选 API 鉴权密钥 — 设置后 /api/* 需携带 X-API-Key（W1）；留空则不启用
+  api-key: ${CONTESTHELPER_API_KEY:}
 
 logging:
   level:

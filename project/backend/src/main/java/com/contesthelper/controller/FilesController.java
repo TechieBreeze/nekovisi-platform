@@ -16,6 +16,7 @@ import java.net.URLEncoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.nio.file.Paths;
 import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
@@ -109,6 +110,21 @@ public class FilesController {
         return scanDir(filesDir, filesDir);
     }
 
+    /** 清洗上传文件名：取 basename，拒绝空字节 / .. / 绝对路径 / 空名（B2 路径穿越防护） */
+    private String sanitizeFilename(String filename) {
+        if (filename == null) {
+            return "upload";
+        }
+        if (filename.indexOf('\u0000') >= 0) {
+            throw ApiException.badRequest("文件名不合法");
+        }
+        String base = Paths.get(filename).getFileName().toString();
+        if (base.isBlank() || ".".equals(base) || "..".equals(base)) {
+            throw ApiException.badRequest("文件名不合法");
+        }
+        return base;
+    }
+
     @PostMapping("/upload")
     public Map<String, Object> uploadFile(@RequestParam("file") MultipartFile file,
                                           @RequestParam(value = "path", defaultValue = "") String path) throws IOException {
@@ -120,8 +136,13 @@ public class FilesController {
         if (!Files.isDirectory(targetDir)) {
             throw ApiException.badRequest("目标路径不是文件夹");
         }
-        String filename = file.getOriginalFilename() == null ? "upload" : file.getOriginalFilename();
-        Path filePath = targetDir.resolve(filename);
+        // 文件名必须清洗：originalFilename 可能携带绝对路径 / .. / 空字节（B2）
+        String filename = sanitizeFilename(file.getOriginalFilename());
+        Path filePath = targetDir.resolve(filename).toAbsolutePath().normalize();
+        // 二次防线：确认最终路径仍位于目标目录内
+        if (!filePath.startsWith(targetDir.toAbsolutePath().normalize())) {
+            throw ApiException.badRequest("文件名不合法");
+        }
         file.transferTo(filePath.toFile());
         return Map.of("name", filename, "size", Files.size(filePath));
     }

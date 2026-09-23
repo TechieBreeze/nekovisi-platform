@@ -1,0 +1,24 @@
+# 生产环境配置 — 以 --spring.profiles.active=prod 或 SPRING_PROFILES_ACTIVE=prod 启用。
+# 安全加固项（W3）：
+#   1. ddl-auto=validate：禁止应用启动时自动变更 schema（schema 变更走受控迁移）
+#   2. dev=false：不注册 Vite 代理相关行为，走生产静态资源
+#   3. 必须通过环境变量注入强口令与 API 密钥（不要使用默认口令）
+server:
+  port: 8800
+
+spring:
+  datasource:
+    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:contesthelper}
+    username: ${DB_USER:contesthelper}
+    password: ${DB_PASSWORD:}   # 生产环境必须注入强口令
+    hikari:
+      maximum-pool-size: 10
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+contesthelper:
+  dev: false
+  # 生产环境应设置 CONTESTHELPER_API_KEY 启用鉴权（W1）
+  api-key: ${CONTESTHELPER_API_KEY:}

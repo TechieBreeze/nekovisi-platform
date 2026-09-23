@@ -10,6 +10,7 @@ import com.contesthelper.service.DomjudgeWebClientFactory;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
+import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
@@ -66,7 +67,7 @@ public class AccountsController {
     public OjConfigResponse createOjConfig(@Valid @RequestBody OjConfigCreate data) {
         OjConfig c = new OjConfig();
         c.setName(data.getName());
-        c.setBaseUrl(stripSlash(data.getBaseUrl()));
+        c.setBaseUrl(stripSlash(requireHttpUrl(data.getBaseUrl())));
         c.setUsername(data.getUsername());
         c.setPassword(data.getPassword());
         c.setOjType(data.getOjType() == null ? "domjudge" : data.getOjType());
@@ -84,6 +85,14 @@ public class AccountsController {
         return s;
     }
 
+    /** 校验 baseUrl 必须为 http(s) 协议（W2：防止配置任意协议使后端成为 SSRF 代理） */
+    private String requireHttpUrl(String v) {
+        if (v == null || !(v.startsWith("http://") || v.startsWith("https://"))) {
+            throw ApiException.badRequest("base_url 必须以 http:// 或 https:// 开头");
+        }
+        return v;
+    }
+
     @GetMapping("/oj-configs/")
     public List<OjConfigResponse> listOjConfigs() {
         List<OjConfigResponse> out = new ArrayList<>();
@@ -94,10 +103,11 @@ public class AccountsController {
     }
 
     @GetMapping("/oj-configs/active")
-    public Map<String, Object> getActiveOjConfig() {
+    public ResponseEntity<Object> getActiveOjConfig() {
         Optional<OjConfig> config = ojConfigs.findFirstByIsActiveTrue();
         if (config.isEmpty()) {
-            return null;
+            // 与 FastAPI 一致：200 + JSON 字面量 null（前端 res.json() 解析为 null，而非空 body 抛错）（W6）
+            return ResponseEntity.ok().contentType(org.springframework.http.MediaType.APPLICATION_JSON).body("null");
         }
         OjConfig c = config.get();
         Map<String, Object> m = new LinkedHashMap<>();
@@ -107,7 +117,7 @@ public class AccountsController {
         m.put("username", c.getUsername());
         m.put("oj_type", c.getOjType());
         m.put("is_active", c.getIsActive());
-        return m;
+        return ResponseEntity.ok(m);
     }
 
     @GetMapping("/oj-configs/{configId}")
@@ -123,7 +133,7 @@ public class AccountsController {
             c.setName(data.getName());
         }
         if (data.getBaseUrl() != null) {
-            c.setBaseUrl(stripSlash(data.getBaseUrl()));
+            c.setBaseUrl(stripSlash(requireHttpUrl(data.getBaseUrl())));
         }
         if (data.getUsername() != null) {
             c.setUsername(data.getUsername());
@@ -240,7 +250,8 @@ public class AccountsController {
     }
 
     @PostMapping("/accounts/batch/{batchId}/push")
-    @Transactional
+    // 注意：不能加 @Transactional —— 循环内逐账号远程推送，需增量提交。
+    // 一旦整体包在事务里，中途 401/403 抛 ApiException 会回滚全部已推送账号状态（B1）。
     public Map<String, Object> pushBatch(@PathVariable Long batchId, @RequestBody PushRequest data) {
         AccountBatch batch = batches.findById(batchId)
                 .orElseThrow(() -> ApiException.notFound("Batch not found"));
@@ -285,7 +296,7 @@ public class AccountsController {
     }
 
     @PostMapping("/accounts/{accountId}/push")
-    @Transactional
+    // 远程推送 + 本地落库混合操作，不包长事务（与 pushBatch 同理）
     public Map<String, Object> pushSingle(@PathVariable Long accountId, @RequestBody PushRequest data) {
         Account account = accounts.findById(accountId)
                 .orElseThrow(() -> ApiException.notFound("Account not found"));
@@ -385,7 +396,13 @@ public class AccountsController {
             throw new ApiException(502, e.getMessage());
         }
         var client = webClientFactory.get(configId, c.getBaseUrl(), c.getUsername(), c.getPassword());
-        Map<String, Object> result = client.deleteUser(Integer.parseInt(userid));
+        int uid;
+        try {
+            uid = Integer.parseInt(userid);
+        } catch (NumberFormatException ex) {
+            throw ApiException.badRequest("userId 必须是数字: " + userid);
+        }
+        Map<String, Object> result = client.deleteUser(uid);
         if (!Boolean.TRUE.equals(result.get("ok"))) {
             throw new ApiException(500, String.valueOf(result.getOrDefault("error", "Delete failed")));
         }
@@ -406,7 +423,13 @@ public class AccountsController {
             throw new ApiException(502, e.getMessage());
         }
         var client = webClientFactory.get(configId, c.getBaseUrl(), c.getUsername(), c.getPassword());
-        Map<String, Object> result = client.deleteTeam(Integer.parseInt(teamid));
+        int teamidInt;
+        try {
+            teamidInt = Integer.parseInt(teamid);
+        } catch (NumberFormatException ex) {
+            throw ApiException.badRequest("teamId 必须是数字: " + teamid);
+        }
+        Map<String, Object> result = client.deleteTeam(teamidInt);
         if (!Boolean.TRUE.equals(result.get("ok"))) {
             throw new ApiException(500, String.valueOf(result.getOrDefault("error", "Delete failed")));
         }
