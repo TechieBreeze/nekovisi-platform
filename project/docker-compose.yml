@@ -25,6 +25,8 @@ services:
       db:
         condition: service_healthy
     environment:
+      SPRING_PROFILES_ACTIVE: prod
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-}
       DB_HOST: db
       DB_PORT: 5432
       DB_NAME: contesthelper

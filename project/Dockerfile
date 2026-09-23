@@ -1,11 +1,11 @@
-# ---------- Stage 1: 构建前端 ----------
+# ---------- Stage 1: 构建前端（Vue 版 frontend-vue） ----------
 FROM node:22-alpine AS frontend-build
 WORKDIR /build
 
-COPY frontend/package.json frontend/package-lock.json ./
+COPY frontend-vue/package.json frontend-vue/package-lock.json ./
 RUN npm ci --registry=https://registry.npmmirror.com --no-audit --no-fund
 
-COPY frontend ./
+COPY frontend-vue ./
 RUN npm run build
 
 # ---------- Stage 2: 构建 Java 后端 ----------
