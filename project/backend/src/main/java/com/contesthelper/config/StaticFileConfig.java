@@ -4,6 +4,8 @@ import org.springframework.context.annotation.Configuration;
 import org.springframework.core.io.FileSystemResource;
 import org.springframework.core.io.Resource;
 import org.springframework.http.HttpStatus;
+import org.springframework.http.MediaType;
+import org.springframework.http.MediaTypeFactory;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.servlet.config.annotation.ResourceHandlerRegistry;
 import org.springframework.web.servlet.config.annotation.WebMvcConfigurer;
@@ -57,7 +59,7 @@ public class StaticFileConfig implements WebMvcConfigurer {
             this.props = props;
         }
 
-        @org.springframework.web.bind.annotation.RequestMapping(value = {"/{path:^(?!api|assets)[^\\.]*}", "/{path:^(?!api|assets).*}/{sub:[^\\.]*}"})
+        @org.springframework.web.bind.annotation.GetMapping("/{*path}")
         public ResponseEntity<Resource> spaFallback(@org.springframework.web.bind.annotation.PathVariable String path) {
             return serve(path);
         }
@@ -72,17 +74,35 @@ public class StaticFileConfig implements WebMvcConfigurer {
             if (props.isDev()) {
                 return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
             }
+            String p = path == null ? "" : path;
+            // /{*path} 捕获值带前导斜杠，resolve 会当成绝对路径替换 base，需去掉
+            if (p.startsWith("/")) {
+                p = p.substring(1);
+            }
+            // API 前缀不回落 index.html（交给 ApiFallbackController / 真实控制器）
+            if (p.equals("api") || p.startsWith("api/")) {
+                return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
+            }
             Path bundle = props.bundleDir();
-            Path file = bundle.resolve(path == null ? "" : path).toAbsolutePath().normalize();
+            Path file = bundle.resolve(p).toAbsolutePath().normalize();
             if (!file.startsWith(bundle.toAbsolutePath().normalize())) {
                 file = bundle.resolve("index.html");
             }
             if (Files.isRegularFile(file)) {
-                return ResponseEntity.ok(new FileSystemResource(file));
+                ResponseEntity.BodyBuilder builder = ResponseEntity.ok();
+                // 带 hash 的静态资源长期缓存（对应原 ResourceHandler 的 cachePeriod）
+                if (p.startsWith("assets/")) {
+                    builder.header("Cache-Control", "public, max-age=31536000, immutable");
+                }
+                // 显式设置 Content-Type：实测 ResourceHttpMessageConverter 对 FileSystemResource 的媒体类型探测会落到 application/json
+                builder.contentType(MediaTypeFactory.getMediaType(new FileSystemResource(file)).orElse(MediaType.APPLICATION_OCTET_STREAM));
+                return builder.body(new FileSystemResource(file));
             }
             Path index = bundle.resolve("index.html");
             if (Files.exists(index)) {
-                return ResponseEntity.ok(new FileSystemResource(index));
+                return ResponseEntity.ok()
+                        .contentType(MediaTypeFactory.getMediaType(new FileSystemResource(index)).orElse(MediaType.TEXT_HTML))
+                        .body(new FileSystemResource(index));
             }
             return ResponseEntity.status(HttpStatus.NOT_FOUND).build();
         }
