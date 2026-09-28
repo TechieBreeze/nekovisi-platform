@@ -6,6 +6,7 @@ import org.springframework.data.jpa.repository.Modifying;
 import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.List;
@@ -14,6 +15,7 @@ import java.util.List;
 public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, Long> {
     List<SeatAssignment> findByContestId(Long contestId);
     List<SeatAssignment> findByContestIdAndRegistrationIdIsNotNull(Long contestId);
+    @Transactional
     void deleteByContestId(Long contestId);
 
     /** 获取某比赛已分配座位的 registration_id 集合（排除空值） */
@@ -29,6 +31,7 @@ public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, 
     long countActiveBySeatIds(@Param("seatIds") Collection<Long> seatIds);
 
     @Modifying
+    @Transactional
     @Query("DELETE FROM SeatAssignment sa WHERE sa.contestId IN :contestIds AND sa.registrationId IN :registrationIds")
     int deleteByContestIdInAndRegistrationIdIn(@Param("contestIds") List<Long> contestIds,
                                                @Param("registrationIds") List<Long> registrationIds);

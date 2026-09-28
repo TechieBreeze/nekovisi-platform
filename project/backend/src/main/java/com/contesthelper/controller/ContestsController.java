@@ -643,7 +643,7 @@ public class ContestsController {
 
     @PostMapping("/{contestId}/push-to-oj")
     public Map<String, Object> pushToOj(@PathVariable Long contestId,
-                                        @RequestParam(defaultValue = "all") String accountType,
+                                        @RequestParam(name = "account_type", defaultValue = "all") String accountType,
                                         @RequestParam(defaultValue = "false") boolean force) {
         Contest contest = requireContest(contestId);
         if (contest.getOjConfigId() == null) {
@@ -667,7 +667,7 @@ public class ContestsController {
 
     @GetMapping("/{contestId}/push-status")
     public Map<String, Object> pushStatus(@PathVariable Long contestId,
-                                          @RequestParam(defaultValue = "contest") String accountType) {
+                                          @RequestParam(name = "account_type", defaultValue = "contest") String accountType) {
         PushTaskService.PushTaskStatus status = pushTaskService.getPushStatus(contestId, accountType);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("status", status.getStatus());
@@ -683,14 +683,14 @@ public class ContestsController {
 
     @GetMapping("/{contestId}/verify-push")
     public Map<String, Object> verifyPush(@PathVariable Long contestId,
-                                          @RequestParam(defaultValue = "contest") String accountType) {
+                                          @RequestParam(name = "account_type", defaultValue = "contest") String accountType) {
         return pushVerifyService.verifyPushStatus(contestId, accountType);
     }
 
     @PostMapping("/{contestId}/fix-push")
     @Transactional
     public Map<String, Object> fixPush(@PathVariable Long contestId,
-                                       @RequestParam(defaultValue = "contest") String accountType) {
+                                       @RequestParam(name = "account_type", defaultValue = "contest") String accountType) {
         return fixPushInternal(contestId, accountType);
     }
 

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 比赛详情 · 概览 Tab（05 §8.2）：信息卡 + 时间配置（InlineSaveStatus）+ 同步 DOMjudge + 组别-机房映射
-import { computed, onMounted, ref } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 import { CheckCircle2, Upload, XCircle } from 'lucide-vue-next'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { toast } from 'vue-sonner'
@@ -14,6 +14,7 @@ import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Select } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 import type { Contest } from '@/types/contest'
 
@@ -30,6 +31,8 @@ const emit = defineEmits<{
 
 const formName = ref('')
 const ojName = ref('')
+const ojConfigId = ref('')
+const ojConfigs = ref<Awaited<ReturnType<typeof listOjConfigs>>>([])
 const contestRooms = ref<Array<{ id: number; name: string; seat_count: number }>>([])
 const syncing = ref(false)
 const syncResult = ref<{ contest: string | null; warmup: string | null; errors: string[] } | null>(null)
@@ -50,14 +53,23 @@ const canSync = computed(
 
 onMounted(async () => {
   try {
-    const [form, ojConfigs, rooms] = await Promise.all([getForm(props.contest.form_id), listOjConfigs(), listRooms()])
+    const [form, ojConfigsRaw, rooms] = await Promise.all([getForm(props.contest.form_id), listOjConfigs(), listRooms()])
     formName.value = form.name
-    ojName.value = ojConfigs.find((c) => c.id === props.contest.oj_config_id)?.name ?? ''
+    ojConfigs.value = ojConfigsRaw
+    ojName.value = ojConfigsRaw.find((c) => c.id === props.contest.oj_config_id)?.name ?? ''
     contestRooms.value = rooms.filter((r) => props.contest.room_ids.includes(r.id)).map((r) => ({ id: r.id, name: r.name, seat_count: r.seat_count }))
+    ojConfigId.value = props.contest.oj_config_id ? String(props.contest.oj_config_id) : ''
   } catch {
     /* 信息卡字段缺失时显示 - */
   }
 })
+
+watch(
+  () => props.contest.oj_config_id,
+  (v) => {
+    ojConfigId.value = v ? String(v) : ''
+  },
+)
 
 function parseDuration(val: string | null | undefined): { h: string; m: string } {
   if (!val) return { h: '0', m: '0' }
@@ -107,6 +119,19 @@ function retrySave() {
   if (lastPayload) void save(lastPayload)
 }
 
+/** 关联 OJ：绑定/切换配置（创建比赛后仍可修改；解绑后推送按钮恢复禁用） */
+async function saveOjConfig(v: string) {
+  await save({ oj_config_id: v ? parseInt(v) : null })
+  if (saveStatus.value === 'error') {
+    ojConfigId.value = props.contest.oj_config_id ? String(props.contest.oj_config_id) : ''
+  }
+}
+
+function unbindOjConfig() {
+  ojConfigId.value = ''
+  void save({ oj_config_id: null })
+}
+
 async function handleSyncToOj() {
   syncing.value = true
   syncResult.value = null
@@ -153,7 +178,27 @@ const numClass = 'h-8 text-sm'
         <div><span class="text-muted-foreground">名称：</span>{{ contest.name }}</div>
         <div><span class="text-muted-foreground">前缀：</span><span class="font-mono">{{ contest.prefix }}</span></div>
         <div><span class="text-muted-foreground">关联报名表：</span>{{ formName || '-' }}</div>
-        <div><span class="text-muted-foreground">关联 OJ：</span>{{ ojName || '未配置' }}</div>
+        <div class="flex items-center gap-2">
+          <span class="text-muted-foreground">关联 OJ：</span>
+          <Select
+            v-if="canEdit"
+            v-model="ojConfigId"
+            :options="ojConfigs.map((o) => ({ value: String(o.id), label: o.name }))"
+            placeholder="选择 OJ 配置"
+            class="w-48"
+            @update:model-value="saveOjConfig"
+          />
+          <span v-else>{{ ojName || '未配置' }}</span>
+          <Button
+            v-if="canEdit && ojConfigId"
+            variant="ghost"
+            size="sm"
+            class="h-6 px-2 text-xs text-destructive"
+            @click="unbindOjConfig"
+          >
+            解绑
+          </Button>
+        </div>
         <div><span class="text-muted-foreground">机房/座位：</span>{{ contestRooms.length }} 个机房 / {{ totalSeats }} 个座位</div>
         <div><span class="text-muted-foreground">选手数：</span>{{ contest.registration_count }}</div>
         <div class="flex items-center gap-2">

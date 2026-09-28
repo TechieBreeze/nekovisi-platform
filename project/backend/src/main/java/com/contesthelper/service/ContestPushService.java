@@ -483,12 +483,8 @@ public class ContestPushService {
                     untrackEntity(contestId, "team", tid);
                 }
             }
-            // 清除当前 account_type 的 group 跟踪（会重新创建）
-            for (String gid : getTrackedEntities(contestId, "group").keySet()) {
-                if (gid.startsWith(accountType + ":")) {
-                    untrackEntity(contestId, "group", gid);
-                }
-            }
+            // group/category 是 DOMjudge 全局资源，不可删除；
+            // force 模式不清理跟踪记录——由下方「按 external_id 复用已有 category」逻辑处理，避免重建撞唯一约束
             // 重置当前类型账号为 pending
             contestAccountRepository.resetPushStateByContestIdAndAccountType(contestId, accountType);
         }
@@ -737,6 +733,21 @@ public class ContestPushService {
                 String createCid = "warmup".equals(accountType)
                         ? (contest.getOjWarmupId() != null ? contest.getOjWarmupId() : contest.getPrefix() + "-warmup")
                         : (contest.getOjContestId() != null ? contest.getOjContestId() : contest.getPrefix());
+                // 先按 external_id 查找已有 category（DOMjudge category 全局唯一且不可删除，
+                // 重复创建会撞 external_id 唯一约束 → 422）；找到则直接复用并跟踪
+                try {
+                    HttpResponse<String> existResp = domjudgeClient.getRaw(baseUrl, username, password,
+                            "/api/v4/contests/" + createCid + "/groups/" + groupExtId, 10);
+                    if (existResp.statusCode() == 200) {
+                        Map<String, Object> ext = parseMap(existResp.body());
+                        String extId = ext.get("id") != null ? String.valueOf(ext.get("id")) : groupExtId;
+                        String extCat = ext.get("categoryid") != null ? String.valueOf(ext.get("categoryid")) : null;
+                        trackEntity(contestId, "group", trackedKey, extCat != null ? extId + "|" + extCat : extId);
+                        continue;
+                    }
+                } catch (Exception ex) {
+                    // 查询失败则忽略，继续走创建流程
+                }
                 Map<String, String> gdata = new LinkedHashMap<>();
                 gdata.put("name", groupName);
                 HttpResponse<String> resp = domjudgeClient.postFormRaw(baseUrl, username, password,

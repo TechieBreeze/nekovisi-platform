@@ -456,32 +456,29 @@ describe('Phase 2b 比赛详情 /contests/:contestId', () => {
     expect(post!.url).toContain('mode=sequential')
   })
 
-  it('账号 Tab：阶段化流程 + 账号表（复制按钮/状态徽标）+ 核验', async () => {
+  it('账号 Tab：操作按钮常驻 + 账号表（复制按钮/状态徽标）+ 推送任务条 + 核验', async () => {
     const w = await mountAt('/contests/2')
     await clickButton(w, '账号')
-    // 阶段化流程条
-    expect(w.text()).toContain('生成')
-    expect(w.text()).toContain('预览')
-    expect(w.text()).toContain('推送')
-    expect(w.text()).toContain('核验')
-    // 初始 push-status 已完成 → 核验步骤已解锁
-    // 进入预览
-    await clickButton(w, '预览')
+    // 操作按钮常驻可见（不再有步骤条，推送按钮不会被藏住）
+    expect(w.text()).toContain('生成账号')
+    expect(w.text()).toContain('推送到 OJ')
+    expect(w.text()).toContain('校验推送')
+    // 账号表直接展示，无需切换步骤
     expect(w.text()).toContain('final2026-001')
     expect(w.text()).toContain('xK7mNpQ')
     expect(w.text()).toContain('已推送')
     expect(w.text()).toContain('失败')
+    // 推送任务条（pushTask 已存在）
+    expect(w.text()).toContain('账号推送')
     expect(bodyButtons().find((b) => b.getAttribute('aria-label') === '复制账号')).toBeTruthy()
     expect(bodyButtons().find((b) => b.getAttribute('aria-label') === '复制密码')).toBeTruthy()
-    // 回到「生成」步骤 → 生成账号（对话框）
-    await clickButton(w, '生成')
+    // 生成账号（对话框）
     await clickButton(w, '生成账号')
     expect(document.body.textContent).toContain('确认生成')
     await clickBodyButton('确认生成')
     const gen = calls.find((c) => c.method === 'POST' && c.url === '/api/contests/2/generate-accounts')
     expect(gen).toBeTruthy()
-    // 核验
-    await clickButton(w, '核验')
+    // 校验推送（按钮常驻，直接点）
     await clickButton(w, '校验推送')
     const v = calls.find((c) => c.method === 'GET' && c.url === '/api/contests/2/verify-push?account_type=all')
     expect(v).toBeTruthy()

@@ -1,8 +1,9 @@
 <script setup lang="ts">
-// 比赛详情 · 账号 Tab（05 §8.4 ContestAccountPanel）[核心]
-// 阶段化流程：生成 → 预览 → 推送（AsyncTaskBar 轮询）→ 核验；未达步骤禁用
+// 比赛详情 · 账号 Tab（05 §8.4 ContestAccountPanel）
+// 操作区常驻：生成 / 推送到 OJ / 校验推送 按钮始终可见（按真实状态禁用），表格为主内容。
+// 历史：曾用「生成→预览→推送→核验」四步线性流程条，推送按钮被锁在步骤面板内不可发现，已废弃。
 import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
-import { CheckCircle2, Circle, KeyRound, Loader2, ShieldCheck, Upload } from 'lucide-vue-next'
+import { KeyRound, Loader2, ShieldCheck, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import {
@@ -29,7 +30,6 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
-import { cn } from '@/lib/utils'
 import type {
   AccountType,
   Contest,
@@ -46,19 +46,6 @@ const props = defineProps<{
 const emit = defineEmits<{
   updated: []
 }>()
-
-// ── 阶段化流程 ──
-type StepKey = 'generate' | 'preview' | 'push' | 'verify'
-const STEPS: Array<{ key: StepKey; label: string }> = [
-  { key: 'generate', label: '生成' },
-  { key: 'preview', label: '预览' },
-  { key: 'push', label: '推送' },
-  { key: 'verify', label: '核验' },
-]
-const activeStep = ref<StepKey>('generate')
-/** 已到达的最大步骤（1-4），未达步骤禁用 */
-const maxStep = ref(1)
-const stepIndex = (k: StepKey) => STEPS.findIndex((s) => s.key === k) + 1
 
 // ── 数据 ──
 const accounts = ref<ContestAccount[]>([])
@@ -108,7 +95,6 @@ const stats = computed(() => {
 async function loadAccounts() {
   try {
     accounts.value = await getContestAccounts(props.contestId)
-    if (accounts.value.length > 0) maxStep.value = Math.max(maxStep.value, 2)
   } catch (err) {
     toast.error(`加载账号失败：${(err as Error).message}`)
   } finally {
@@ -124,7 +110,6 @@ async function pollPushStatus() {
     prevPushStatus = task.status
 
     if (task.status === 'completed') {
-      maxStep.value = Math.max(maxStep.value, 4)
       if (prev === 'running') {
         if (task.success > 0) toast.success(`推送完成：成功 ${task.success} 条`)
         if (task.failed > 0) toast.error(`推送失败 ${task.failed} 条`)
@@ -183,7 +168,6 @@ async function handleGenerate() {
       toast.info('没有需要生成账号的选手（所有已分配座位的选手都已有账号）')
     }
     result.errors.forEach((err) => toast.error(err))
-    maxStep.value = Math.max(maxStep.value, 2)
     await loadAccounts()
     emit('updated')
   } catch (err) {
@@ -199,7 +183,6 @@ async function handlePush() {
     const res = await pushToOj(props.contestId, 'all', false)
     toast.info(res.message || '推送任务已启动')
     pushTask.value = { status: 'running', total: 0, success: 0, failed: 0, errors: [], started_at: null, finished_at: null }
-    maxStep.value = Math.max(maxStep.value, 3)
     startPushPoll()
   } catch (err) {
     toast.error(`启动推送失败：${(err as Error).message}`)
@@ -279,71 +262,74 @@ const accountColumns: DataColumn<ContestAccount>[] = [
 
 <template>
   <div class="flex h-full flex-col gap-4">
-    <!-- 阶段化流程条 -->
-    <div class="flex shrink-0 flex-wrap items-center gap-1" aria-label="账号流程">
-      <template v-for="(step, i) in STEPS" :key="step.key">
-        <button
-          type="button"
-          :disabled="stepIndex(step.key) > maxStep"
-          :class="
-            cn(
-              'inline-flex items-center gap-1.5 rounded-full border px-3 py-1 text-xs font-medium transition-colors',
-              activeStep === step.key
-                ? 'border-primary bg-primary-muted text-primary'
-                : stepIndex(step.key) <= maxStep
-                  ? 'border-border bg-card text-muted-foreground hover:bg-muted'
-                  : 'cursor-not-allowed border-border bg-muted/50 text-muted-foreground/50',
-            )
-          "
-          @click="activeStep = step.key"
+    <!-- 工具栏：筛选 + 统计 + 操作（生成/推送/校验常驻可见，按真实状态禁用） -->
+    <div class="flex shrink-0 flex-wrap items-center gap-3">
+      <Select
+        v-model="viewType"
+        :options="[
+          { value: 'contest', label: '正赛' },
+          { value: 'warmup', label: '热身赛' },
+        ]"
+        class="w-28"
+      />
+      <span class="text-sm text-muted-foreground">共 {{ stats.total }} 个</span>
+      <Badge v-if="stats.pending > 0" variant="neutral">{{ stats.pending }} 待推送</Badge>
+      <Badge v-if="stats.pushed > 0" variant="success">{{ stats.pushed }} 已推送</Badge>
+      <Badge v-if="stats.failed > 0" variant="destructive">{{ stats.failed }} 失败</Badge>
+      <SearchInput v-model="filter" placeholder="搜索姓名/账号..." class="ml-auto w-48" />
+
+      <Button variant="outline" :disabled="isReadonly || generating" @click="generateOpen = true">
+        <KeyRound class="size-4" />
+        {{ generating ? '生成中...' : '生成账号' }}
+      </Button>
+      <Button :disabled="!canPush || isPushRunning || pushing || stats.total === 0" @click="handlePush">
+        <Loader2 v-if="isPushRunning || pushing" class="size-4 animate-spin" />
+        <Upload v-else class="size-4" />
+        {{ isPushRunning ? '推送中...' : '推送到 OJ' }}
+      </Button>
+      <Button
+        variant="outline"
+        :disabled="!canPush || isPushRunning || verifying || stats.pushed === 0"
+        @click="handleVerify"
+      >
+        <Loader2 v-if="verifying" class="size-4 animate-spin" />
+        <ShieldCheck v-else class="size-4" />
+        {{ verifying ? '校验中...' : '校验推送' }}
+      </Button>
+    </div>
+
+    <p v-if="!props.contest.oj_config_id" class="-mt-1 text-xs text-muted-foreground">
+      推送需先在「概览」中配置 OJ 并同步比赛 ID，之后「推送到 OJ」按钮可用。
+    </p>
+
+    <!-- 推送任务条（有任务时显示） -->
+    <AsyncTaskBar
+      v-if="pushTask"
+      title="账号推送"
+      :status="pushTask.status"
+      :total="pushTask.total"
+      :success="pushTask.success"
+      :failed="pushTask.failed"
+      :errors="pushTask.errors"
+    >
+      <template #actions>
+        <Button
+          v-if="pushTask.status === 'completed' && pushTask.failed > 0"
+          variant="outline"
+          size="sm"
+          class="h-7 text-xs"
+          @click="retryFailed"
         >
-          <CheckCircle2 v-if="stepIndex(step.key) < maxStep" class="size-3.5 text-success" />
-          <Circle v-else class="size-3.5" />
-          {{ step.label }}
-        </button>
-        <span v-if="i < STEPS.length - 1" class="h-px w-4 bg-border" aria-hidden="true" />
-      </template>
-    </div>
-
-    <!-- ── 生成 ── -->
-    <div v-if="activeStep === 'generate'" class="space-y-4 rounded-lg border bg-card p-5">
-      <div class="space-y-1">
-        <h3 class="text-sm font-semibold">生成账号</h3>
-        <p class="text-[13px] text-muted-foreground">
-          将同时生成正赛账号（随机密码）和热身赛账号（密码=用户名）两套，覆盖所有已分配座位但尚无账号的选手。
-        </p>
-      </div>
-      <div class="flex flex-wrap items-end gap-3">
-        <div class="space-y-1">
-          <Label for="pwd-len">密码长度</Label>
-          <Input id="pwd-len" v-model="passwordLength" type="number" min="6" max="20" class="w-24" />
-        </div>
-        <Button :disabled="isReadonly || generating" @click="generateOpen = true">
-          <KeyRound class="size-4" />
-          {{ generating ? '生成中...' : '生成账号' }}
+          重试失败项
         </Button>
-      </div>
-      <p v-if="isReadonly" class="text-xs text-muted-foreground">比赛已结束/归档，无法生成账号。</p>
-    </div>
+        <Button v-if="pushTask.status === 'failed'" variant="outline" size="sm" class="h-7 text-xs" @click="retryFailed">
+          重新推送
+        </Button>
+      </template>
+    </AsyncTaskBar>
 
-    <!-- ── 预览 ── -->
-    <div v-else-if="activeStep === 'preview'" class="flex min-h-0 flex-1 flex-col gap-3">
-      <div class="flex shrink-0 flex-wrap items-center gap-3">
-        <Select
-          v-model="viewType"
-          :options="[
-            { value: 'contest', label: '正赛' },
-            { value: 'warmup', label: '热身赛' },
-          ]"
-          class="w-28"
-        />
-        <span class="text-sm text-muted-foreground">共 {{ stats.total }} 个</span>
-        <Badge v-if="stats.pending > 0" variant="neutral">{{ stats.pending }} 待推送</Badge>
-        <Badge v-if="stats.pushed > 0" variant="success">{{ stats.pushed }} 已推送</Badge>
-        <Badge v-if="stats.failed > 0" variant="destructive">{{ stats.failed }} 失败</Badge>
-        <SearchInput v-model="filter" placeholder="搜索姓名/账号..." class="ml-auto w-48" />
-      </div>
-
+    <!-- 账号表格：主内容常驻 -->
+    <div class="flex min-h-0 flex-1 flex-col gap-3">
       <DataTable
         :columns="accountColumns"
         :data="filteredAccounts"
@@ -355,70 +341,10 @@ const accountColumns: DataColumn<ContestAccount>[] = [
         <template #empty>
           <EmptyState
             title="暂无账号"
-            description="请先分配座位，然后在「生成」步骤生成账号。"
+            description="请先分配座位，然后点击「生成账号」；配置 OJ 后点击「推送到 OJ」同步到 DOMjudge。"
           />
         </template>
       </DataTable>
-    </div>
-
-    <!-- ── 推送 ── -->
-    <div v-else-if="activeStep === 'push'" class="flex min-h-0 flex-1 flex-col gap-3">
-      <div class="flex shrink-0 flex-wrap items-center gap-3">
-        <Button :disabled="!canPush || isPushRunning || pushing || stats.total === 0" @click="handlePush">
-          <Loader2 v-if="isPushRunning || pushing" class="size-4 animate-spin" />
-          <Upload v-else class="size-4" />
-          {{ isPushRunning ? '推送中...' : '推送到 OJ' }}
-        </Button>
-        <span class="text-sm text-muted-foreground">
-          推送任务将处理所有 待推送/失败 的账号（账号需先同步 DOMjudge 比赛 ID）。
-        </span>
-      </div>
-
-      <AsyncTaskBar
-        v-if="pushTask"
-        title="账号推送"
-        :status="pushTask.status"
-        :total="pushTask.total"
-        :success="pushTask.success"
-        :failed="pushTask.failed"
-        :errors="pushTask.errors"
-      >
-        <template #actions>
-          <Button
-            v-if="pushTask.status === 'completed' && pushTask.failed > 0"
-            variant="outline"
-            size="sm"
-            class="h-7 text-xs"
-            @click="retryFailed"
-          >
-            重试失败项
-          </Button>
-          <Button v-if="pushTask.status === 'failed'" variant="outline" size="sm" class="h-7 text-xs" @click="retryFailed">
-            重新推送
-          </Button>
-        </template>
-      </AsyncTaskBar>
-      <div v-else class="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
-        尚未启动推送任务。点击「推送到 OJ」开始。
-      </div>
-    </div>
-
-    <!-- ── 核验 ── -->
-    <div v-else class="space-y-4">
-      <div class="space-y-4 rounded-lg border bg-card p-5">
-        <div class="space-y-1">
-          <h3 class="text-sm font-semibold">推送核验</h3>
-          <p class="text-[13px] text-muted-foreground">
-            与 DOMjudge 实际账号数据比对：一致数 / 不一致问题列表 / 孤儿账号（DOMjudge 有而本地无）。不一致与孤儿数据将自动修复（重置为待推送 / 删除）。
-          </p>
-        </div>
-        <Button variant="outline" :disabled="!canPush || isPushRunning || verifying || stats.pushed === 0" @click="handleVerify">
-          <Loader2 v-if="verifying" class="size-4 animate-spin" />
-          <ShieldCheck v-else class="size-4" />
-          {{ verifying ? '校验中...' : '校验推送' }}
-        </Button>
-        <p v-if="stats.pushed === 0" class="text-xs text-muted-foreground">当前没有已推送的账号可校验。</p>
-      </div>
     </div>
 
     <!-- ── 生成对话框 ── -->
