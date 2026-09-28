@@ -60,6 +60,9 @@ public class RoomsController {
             x.setRoomId(s.getRoomId());
             x.setLabel(s.getLabel());
             x.setSortOrder(s.getSortOrder());
+            x.setX(s.getX());
+            x.setY(s.getY());
+            x.setSeatNo(s.getSeatNo());
             sr.add(x);
         }
         return RoomResponse.fromSeatSelections(room.getId(), room.getName(), sr.size(),

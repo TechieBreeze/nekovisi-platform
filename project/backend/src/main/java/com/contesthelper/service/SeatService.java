@@ -171,11 +171,11 @@ public class SeatService {
             throw ApiException.badRequest("startNo 必须是正整数");
         }
 
-        List<Long> seatIds = seats.findIdsInRect(roomId, x1, y1, x2, y2);
-        if (seatIds.isEmpty()) {
+        List<Seat> seatList = new ArrayList<>(seats.findByRoomIdAndXBetweenAndYBetweenOrderByXAscYAsc(
+                roomId, Math.min(x1, x2), Math.max(x1, x2), Math.min(y1, y2), Math.max(y1, y2)));
+        if (seatList.isEmpty()) {
             return new AssignNumberResult(List.of(), List.of());
         }
-        List<Seat> seatList = new ArrayList<>(seats.findByIdIn(seatIds));  // 包成可变以防上游传不可变集合
         // 按 direction 排序
         seatList.sort(comparator(direction));
 

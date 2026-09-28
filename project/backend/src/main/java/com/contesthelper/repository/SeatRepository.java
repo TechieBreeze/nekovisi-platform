@@ -55,6 +55,10 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
                              @Param("x1") Integer x1, @Param("x2") Integer x2,
                              @Param("y1") Integer y1, @Param("y2") Integer y2);
 
+    /** 派生方法：同房间内，x 在 [x1,x2] 且 y 在 [y1,y2] 的座位（按 x,y 升序）。 */
+    List<Seat> findByRoomIdAndXBetweenAndYBetweenOrderByXAscYAsc(
+            Long roomId, Integer x1, Integer x2, Integer y1, Integer y2);
+
     @Query("SELECT COALESCE(MAX(s.sortOrder), 0) FROM Seat s WHERE s.roomId = :roomId")
     Integer findMaxSortOrder(@Param("roomId") Long roomId);
 

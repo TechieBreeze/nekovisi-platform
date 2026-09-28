@@ -60,3 +60,8 @@ node_modules/
 # --- ContestHelper 运行时数据（不提交） ---
 project/data/files/
 project/data/[0-9]*/
+
+# --- Build artifacts ---
+project/backend.jar
+project/backend/target/
+*.jar
