@@ -165,6 +165,20 @@ public class PushTaskService {
                     } catch (Exception e) {
                         addError(combined, "热身赛推送异常: " + truncate(e.getMessage(), 100));
                     }
+                } else {
+                    // 热身赛未同步（无 oj_warmup_id），告知用户并把未推送的 warmup 计入失败
+                    long warmupPending = contestAccounts.countByContestIdAndPushStatusInAndAccountType(
+                            contestId, List.of("pending", "failed"), "warmup");
+                    if (warmupPending > 0) {
+                        addError(combined,
+                                "热身赛未同步到 DOMjudge（oj_warmup_id 为空），" + warmupPending + " 个 warmup 账号被跳过。"
+                                        + "请在比赛概览中先同步热身赛，再推送。");
+                        combined.put("failed", (Integer) combined.get("failed") + (int) warmupPending);
+                        updateCombinedProgress(key, combined, totalPending,
+                                (Integer) combined.get("success"),
+                                (Integer) combined.get("failed"),
+                                (List<String>) combined.get("errors"));
+                    }
                 }
                 result = combined;
             } else {
