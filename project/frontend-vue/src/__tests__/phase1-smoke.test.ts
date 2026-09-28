@@ -77,18 +77,16 @@ async function mountAt(component: unknown, path: string) {
 }
 
 describe('Phase 1 页面挂载冒烟', () => {
-  it('机房管理 /rooms：渲染机房卡片与座位数', async () => {
+  it('机房管理 /rooms：渲染机房卡片与座位数（Excel 画布重构版）', async () => {
     const w = await mountAt(RoomsView, '/rooms')
     expect(w.text()).toContain('机房管理')
     expect(w.text()).toContain('机房A')
     expect(w.text()).toContain('机房B')
     expect(w.text()).toContain('2 个座位')
     expect(w.text()).toContain('0 个座位')
-    // 展开座位列表
-    const toggle = w.findAll('button').find((b) => b.text().includes('展开座位列表'))
-    expect(toggle).toBeTruthy()
-    await toggle!.trigger('click')
-    expect(w.text()).toContain('A01')
+    // 新版：按钮文案改为「打开布局编辑器」
+    const btn = w.findAll('button').find((b) => b.text().includes('布局编辑器'))
+    expect(btn).toBeTruthy()
     w.unmount()
   })
 

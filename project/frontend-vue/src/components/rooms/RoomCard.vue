@@ -13,6 +13,7 @@ import type { Room } from '@/types/rooms'
 
 import RoomDialog from './RoomDialog.vue'
 import SeatEditor from './SeatEditor.vue'
+import SeatLayoutEditor from './SeatLayoutEditor.vue'
 
 const props = defineProps<{
   room: Room
@@ -25,6 +26,7 @@ const emit = defineEmits<{
 const seatsOpen = ref(false)
 const editOpen = ref(false)
 const seatEditorOpen = ref(false)
+const editorOpen = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
 
@@ -82,21 +84,18 @@ async function handleDelete() {
     </CardHeader>
 
     <CardContent class="px-5 pb-5 pt-0">
-      <div v-if="room.seats.length > 0">
+      <div v-if="room.seats.length > 0" class="space-y-2">
         <Button
-          variant="ghost"
+          variant="outline"
           size="sm"
-          class="gap-1 px-0 text-muted-foreground"
-          @click="seatsOpen = !seatsOpen"
+          class="w-full"
+          @click="editorOpen = true"
         >
-          <ChevronDown v-if="seatsOpen" class="size-3.5" />
-          <ChevronRight v-else class="size-3.5" />
-          {{ seatsOpen ? '收起座位列表' : '展开座位列表' }}
+          <ChevronRight class="size-3.5" />
+          打开布局编辑器（{{ room.seats.length }} 个座位）
         </Button>
-        <div v-if="seatsOpen" class="mt-2 rounded-md bg-muted p-3">
-          <p class="break-all font-mono text-[13px] leading-relaxed text-foreground">
-            {{ room.seats.map((s) => s.label).join(', ') }}
-          </p>
+        <div class="rounded-md bg-muted p-2 text-[11px] text-muted-foreground">
+          <span class="font-mono">{{ room.seats.slice(0, 8).map((s) => s.label).join(', ') }}{{ room.seats.length > 8 ? ` 等 ${room.seats.length} 个` : '' }}</span>
         </div>
       </div>
       <p v-else class="text-[13px] text-muted-foreground">暂无座位，点击 + 添加</p>
@@ -110,6 +109,14 @@ async function handleDelete() {
     @update:open="seatEditorOpen = $event"
     @saved="emit('changed')"
   />
+  <SeatLayoutEditor
+    :open="editorOpen"
+    :room-id="room.id"
+    :initial-seats="room.seats"
+    @update:open="editorOpen = $event"
+    @changed="emit('changed')"
+  />
+
   <ConfirmDialog
     :open="deleteOpen"
     :title="`删除机房「${room.name}」`"

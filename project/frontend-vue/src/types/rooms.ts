@@ -1,10 +1,19 @@
-// 机房与座位（契约对齐 project/frontend/src/types/contest.ts + 后端 RoomsController）
+// 机房与座位（契约对齐后端 RoomsController / SeatsController）
 
+/** 单个座位（Excel 画布版本） */
 export interface Seat {
   id: number
   room_id: number
+  /** @Deprecated 字段保留但前端不再使用；按 (x,y) 渲染为 col_letter(x)+y */
   label: string
+  /** @Deprecated sort_order 不再使用；用 (y, x, seat_no) 排序 */
   sort_order: number
+  /** 平面 X 坐标 */
+  x: number
+  /** 平面 Y 坐标 */
+  y: number
+  /** 用户拖拽编号（NULL=未编号） */
+  seat_no: number | null
 }
 
 export interface Room {
@@ -16,10 +25,65 @@ export interface Room {
   updated_at: string
 }
 
+/** POST /api/rooms/{roomId}/seats（旧规则模式/手动列表）— 兼容保留 */
 export interface SeatBatchCreate {
   mode: 'rule' | 'manual'
   prefix?: string
   start?: number
   end?: number
   labels?: string[]
+}
+
+/** POST /api/rooms/{roomId}/seats/grid — 矩形批量建座位 */
+export interface SeatGridCreateRequest {
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+}
+
+export interface SeatGridCreateResponse {
+  created: Seat[]
+  skipped: Array<{ x: number; y: number }>
+}
+
+/** POST /api/rooms/{roomId}/seats/single — 单点建座位 */
+export interface SeatSingleCreateRequest {
+  x: number
+  y: number
+}
+
+/** PATCH /api/seats/{id} — 单座位更新 */
+export interface SeatPatchRequest {
+  x?: number
+  y?: number
+  seat_no?: number
+  clearSeatNo?: boolean
+}
+
+/** POST /api/seats/assign-number-range — 拖拽编号
+ * 注意：Jackson 全局 SNAKE_CASE，所有请求字段必须 snake_case，否则 422 */
+export type Direction = 'row-major' | 'col-major'
+
+export interface AssignNumberRangeRequest {
+  room_id: number
+  x1: number
+  y1: number
+  x2: number
+  y2: number
+  direction: Direction
+  start_no: number
+  asc: boolean
+}
+
+export interface AssignNumberSkipped {
+  id: number
+  x: number
+  y: number
+  reason: 'already_numbered' | 'seat_no_conflict'
+}
+
+export interface AssignNumberRangeResponse {
+  assigned: Seat[]
+  skipped: AssignNumberSkipped[]
 }
