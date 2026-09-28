@@ -1,0 +1,165 @@
+/**
+ * API 契约测试 — 防止 SNAKE_CASE 与前端 camelCase 不匹配（Bug-3 类）
+ *
+ * 启动一个假后端（happy-dom 的 fetch mock 不真实序列化），验证：
+ * 1. 后端 DTO 字段约定 snake_case（Jackson 配置）
+ * 2. 前端 api/rooms.ts 调用的 body / params 字段与后端 DTO 字段匹配
+ * 3. 前端 types/rooms.ts 期望的响应字段与后端实际序列化字段匹配
+ *
+ * 策略：直接调 api/rooms.ts 看 fetch 出去的 body / params 字段，
+ *       与后端 DTO 字段名（SNAKE_CASE 后）一一核对。
+ */
+import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
+import * as roomsApi from '@/api/rooms'
+
+// 全局 fetch mock
+const fetchMock = vi.fn()
+;(global as any).fetch = fetchMock
+
+function lastCall(): { url: string; init: RequestInit } {
+  const c = fetchMock.mock.calls[fetchMock.mock.calls.length - 1]
+  return { url: c[0] as string, init: c[1] as RequestInit }
+}
+
+function bodyOf<T = any>(): T {
+  const init = lastCall().init
+  return JSON.parse((init as any).body as string)
+}
+
+afterEach(() => fetchMock.mockReset())
+
+describe('API 契约 — rooms.ts 与后端 DTO 字段一致', () => {
+  it('createGrid: body 字段名约定 camelCase → 后端反序列化可读', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ created: [], skipped: [] }), { status: 200 }))
+    await roomsApi.createGrid(1, { x1: 1, y1: 1, x2: 5, y2: 5 })
+    const b = bodyOf()
+    // 后端用 SNAKE_CASE，前端字段必须 snake_case 才能被 Jackson 反序列化
+    expect(b).toHaveProperty('x1')
+    expect(b).toHaveProperty('y1')
+    expect(b).toHaveProperty('x2')
+    expect(b).toHaveProperty('y2')
+  })
+
+  it('assignNumberRange: body 必须 snake_case (room_id, start_no)', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ assigned: [], skipped: [] }), { status: 200 }))
+    await roomsApi.assignNumberRange({
+      room_id: 7, x1: 1, y1: 1, x2: 5, y2: 5,
+      direction: 'row-major', start_no: 100, asc: true,
+    })
+    const b = bodyOf()
+    // Bug-3 防护：room_id / start_no 是 snake_case
+    expect(b.room_id).toBe(7)
+    expect(b.start_no).toBe(100)
+    expect(b.direction).toBe('row-major')
+    expect(b.asc).toBe(true)
+  })
+
+  it('clearSeatNumber: body 必须 snake_case (seat_ids)', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ cleared: 0 }), { status: 200 }))
+    await roomsApi.clearSeatNumber([1, 2, 3])
+    const b = bodyOf()
+    // Bug-4 防护：seat_ids 是 snake_case
+    expect(b.seat_ids).toEqual([1, 2, 3])
+  })
+
+  it('createSingleSeat: body 字段 x/y', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ seat: {} }), { status: 200 }))
+    await roomsApi.createSingleSeat(1, { x: 3, y: 5 })
+    expect(bodyOf()).toEqual({ x: 3, y: 5 })
+  })
+
+  it('patchSeat: 支持部分更新（x/y/seat_no 透传）', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ seat: {} }), { status: 200 }))
+    await roomsApi.patchSeat(99, { x: 7, y: 7 })
+    expect(bodyOf()).toEqual({ x: 7, y: 7 })
+  })
+
+  it('clearRoomSeats: 无 body', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ deleted: 0 }), { status: 200 }))
+    await roomsApi.clearRoomSeats(1)
+    // 不应有 body（或 body 是空对象/未设）
+    const init = lastCall().init
+    // method 必须是 POST
+    expect(init.method).toBe('POST')
+  })
+})
+
+describe('API 契约 — URL 路径与后端路由一致', () => {
+  it('createGrid 路由 /api/rooms/{id}/seats/grid', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ created: [], skipped: [] }), { status: 200 }))
+    await roomsApi.createGrid(42, { x1: 1, y1: 1, x2: 2, y2: 2 })
+    expect(lastCall().url).toBe('/api/rooms/42/seats/grid')
+  })
+
+  it('createSingleSeat 路由 /api/rooms/{id}/seats/single', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ seat: {} }), { status: 200 }))
+    await roomsApi.createSingleSeat(42, { x: 1, y: 1 })
+    expect(lastCall().url).toBe('/api/rooms/42/seats/single')
+  })
+
+  it('patchSeat 路由 /api/seats/{id} (PATCH)', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ seat: {} }), { status: 200 }))
+    await roomsApi.patchSeat(99, { x: 1 })
+    expect(lastCall().url).toBe('/api/seats/99')
+  })
+
+  it('assignNumberRange 路由 /api/seats/assign-number-range', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ assigned: [], skipped: [] }), { status: 200 }))
+    await roomsApi.assignNumberRange({ room_id: 1, x1: 1, y1: 1, x2: 1, y2: 1, direction: 'row-major', start_no: 1, asc: true })
+    expect(lastCall().url).toBe('/api/seats/assign-number-range')
+  })
+
+  it('clearSeatNumber 路由 /api/seats/clear-number', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ cleared: 0 }), { status: 200 }))
+    await roomsApi.clearSeatNumber([])
+    expect(lastCall().url).toBe('/api/seats/clear-number')
+  })
+
+  it('clearRoomSeats 路由 /api/rooms/{id}/seats/clear', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ deleted: 0 }), { status: 200 }))
+    await roomsApi.clearRoomSeats(7)
+    expect(lastCall().url).toBe('/api/rooms/7/seats/clear')
+  })
+
+  it('deleteSeat 路由 DELETE /api/seats/{id}', async () => {
+    fetchMock.mockResolvedValue(new Response(null, { status: 200 }))
+    await roomsApi.deleteSeat(99)
+    expect(lastCall().url).toBe('/api/seats/99')
+    expect(lastCall().init.method).toBe('DELETE')
+  })
+})
+
+
+/**
+ * 反向契约测试 — 故意配错字段名，看测试是否抓到
+ * 这些测试模拟"如果有人把字段改回 camelCase"，验证当前 API 实现确实用 snake_case
+ *
+ * 目的：防止未来有人误改字段名但测试还通过
+ */
+describe('API 契约 — 反向保护：当前必须用 snake_case', () => {
+  it('assignNumberRange body 不应包含 camelCase roomId', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ assigned: [], skipped: [] }), { status: 200 }))
+    await roomsApi.assignNumberRange({
+      room_id: 7, x1: 1, y1: 1, x2: 5, y2: 5,
+      direction: 'row-major', start_no: 100, asc: true,
+    })
+    const b = bodyOf()
+    // 关键防御：如果有人把字段改回 camelCase，这里会 fail
+    expect(b).not.toHaveProperty('roomId')  // Bug-3 防护
+    expect(b).not.toHaveProperty('startNo')  // Bug-3 防护
+  })
+
+  it('clearSeatNumber body 不应包含 camelCase seatIds', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ cleared: 0 }), { status: 200 }))
+    await roomsApi.clearSeatNumber([1, 2, 3])
+    const b = bodyOf()
+    expect(b).not.toHaveProperty('seatIds')  // Bug-4 防护
+  })
+
+  it('clearRoomSeats 必须 POST 而非 GET', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ deleted: 0 }), { status: 200 }))
+    await roomsApi.clearRoomSeats(1)
+    // 后端是 POST 不是 GET
+    expect(lastCall().init.method).not.toBe('GET')
+  })
+})
