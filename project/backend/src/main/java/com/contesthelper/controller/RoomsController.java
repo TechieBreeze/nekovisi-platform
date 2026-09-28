@@ -247,8 +247,12 @@ public class RoomsController {
             SeatResponse x = new SeatResponse();
             x.setId(s.getId());
             x.setRoomId(s.getRoomId());
+            // label/sortOrder 已废弃，仅保留为兼容旧客户端
             x.setLabel(s.getLabel());
             x.setSortOrder(s.getSortOrder());
+            x.setX(s.getX());
+            x.setY(s.getY());
+            x.setSeatNo(s.getSeatNo());
             out.add(x);
         }
         return out;
