@@ -266,6 +266,10 @@ public class ContestsController {
     @Transactional
     public Map<String, Object> updateContest(@PathVariable Long contestId, @Valid @RequestBody ContestUpdate data) {
         Contest contest = requireContest(contestId);
+        // Bug-5/6 修复：archived 比赛任何字段都不允许修改（先前守卫仅拦截 finished/archived 基本字段）
+        if ("archived".equals(contest.getStatus())) {
+            throw ApiException.badRequest("已归档比赛不允许修改");
+        }
         if (List.of("finished", "archived").contains(contest.getStatus())) {
             if (data.getName() != null || data.getPrefix() != null
                     || data.getOjConfigId() != null || data.getPasswordLength() != null) {
