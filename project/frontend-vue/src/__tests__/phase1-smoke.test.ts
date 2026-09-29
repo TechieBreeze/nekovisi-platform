@@ -25,7 +25,7 @@ const router = createRouter({
 
 const fixtures: Record<string, unknown> = {
   '/api/rooms/': [
-    { id: 1, name: '机房A', seat_count: 2, seats: [{ id: 1, room_id: 1, label: 'A01', sort_order: 1 }, { id: 2, room_id: 1, label: 'A02', sort_order: 2 }], created_at: '2026-09-22T10:00:00', updated_at: '2026-09-22T10:00:00' },
+    { id: 1, name: '机房A', seat_count: 2, seats: [{ id: 1, room_id: 1, label: 'A01', sort_order: 1, x: 1, y: 1, seat_no: null }, { id: 2, room_id: 1, label: 'A02', sort_order: 2, x: 2, y: 1, seat_no: null }], created_at: '2026-09-22T10:00:00', updated_at: '2026-09-22T10:00:00' },
     { id: 2, name: '机房B', seat_count: 0, seats: [], created_at: '2026-09-22T10:00:00', updated_at: '2026-09-22T10:00:00' },
   ],
   '/api/registrations/templates': [
@@ -77,16 +77,19 @@ async function mountAt(component: unknown, path: string) {
 }
 
 describe('Phase 1 页面挂载冒烟', () => {
-  it('机房管理 /rooms：渲染机房卡片与座位数（Excel 画布重构版）', async () => {
+  it('机房管理 /rooms：渲染紧凑机房卡片（grid + 缩略图）', { timeout: 20000 }, async () => {
     const w = await mountAt(RoomsView, '/rooms')
     expect(w.text()).toContain('机房管理')
     expect(w.text()).toContain('机房A')
     expect(w.text()).toContain('机房B')
-    expect(w.text()).toContain('2 个座位')
-    expect(w.text()).toContain('0 个座位')
-    // 新版：按钮文案改为「打开布局编辑器」
-    const btn = w.findAll('button').find((b) => b.text().includes('布局编辑器'))
-    expect(btn).toBeTruthy()
+    // 新版显示：n/m 编号 label + 网格规格
+    expect(w.text()).toContain('0/2')  // 机房A 编号进度
+    expect(w.text()).toContain('2 × 1')  // 机房A 网格尺寸
+    expect(w.text()).toContain('空机房')  // 机房B 状态
+    expect(w.text()).toContain('尚未创建座位')  // 机房B 占位
+    // 主操作：布局按钮（每张卡片一个）
+    const btns = w.findAll('button').filter((b) => b.text().includes('布局'))
+    expect(btns.length).toBeGreaterThanOrEqual(2)
     w.unmount()
   })
 

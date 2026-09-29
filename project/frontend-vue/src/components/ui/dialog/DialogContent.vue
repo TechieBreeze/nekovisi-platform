@@ -13,21 +13,31 @@ import { cn } from '@/lib/utils'
 
 const props = defineProps<DialogContentProps>()
 const emits = defineEmits<DialogContentEmits>()
+
+/** 阻止点击遮罩/外部关闭（编辑场景框选会拖到 dialog 外） */
+function onPointerDownOutside(e: Event) {
+  e.preventDefault()
+}
+function onInteractOutside(e: Event) {
+  e.preventDefault()
+}
 </script>
 
 <template>
   <DialogPortal>
     <DialogOverlay
-      class="fixed inset-0 z-50 bg-black/60 data-[state=open]:animate-[fade-in_150ms_ease-out] data-[state=closed]:animate-[fade-out_120ms_ease-in]"
+      class="fixed inset-0 z-50 bg-black/60"
     />
     <RekaDialogContent
       v-bind="props"
       :class="
         cn(
-          'fixed left-1/2 top-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border bg-popover p-6 text-popover-foreground shadow-lg data-[state=open]:animate-[zoom-in_200ms_ease-out] data-[state=closed]:animate-[zoom-out_150ms_ease-in]',
+          'fixed left-1/2 top-1/2 z-50 grid w-full max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border bg-popover p-6 text-popover-foreground shadow-lg',
           $attrs.class,
         )
       "
+      @pointer-down-outside="onPointerDownOutside"
+      @interact-outside="onInteractOutside"
     >
       <slot />
       <DialogClose

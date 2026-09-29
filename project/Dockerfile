@@ -30,7 +30,10 @@ ENV CONTESTHELPER_DATA_DIR=/app/data \
     DB_USER=contesthelper \
     DB_PASSWORD=contesthelper
 
+# 拷贝后端 jar
 COPY --from=backend-build /build/target/contesthelper-backend-0.1.0.jar /app/backend.jar
+
+# 前端 dist（multi-stage build 注入）
 COPY --from=frontend-build /build/dist /app/frontend/dist
 
 EXPOSE 8800

@@ -29,7 +29,7 @@ import java.util.*;
 @Service
 public class SeatService {
 
-    private static final int COORD_MIN = 0;
+    private static final int COORD_MIN = -9999;
     private static final int COORD_MAX = 9999;
     private static final int MAX_GRID_CELLS = 500;  // 单次矩形最多 500 格
 
@@ -264,19 +264,102 @@ public class SeatService {
     /** 旧 label 字段自动生成（兼容 DB 唯一约束 uq_room_id_label）。*/
     private String autoLabel(int x, int y) {
         // 列字母：A=1, B=2, ..., Z=26, AA=27, AB=28...
-        StringBuilder sb = new StringBuilder();
-        int v = x;
+        // 支持负坐标：x<0 用 "N" 前缀（负号），x=0 用 "0"
+        String sign = x < 0 ? "-" : "";
+        int v = Math.abs(x);
+        StringBuilder letters = new StringBuilder();
+        if (v == 0) {
+            letters.append('0');
+        }
         while (v > 0) {
             v--;
-            sb.insert(0, (char) ('A' + v % 26));
+            letters.insert(0, (char) ('A' + v % 26));
             v /= 26;
         }
-        return sb.append(y).toString();
+        return sign + letters + y;
     }
 
     // ───────── 结果类型 ─────────
 
+/**
+     * 批量 upsert 座位：对每个 item（{x, y, seat_no?})：
+     * - 已存在 (roomId, x, y) → 更新 seat_no（若 null 则清空）
+     * - 不存在 → 创建（自动 label + sortOrder）
+     * - 同房间内同 seat_no 冲突 → 跳过并返回 skipped
+     *
+     * 设计要点：用户操作即落库（方案 A）。
+     * 不存在"未保存草稿"概念——画布上每个座位都立即 DB。
+     */
+    @Transactional
+    public BatchUpsertResult batchUpsert(Long roomId, List<SeatUpsertItem> items) {
+        if (items == null || items.isEmpty()) {
+            return new BatchUpsertResult(List.of(), List.of(), List.of());
+        }
+        if (items.size() > 500) {
+            throw ApiException.badRequest("单次最多批量 upsert 500 个座位");
+        }
+        List<Seat> created = new ArrayList<>();
+        List<Seat> updated = new ArrayList<>();
+        List<SkippedSeat> skipped = new ArrayList<>();
+
+        for (SeatUpsertItem item : items) {
+            if (item == null) continue;
+            int x = item.x(), y = item.y();
+            if (x < COORD_MIN || x > COORD_MAX || y < COORD_MIN || y > COORD_MAX) {
+                skipped.add(new SkippedSeat(null, x, y, "invalid_coordinates"));
+                continue;
+            }
+
+            // 查现有座位
+            java.util.Optional<Seat> existing = seats.findByRoomIdAndXAndY(roomId, x, y);
+            if (existing.isPresent()) {
+                Seat seat = existing.get();
+                Integer newNo = item.seatNo();  // null 表示清空
+                Integer oldNo = seat.getSeatNo();
+                if (java.util.Objects.equals(oldNo, newNo)) {
+                    // 无变化
+                    continue;
+                }
+                if (newNo != null) {
+                    // 检查同房间内编号冲突（排除自己）
+                    if (seats.countByRoomSeatNoExcludingId(roomId, newNo, seat.getId()) > 0) {
+                        skipped.add(new SkippedSeat(seat.getId(), x, y, "seat_no_conflict"));
+                        continue;
+                    }
+                }
+                seat.setSeatNo(newNo);
+                updated.add(seat);
+            } else {
+                // 创建
+                if (item.seatNo() != null) {
+                    // 检查同房间内编号冲突
+                    if (seats.countByRoomSeatNoExcludingId(roomId, item.seatNo(), -1L) > 0) {
+                        skipped.add(new SkippedSeat(null, x, y, "seat_no_conflict"));
+                        continue;
+                    }
+                }
+                Seat seat = new Seat();
+                seat.setRoomId(roomId);
+                seat.setX(x);
+                seat.setY(y);
+                seat.setLabel(autoLabel(x, y));
+                seat.setSortOrder((y - 1) * 100 + x);  // 简单 row-major 序号
+                seat.setSeatNo(item.seatNo());
+                java.time.LocalDateTime now = java.time.LocalDateTime.now();
+                seat.setCreatedAt(now);
+                
+                created.add(seat);
+            }
+        }
+
+        if (!created.isEmpty()) seats.saveAll(created);
+        if (!updated.isEmpty()) seats.saveAll(updated);
+        return new BatchUpsertResult(created, updated, skipped);
+    }
+
     public record GridCreateResult(List<Seat> created, List<int[]> skipped) {}
     public record AssignNumberResult(List<Seat> assigned, List<SkippedSeat> skipped) {}
+    public record BatchUpsertResult(List<Seat> created, List<Seat> updated, List<SkippedSeat> skipped) {}
+    public record SeatUpsertItem(int x, int y, Integer seatNo) {}
     public record SkippedSeat(Long id, Integer x, Integer y, String reason) {}
 }

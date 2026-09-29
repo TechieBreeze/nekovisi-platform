@@ -87,3 +87,29 @@ export interface AssignNumberRangeResponse {
   assigned: Seat[]
   skipped: AssignNumberSkipped[]
 }
+
+
+/** POST /api/rooms/{roomId}/seats/batch-upsert — 批量 upsert 座位 */
+export interface SeatBatchUpsertItem {
+  x: number
+  y: number
+  seat_no?: number | null
+  clear_seat_no?: boolean
+}
+
+export interface SeatBatchUpsertRequest {
+  items: SeatBatchUpsertItem[]
+}
+
+export interface SeatBatchUpsertSkipped {
+  id: number | null
+  x: number
+  y: number
+  reason: string
+}
+
+export interface SeatBatchUpsertResponse {
+  created: Seat[]
+  updated: Seat[]
+  skipped: SeatBatchUpsertSkipped[]
+}

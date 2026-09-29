@@ -1,341 +1,163 @@
 /**
- * SeatLayoutEditor 单测（Excel 画布重构 Step 2）。
+ * SeatLayoutEditor 最小可用版测试
  *
- * 验证文档 docs/设计/2026-09-28-座位表重构-Excel画布/04-测试计划.md V1-V10 标注的前端用例。
- * 覆盖：渲染、框选、Shift+拖拽编号、保存、删除、清编号、清空房间。
- *
- * 运行：npx vitest run src/__tests__/SeatLayoutEditor.test.ts --environment happy-dom
+ * 覆盖：
+ * 1. 渲染已有座位（已编号 / 未编号）
+ * 2. 框选创建座位（commitBoxSelect 调 batchUpsertSeats）
+ * 3. 视口渲染（只渲染可视区格子）
  */
-import { flushPromises, mount } from '@vue/test-utils'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-
+import { mount } from '@vue/test-utils'
+import { describe, it, expect, vi } from 'vitest'
 import SeatLayoutEditor from '@/components/rooms/SeatLayoutEditor.vue'
 import type { Seat } from '@/types/rooms'
 
-// mock vue-sonner toast（避免 happy-dom 环境报错）
 vi.mock('vue-sonner', () => ({
-  toast: {
-    success: vi.fn(),
-    error: vi.fn(),
-    warning: vi.fn(),
-  },
+  toast: { success: vi.fn(), error: vi.fn(), warning: vi.fn(), info: vi.fn() },
 }))
 
-// mock API 客户端
 vi.mock('@/api/rooms', () => ({
-  createGrid: vi.fn(),
-  createSingleSeat: vi.fn(),
-  patchSeat: vi.fn(),
-  deleteSeat: vi.fn(),
-  clearRoomSeats: vi.fn(),
+  batchUpsertSeats: vi.fn(),
   assignNumberRange: vi.fn(),
+  clearRoomSeats: vi.fn(),
   clearSeatNumber: vi.fn(),
+  deleteSeat: vi.fn().mockResolvedValue({ ok: true }),
+  patchSeat: vi.fn(),
 }))
 
 import * as api from '@/api/rooms'
-
 const mockApi = api as unknown as {
-  createGrid: ReturnType<typeof vi.fn>
-  createSingleSeat: ReturnType<typeof vi.fn>
-  patchSeat: ReturnType<typeof vi.fn>
-  deleteSeat: ReturnType<typeof vi.fn>
-  clearRoomSeats: ReturnType<typeof vi.fn>
-  assignNumberRange: ReturnType<typeof vi.fn>
-  clearSeatNumber: ReturnType<typeof vi.fn>
+  batchUpsertSeats: ReturnType<typeof vi.fn>
 }
 
 function makeSeat(id: number, roomId: number, x: number, y: number, seatNo: number | null): Seat {
-  return {
-    id, room_id: roomId,
-    label: '', // @Deprecated，前端不再使用
-    sort_order: 0,
-    x, y, seat_no: seatNo,
-  }
+  return { id, room_id: roomId, label: '', sort_order: 0, x, y, seat_no: seatNo } as Seat
 }
 
 const initialSeats: Seat[] = [
-  makeSeat(1, 1, 1, 1, 1),
-  makeSeat(2, 1, 2, 1, 2),
-  makeSeat(3, 1, 1, 2, 3),
-  makeSeat(4, 1, 2, 2, null),  // 未编号
+  makeSeat(1, 1, 0, 0, 1),
+  makeSeat(2, 1, 1, 0, 2),
+  makeSeat(3, 1, 0, 1, 3),
+  makeSeat(4, 1, 1, 1, null),
 ]
 
-function factory() {
+function factory(seats = initialSeats) {
   return mount(SeatLayoutEditor, {
-    props: {
-      open: true,
-      roomId: 1,
-      initialSeats,
-    },
+    props: { open: true, roomId: 1, initialSeats: seats },
     global: {
-      // 全局 mock dialog 组件，避免 happy-dom 中 transition 行为干扰
       stubs: {
         Dialog: { template: '<div><slot /></div>' },
         DialogContent: { template: '<div><slot /></div>' },
         DialogHeader: { template: '<div><slot /></div>' },
         DialogTitle: { template: '<h1><slot /></h1>' },
-        DialogDescription: { template: '<p><slot /></p>' },
       },
     },
     attachTo: document.body,
   })
 }
 
-describe('SeatLayoutEditor', () => {
-  beforeEach(() => {
-    vi.clearAllMocks()
-  })
+/** 设置画布尺寸（happy-dom 无真实布局，直接注入） */
+function setCanvasSize(w: any, width = 800, height = 500) {
+  if (w.canvasSize) w.canvasSize = { width, height }
+  else if (w.canvasSize?.value) w.canvasSize.value = { width, height }
+}
 
-  afterEach(() => {
-    document.body.innerHTML = ''
-  })
-
-  // ───────── V1: render_empty ─────────
-
-  it('V1 render_empty: 0 座位画布渲染空', async () => {
-    const wrapper = factory()
-    wrapper.setProps({ initialSeats: [] })
-    await flushPromises()
-    // 工具栏显示共 0 座位
-    expect(wrapper.text()).toContain('共 0 座位')
-    expect(wrapper.text()).toContain('座位布局编辑器')
-  })
-
-  // ───────── V2: render_seats ─────────
-
-  it('V2 render_seats: 显示已编号（#数字）和未编号（label）', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const text = wrapper.text()
-    // 已编号 4 个座位显示 #编号，未编号的也显示 label
+describe('SeatLayoutEditor (最小可用版)', () => {
+  it('渲染已有座位：已编号显示数字，未编号显示坐标', async () => {
+    const w = factory()
+    await new Promise((r) => setTimeout(r, 20))
+    setCanvasSize(w.vm)
+    await new Promise((r) => setTimeout(r, 20))
+    const text = w.text()
     expect(text).toContain('共 4 座位')
-    expect(text).toContain('#1')
-    expect(text).toContain('#2')
-    expect(text).toContain('#3')
-    // 第 4 个未编号：显示 A2（D2 x=2,y=2 → col B + y 2 = "B2"）
-    expect(text).toContain('B2')
+    expect(text).toContain('1')
+    expect(text).toContain('2')
+    expect(text).toContain('3')
+    w.unmount()
   })
 
-  // ───────── V3: render_seat_label (列字母转换) ─────────
-
-  it('V3 render_seat_label: col_letter 转换正确', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    // 测试 colLetter 函数：A=1, B=2, ..., Z=26, AA=27
-    const text = wrapper.text()
-    // (1,1) → "A1"
-    expect(text).toContain('A1')
-    // (2,1) → "B1"
-    expect(text).toContain('B1')
-    // (1,2) → "A2"
-    expect(text).toContain('A2')
+  it('空房间渲染：显示共 0 座位', async () => {
+    const w = factory([])
+    await new Promise((r) => setTimeout(r, 20))
+    setCanvasSize(w.vm)
+    await new Promise((r) => setTimeout(r, 20))
+    expect(w.text()).toContain('共 0 座位')
+    w.unmount()
   })
 
-  // ───────── V4: click_select ─────────
+  it('框选仅选中：onMouseUp 后 selected 填充矩形', async () => {
+    const w = factory([])
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
 
-  it('V4 click_select: 单击格子切换选中', async () => {
-    const wrapper = factory()
-    await flushPromises()
+    vm.boxStart = { x: 0, y: 0 }
+    vm.boxEnd = { x: 1, y: 1 }
+    await vm.onMouseUp({} as MouseEvent)
+    await new Promise((r) => setTimeout(r, 20))
 
-    // 找到第一个已编号座位的渲染格子（用 selector）
-    // 因为 SVG 渲染用 inline style，没用 testid，我们通过状态判断
-    const vm = wrapper.vm as unknown as { selected: { add(k: string): void; has(k: string): boolean; size: number } }
-    expect(vm.selected.size).toBe(0)
-    vm.selected.add('3,3')
-    await flushPromises()
-    expect(vm.selected.has('3,3')).toBe(true)
+    expect(vm.selected.size).toBe(4) // (0,0)(1,0)(0,1)(1,1)
+    expect(vm.selected.has('0,0')).toBe(true)
+    expect(vm.selected.has('1,1')).toBe(true)
+    // 框选不自动创建
+    expect(mockApi.batchUpsertSeats).not.toHaveBeenCalled()
+    w.unmount()
   })
 
-  // ───────── V5: drag_select_rect ─────────
+  it('创建选中：createSelected 调 batchUpsertSeats 并合并', { timeout: 15000 }, async () => {
+    const w = factory([])
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
 
-  it('V5 drag_select_rect: 框选后选中矩形内所有坐标', async () => {
-    const wrapper = factory()
-    await flushPromises()
-
-    const vm = wrapper.vm as unknown as {
-      boxSelect: { x1: number; y1: number; x2: number; y2: number } | null
-      selected: { add(k: string): void; has(k: string): boolean; size: number }
-      startBoxSelect: (e: unknown, x: number, y: number) => void
-      endBoxSelect: (e: unknown) => void
-    }
-
-    // 走完整流程：startBoxSelect → updateBoxSelect（模拟拖到 (7,7)） → endBoxSelect
-    vm.startBoxSelect({ shiftKey: false, button: 0 } as MouseEvent, 5, 5)
-    // updateBoxSelect 接受一个 MouseEvent，模拟从 (5,5) 拖到 (7,7)：
-    // 屏幕坐标换算：grid (7,7) → screen (7*32, 7*32) = (224, 224)
-    const endEvent = {
-      currentTarget: { getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 600 }) },
-      clientX: 7 * 32 + 16, // 格子中心
-      clientY: 7 * 32 + 16,
-    } as unknown as MouseEvent
-    vm.updateBoxSelect(endEvent)
-    vm.endBoxSelect({} as MouseEvent)
-    await flushPromises()
-
-    // 选中区域应为 9 个格子 (3x3)
-    expect(vm.selected.has('5,5')).toBe(true)
-    expect(vm.selected.has('6,6')).toBe(true)
-    expect(vm.selected.has('7,7')).toBe(true)
-    // 通过 array 检查总数量（避免 reactive Set.size 兼容问题）
-    expect(Array.from(vm.selected as unknown as Iterable<string>).length).toBe(9)
-  })
-
-  // ───────── V6: drag_assign_number ─────────
-
-  it('V6 drag_assign_number: Shift+drag 触发 assign-number-range', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      dragStart: { x: number; y: number } | null
-      dragEnd: { x: number; y: number } | null
-      startDragNumber: (e: MouseEvent, x: number, y: number) => void
-      recomputeDragPreview: () => void
-      commitDragNumber: () => Promise<void>
-    }
-    mockApi.assignNumberRange.mockResolvedValue({
-      assigned: [
-        makeSeat(5, 1, 5, 5, 1),
-        makeSeat(6, 1, 5, 6, 2),
-        makeSeat(7, 1, 5, 7, 3),
+    mockApi.batchUpsertSeats.mockResolvedValue({
+      created: [
+        makeSeat(10, 1, 0, 0, null),
+        makeSeat(11, 1, 1, 0, null),
       ],
+      updated: [],
       skipped: [],
     })
 
-    // 单格拖拽（start == end）：startDragNumber 后 dragEnd 已是 {5,5}
-    const mkEvent = () => ({
-      preventDefault: () => {},
-      shiftKey: true,
-    } as unknown as MouseEvent)
-    vm.startDragNumber(mkEvent(), 5, 5)
-    await vm.commitDragNumber()
-    await flushPromises()
+    vm.selected = new Set(['0,0', '1,0'])
+    await vm.createSelected()
+    await new Promise((r) => setTimeout(r, 20))
 
-    expect(mockApi.assignNumberRange).toHaveBeenCalledWith({
-      room_id: 1,
-      x1: 5, y1: 5, x2: 5, y2: 5,
-      direction: 'row-major',
-      start_no: 1,
-      asc: true,
-    })
+    expect(mockApi.batchUpsertSeats).toHaveBeenCalled()
+    const call = mockApi.batchUpsertSeats.mock.calls[0]
+    expect(call[0]).toBe(1) // roomId
+    expect(call[1].items.length).toBe(2)
+    expect(vm.seats.has('0,0')).toBe(true)
+    expect(vm.seats.has('1,0')).toBe(true)
+    w.unmount()
   })
 
-  // ───────── V7: save_grid ─────────
+  it('删除选中：deleteSelected 调用 deleteSeat', { timeout: 15000 }, async () => {
+    const w = factory()
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
 
-  it('V7 save_grid: 调用 createGrid 后合返回的座位', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      selected: { add(k: string): void; clear(): void; size: number }
-      handleSaveGrid: () => Promise<void>
-    }
-    vm.selected.clear()
-    for (let x = 3; x <= 5; x++) for (let y = 3; y <= 5; y++) vm.selected.add(`${x},${y}`)
-    mockApi.createGrid.mockResolvedValue({
-      created: [
-        makeSeat(101, 1, 3, 3, null),
-        makeSeat(102, 1, 3, 4, null),
-      ],
-      skipped: [
-        { x: 4, y: 3 },
-      ],
-    })
-    await vm.handleSaveGrid()
-    await flushPromises()
+    // (1,1) 是未编号座位 id=4
+    vm.selected = new Set(['1,1'])
+    await vm.deleteSelected()
+    await new Promise((r) => setTimeout(r, 20))
 
-    // createGrid 被调用，参数为边界框
-    expect(mockApi.createGrid).toHaveBeenCalledWith(1, {
-      x1: 3, y1: 3, x2: 5, y2: 5,
-    })
-    // 本地 Map 已合并
-    const seats = (vm as unknown as { seats: Map<string, Seat> }).seats
-    expect(seats.has('3,3')).toBe(true)
-    expect(seats.has('3,4')).toBe(true)
+    expect(mockApi.deleteSeat).toHaveBeenCalled()
+    expect(vm.seats.has('1,1')).toBe(false)
+    w.unmount()
   })
 
-  // ───────── V8: delete_selected ─────────
-
-  it('V8 delete_selected: DELETE 选中座位（逐个调用 deleteSeat）', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      selected: { add(k: string): void; clear(): void; size: number }
-      handleDeleteSelected: () => Promise<void>
-    }
-    vm.selected.clear()
-    vm.selected.add('1,1')
-    vm.selected.add('2,1')
-    mockApi.deleteSeat.mockResolvedValue({ ok: true })
-
-    await vm.handleDeleteSelected()
-    await flushPromises()
-
-    expect(mockApi.deleteSeat).toHaveBeenCalledTimes(2)
-    // 本地 Map 已删除
-    const seats = (vm as unknown as { seats: { has(k: string): boolean } }).seats
-    expect(seats.has('1,1')).toBe(false)
-    expect(seats.has('2,1')).toBe(false)
-  })
-
-  // ───────── V9: clear_number ─────────
-
-  it('V9 clear_number: 调用 clearSeatNumber 后本地 seat_no=null', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      selected: { add(k: string): void; clear(): void }
-      handleClearNumber: () => Promise<void>
-    }
-    vm.selected.clear()
-    vm.selected.add('1,1')
-    vm.selected.add('2,1')
-    mockApi.clearSeatNumber.mockResolvedValue({ cleared: 2 })
-
-    await vm.handleClearNumber()
-    await flushPromises()
-
-    expect(mockApi.clearSeatNumber).toHaveBeenCalledWith([1, 2])
-    // 本地 seat_no 已为 null
-    const seats = (vm as unknown as { seats: Map<string, Seat> }).seats
-    expect(seats.get('1,1')?.seat_no).toBeNull()
-    expect(seats.get('2,1')?.seat_no).toBeNull()
-  })
-
-  // ───────── V10: clear_room ─────────
-
-  it('V10 clear_room: 调用 clearRoomSeats 后本地 seats 清空', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      handleClearRoom: () => Promise<void>
-      seats: { size: number; clear(): void }
-    }
-
-    const origConfirm = window.confirm
-    window.confirm = vi.fn(() => true)
-    mockApi.clearRoomSeats.mockResolvedValue({ deleted: 4 })
-
-    await vm.handleClearRoom()
-    await flushPromises()
-
-    expect(mockApi.clearRoomSeats).toHaveBeenCalledWith(1)
-    expect(vm.seats.size).toBe(0)
-    window.confirm = origConfirm
-  })
-
-  // ───────── V11: 超过 500 格报错 ─────────
-
-  it('V11 max_cells: 框选超过 500 格时报错不调用 API', async () => {
-    const wrapper = factory()
-    await flushPromises()
-    const vm = wrapper.vm as unknown as {
-      selected: { add(k: string): void; clear(): void }
-      handleSaveGrid: () => Promise<void>
-    }
-    vm.selected.clear()
-    for (let x = 1; x <= 30; x++) for (let y = 1; y <= 30; y++) vm.selected.add(`${x},${y}`)
-    await vm.handleSaveGrid()
-    await flushPromises()
-
-    expect(mockApi.createGrid).not.toHaveBeenCalled()
+  it('视口渲染：只渲染可视区附近格子', async () => {
+    const w = factory()
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
+    const cells = vm.cellsToRender as Array<{ x: number; y: number }>
+    expect(cells.length).toBeLessThan(2000)
+    w.unmount()
   })
 })

@@ -21,6 +21,9 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
     /** 新排序：(y ASC, x ASC)。座位按行优先、列内按 x 递增。*/
     List<Seat> findByRoomIdOrderByYAscXAsc(Long roomId);
 
+    /** 按 roomId + (x,y) 查找单个座位（用于 batch upsert）。*/
+    java.util.Optional<Seat> findByRoomIdAndXAndY(Long roomId, Integer x, Integer y);
+
     /** 检查同房间内某坐标是否已被占用。*/
     boolean existsByRoomIdAndXAndY(Long roomId, Integer x, Integer y);
 

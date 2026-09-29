@@ -1,15 +1,13 @@
 <script setup lang="ts">
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
-import { ChevronDown, ChevronRight, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { deleteRoom } from '@/api/rooms'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
-import { Card, CardContent, CardHeader } from '@/components/ui/card'
 import { ConfirmDialog } from '@/components/common'
-import type { Room } from '@/types/rooms'
+import type { Room, Seat } from '@/types/rooms'
 
 import RoomDialog from './RoomDialog.vue'
 import SeatEditor from './SeatEditor.vue'
@@ -23,12 +21,73 @@ const emit = defineEmits<{
   changed: []
 }>()
 
-const seatsOpen = ref(false)
 const editOpen = ref(false)
 const seatEditorOpen = ref(false)
 const editorOpen = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
+
+/* ───────── 缩略图：按真实 (cols × rows) 比例渲染 + cell 正方形 ───────── */
+interface ThumbBox { x1: number; x2: number; y1: number; y2: number; cols: number; rows: number; cellSize: number }
+/* cellSize 算法：让每个 cell 保持正方形，且整体不超过 maxWidth=240, maxHeight=120 */
+const THUMB_GAP = 2
+const THUMB_MAX_W = 240
+const THUMB_MAX_H = 120
+const thumb = computed<ThumbBox | null>(() => {
+  const seats: Seat[] = props.room.seats ?? []
+  if (!seats.length) return null
+  let x1 = Infinity, y1 = Infinity, x2 = -Infinity, y2 = -Infinity
+  for (const s of seats) {
+    const sx = typeof s.x === 'number' && Number.isFinite(s.x) ? s.x : NaN
+    const sy = typeof s.y === 'number' && Number.isFinite(s.y) ? s.y : NaN
+    if (Number.isNaN(sx) || Number.isNaN(sy)) continue  // 跳过非法坐标
+    if (sx < x1) x1 = sx
+    if (sy < y1) y1 = sy
+    if (sx > x2) x2 = sx
+    if (sy > y2) y2 = sy
+  }
+  if (!Number.isFinite(x1)) return null
+  const cols = x2 - x1 + 1
+  const rows = y2 - y1 + 1
+  // cell 必须正方形：在 maxW/MAX_H 限制下取 cellSize
+  const maxCellW = (THUMB_MAX_W - THUMB_GAP * (cols - 1)) / cols
+  const maxCellH = (THUMB_MAX_H - THUMB_GAP * (rows - 1)) / rows
+  const cellSize = Math.max(2, Math.min(maxCellW, maxCellH))
+  return { x1, x2, y1, y2, cols, rows, cellSize }
+})
+
+const numberedSet = computed(() => {
+  const set = new Set<string>()
+  for (const s of props.room.seats) {
+    if (s.seat_no != null) set.add(`${s.x},${s.y}`)
+  }
+  return set
+})
+
+/* 全部座位坐标集合（用于渲染缩略图 + 跳过空白格） */
+const allSeatsSet = computed(() => {
+  const set = new Set<string>()
+  for (const s of props.room.seats) set.add(`${s.x},${s.y}`)
+  return set
+})
+
+const numberedCount = computed(() => numberedSet.value.size)
+
+/* 真实 (cols × rows) 网格 bbox（用于给不规则布局预留画布） */
+interface BBox { cols: number; rows: number }
+const bbox = computed<BBox>(() => {
+  const t = thumb.value
+  if (!t) return { cols: 0, rows: 0 }
+  return { cols: t.cols, rows: t.rows }
+})
+
+/* 缩略图某格是否有座位（lx, ly 是 1-based 缩略图本地坐标） */
+function hasSeat(lx: number, ly: number): boolean {
+  if (!thumb.value) return false
+  const x = thumb.value.x1 + (lx - 1)
+  const y = thumb.value.y1 + (ly - 1)
+  return allSeatsSet.value.has(`${x},${y}`)
+}
 
 async function handleDelete() {
   deleting.value = true
@@ -46,17 +105,80 @@ async function handleDelete() {
 </script>
 
 <template>
-  <Card class="transition-shadow duration-150 hover:shadow-md">
-    <CardHeader class="flex flex-row items-center justify-between space-y-0 pb-2">
-      <div class="flex min-w-0 items-center gap-3">
-        <h3 class="truncate text-[15px] font-semibold text-foreground">{{ room.name }}</h3>
-        <Badge variant="secondary">{{ room.seat_count }} 个座位</Badge>
+  <div
+    class="group relative flex flex-col overflow-hidden rounded-xl border border-border/60 bg-card p-4 transition-all hover:border-border hover:shadow-md"
+  >
+    <!-- 顶部：标题 + 编号状态 -->
+    <div class="mb-3 flex items-start justify-between gap-3">
+      <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
+        {{ room.name }}
+      </h3>
+      <div v-if="thumb" class="shrink-0 text-right">
+        <div class="text-[10px] uppercase tracking-wider text-muted-foreground">编号</div>
+        <div class="text-[13px] font-medium leading-tight">
+          <span :class="numberedCount > 0 ? 'text-primary' : 'text-muted-foreground'">{{ numberedCount }}</span>
+          <span class="text-muted-foreground">/{{ room.seat_count }}</span>
+        </div>
       </div>
+      <div v-else class="shrink-0 text-right text-[10px] uppercase tracking-wider text-muted-foreground">
+        空机房
+      </div>
+    </div>
+
+    <!-- 缩略图：按真实 (cols × rows) 比例 + 座位永远正方形 -->
+    <div class="mb-3 rounded-lg bg-muted/40 p-3">
+      <div v-if="thumb" class="space-y-2">
+        <!-- 外层 wrapper: flex 居中，溢出隐藏 -->
+        <div class="flex h-[140px] items-center justify-center overflow-hidden">
+          <div
+            :style="{
+              width: `${thumb.cellSize * bbox.cols + (bbox.cols - 1) * 2}px`,
+              height: `${thumb.cellSize * bbox.rows + (bbox.rows - 1) * 2}px`,
+              display: 'grid',
+              gridTemplateColumns: `repeat(${bbox.cols}, ${thumb.cellSize}px)`,
+              gridTemplateRows: `repeat(${bbox.rows}, ${thumb.cellSize}px)`,
+              gap: '2px',
+            }"
+          >
+            <template v-for="ly in bbox.rows" :key="ly">
+              <template v-for="lx in bbox.cols" :key="lx">
+                <div
+                  v-if="hasSeat(lx, ly)"
+                  class="rounded-[2px] bg-primary/60"
+                />
+              </template>
+            </template>
+          </div>
+        </div>
+        <!-- 网格规格 -->
+        <div class="flex items-center justify-between text-[11px] text-muted-foreground">
+          <span class="font-mono">{{ thumb.cols }} × {{ thumb.rows }}</span>
+          <span>{{ numberedCount }} 个已编号</span>
+        </div>
+      </div>
+
+      <div v-else class="flex h-24 items-center justify-center text-[13px] text-muted-foreground">
+        尚未创建座位
+      </div>
+    </div>
+
+    <!-- 底部：主操作（左）+ 次要操作（右） -->
+    <div class="mt-auto flex items-center justify-between gap-2">
+      <Button
+        size="sm"
+        variant="outline"
+        class="h-8 gap-1.5 border-primary/40 text-[12px] font-medium text-primary hover:bg-primary hover:text-primary-foreground"
+        @click="editorOpen = true"
+      >
+        <LayoutGrid class="size-3.5" />
+        布局编辑器
+      </Button>
+
       <div class="flex shrink-0 items-center gap-0.5">
         <Button
           variant="ghost"
           size="icon"
-          class="size-8"
+          class="size-7 text-muted-foreground hover:text-foreground"
           aria-label="添加座位"
           @click="seatEditorOpen = true"
         >
@@ -65,7 +187,7 @@ async function handleDelete() {
         <Button
           variant="ghost"
           size="icon"
-          class="size-8"
+          class="size-7 text-muted-foreground hover:text-foreground"
           aria-label="编辑机房"
           @click="editOpen = true"
         >
@@ -74,33 +196,15 @@ async function handleDelete() {
         <Button
           variant="ghost"
           size="icon"
-          class="size-8 text-destructive hover:text-destructive"
+          class="size-7 text-muted-foreground hover:text-destructive"
           aria-label="删除机房"
           @click="deleteOpen = true"
         >
           <Trash2 class="size-4" />
         </Button>
       </div>
-    </CardHeader>
-
-    <CardContent class="px-5 pb-5 pt-0">
-      <div v-if="room.seats.length > 0" class="space-y-2">
-        <Button
-          variant="outline"
-          size="sm"
-          class="w-full"
-          @click="editorOpen = true"
-        >
-          <ChevronRight class="size-3.5" />
-          打开布局编辑器（{{ room.seats.length }} 个座位）
-        </Button>
-        <div class="rounded-md bg-muted p-2 text-[11px] text-muted-foreground">
-          <span class="font-mono">{{ room.seats.slice(0, 8).map((s) => s.label).join(', ') }}{{ room.seats.length > 8 ? ` 等 ${room.seats.length} 个` : '' }}</span>
-        </div>
-      </div>
-      <p v-else class="text-[13px] text-muted-foreground">暂无座位，点击 + 添加</p>
-    </CardContent>
-  </Card>
+    </div>
+  </div>
 
   <RoomDialog :open="editOpen" :room="room" @update:open="editOpen = $event" @saved="emit('changed')" />
   <SeatEditor
@@ -110,6 +214,7 @@ async function handleDelete() {
     @saved="emit('changed')"
   />
   <SeatLayoutEditor
+    v-if="editorOpen"
     :open="editorOpen"
     :room-id="room.id"
     :initial-seats="room.seats"

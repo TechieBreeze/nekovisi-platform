@@ -69,8 +69,8 @@ onMounted(load)
     </template>
   </EmptyState>
 
-  <!-- 机房卡片列表 -->
-  <div v-else class="space-y-3">
+  <!-- 机房卡片列表（grid 布局，每行 1-3 列） -->
+  <div v-else class="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
     <RoomCard
       v-for="room in rooms"
       :key="room.id"

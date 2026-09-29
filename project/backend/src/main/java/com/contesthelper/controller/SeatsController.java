@@ -42,6 +42,38 @@ public class SeatsController {
      * POST /api/rooms/{roomId}/seats/grid
      * @return { "created": [seat], "skipped": [{"x":,"y":}] }
      */
+    /**
+     * POST /api/rooms/{roomId}/seats/batch-upsert
+     *
+     * 批量 upsert 座位：
+     * - 已存在 (x,y) → 更新 seat_no
+     * - 不存在 → 创建
+     * - 同房间内 seat_no 冲突 → 跳过并返回 skipped
+     *
+     * 设计：方案 A——画布上每个座位都立即 DB（无暂存态）。
+     */
+    @PostMapping("/rooms/{roomId}/seats/batch-upsert")
+    public java.util.Map<String, Object> batchUpsert(@PathVariable Long roomId,
+                                                     @Valid @RequestBody BatchUpsertSeatsRequest data) {
+        List<SeatService.SeatUpsertItem> items = data.getItems().stream()
+                .map(it -> new SeatService.SeatUpsertItem(it.getX(), it.getY(),
+                        it.getClearSeatNo() != null && it.getClearSeatNo() ? null : it.getSeatNo()))
+                .toList();
+        SeatService.BatchUpsertResult r = seatService.batchUpsert(roomId, items);
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("created", toSeatResponseList(r.created()));
+        out.put("updated", toSeatResponseList(r.updated()));
+        out.put("skipped", r.skipped().stream().map(s -> {
+            java.util.Map<String, Object> m = new java.util.LinkedHashMap<>();
+            m.put("id", s.id());
+            m.put("x", s.x());
+            m.put("y", s.y());
+            m.put("reason", s.reason());
+            return m;
+        }).toList());
+        return out;
+    }
+
     @PostMapping("/rooms/{roomId}/seats/grid")
     public java.util.Map<String, Object> createGrid(@PathVariable Long roomId,
                                                    @Valid @RequestBody GridCreateRequest data) {

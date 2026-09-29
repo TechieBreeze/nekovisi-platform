@@ -1,50 +1,33 @@
 <script setup lang="ts">
 /**
- * SeatLayoutEditor.vue - Excel 风格座位布局编辑器
+ * SeatLayoutEditor.vue — 最小可用版
  *
- * 核心特性：
- * - SVG 无限平面（按 (x,y) 渲染，已编号座位显示编号、未编号显示灰底）
- * - 单点 / 框选 两种选中方式
- * - 工具栏：保存（批量建）、删除选中、清编号、拖拽编号
- * - 平移：右键拖拽 / 缩放：滚轮 + Ctrl/Alt
- * - 乐观更新 + 失败回滚
+ * 核心功能（只保留用户要求的）：
+ * 1. 无限画布：拖动平移，随时框选任意位置的空白格创建座位
+ * 2. 框选：左键拖动框选矩形 → 松手即创建座位（batch-upsert）
+ * 3. 显示已有座位（已编号/未编号）
  *
- * Props：roomId, open (Dialog 模式), onClose
- * Emits：changed（父组件刷新）
+ * 坐标模型（最简）：
+ * - 格子坐标 (gx, gy)：整数，可为负（后端已支持 -9999..9999）
+ * - viewX/viewY：画布内容相对容器左上角的像素偏移
+ * - 格子屏幕位置 = gx * CELL - viewX
+ * - 只渲染视口内的格子（视口 = 容器尺寸 / CELL + margin）
  */
-import { computed, nextTick, onMounted, reactive, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
-import {
-  assignNumberRange,
-  clearRoomSeats,
-  clearSeatNumber,
-  createGrid,
-  createSingleSeat,
-  deleteSeat,
-  patchSeat,
-} from '@/api/rooms'
-import type {
-  Direction,
-  Seat,
-} from '@/types/rooms'
-import { Button } from '@/components/ui/button'
+import { batchUpsertSeats, deleteSeat } from '@/api/rooms'
+import type { Seat } from '@/types/rooms'
 import {
   Dialog,
   DialogContent,
-  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
-import { Input } from '@/components/ui/input'
-import { Label } from '@/components/ui/label'
-
-// ───────── Props / Emits ─────────
 
 const props = defineProps<{
   open: boolean
   roomId: number
-  /** 初始座位列表（父组件传入） */
   initialSeats: Seat[]
 }>()
 
@@ -55,130 +38,189 @@ const emit = defineEmits<{
 
 // ───────── 状态 ─────────
 
-/** 当前所有座位：Map<"x,y", Seat> */
+/** 所有座位：Map<"gx,gy", Seat> */
 const seats = reactive(new Map<string, Seat>())
-/** 当前选中的格子：Set<"x,y"> */
-const selected = reactive(new Set<string>())
-/** 视图偏移（屏幕像素） */
-const offsetX = ref(0)
-const offsetY = ref(0)
-/** 缩放（每格 32px 基准） */
-const scale = ref(1.0)
-/** 拖拽编号起止矩形（正在拖拽时） */
-const dragRect = ref<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
+/** 当前框选的格子：Set<"gx,gy"> */
+const selected = ref<Set<string>>(new Set())
+/** 画布偏移（像素）：内容相对容器左上角 */
+const viewX = ref(0)
+const viewY = ref(0)
+/** 格子基准尺寸 */
+const CELL = 32
 
-const loading = ref(false)
 const saving = ref(false)
+const canvasEl = ref<HTMLElement | null>(null)
+const canvasSize = ref({ width: 800, height: 500 })
 
-// 工具栏状态显示
-const viewport = computed(() => {
-  // 计算视口覆盖的 x/y 范围（基于偏移和缩放）
-  const cellsX = Math.ceil(800 / 32 / scale.value) + 4
-  const cellsY = Math.ceil(600 / 32 / scale.value) + 4
-  const centerX = Math.floor(-offsetX.value / 32 / scale.value)
-  const centerY = Math.floor(-offsetY.value / 32 / scale.value)
-  return {
-    x1: centerX - cellsX / 2,
-    y1: centerY - cellsY / 2,
-    x2: centerX + cellsX / 2,
-    y2: centerY + cellsY / 2,
+// 框选状态
+const boxStart = ref<{ x: number; y: number } | null>(null)
+const boxEnd = ref<{ x: number; y: number } | null>(null)
+const panning = ref<{ sx: number; sy: number; vx: number; vy: number } | null>(null)
+
+// ───────── 初始化 ─────────
+
+onMounted(() => {
+  for (const s of props.initialSeats) seats.set(keyOf(s.x, s.y), s)
+  // 有座位时初始偏移，让所有座位 bbox 居中在画布
+  if (seats.size > 0) {
+    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+    for (const s of seats.values()) {
+      if (s.x < minX) minX = s.x
+      if (s.y < minY) minY = s.y
+      if (s.x > maxX) maxX = s.x
+      if (s.y > maxY) maxY = s.y
+    }
+    const cx = (minX + maxX) / 2
+    const cy = (minY + maxY) / 2
+    viewX.value = cx * CELL - canvasSize.value.width / 2
+    viewY.value = cy * CELL - canvasSize.value.height / 2
   }
 })
 
-// ───────── 工具函数 ─────────
+// 画布尺寸观察（只在 mounted 时挂载一次，避免 :ref 回调反复触发）
+let ro: ResizeObserver | null = null
+function setupCanvasObserver(el: HTMLElement | null) {
+  canvasEl.value = el
+  if (ro) ro.disconnect()
+  ro = null
+  if (el) {
+    const update = () => {
+      const r = el.getBoundingClientRect()
+      canvasSize.value = { width: r.width, height: r.height }
+    }
+    update()
+    ro = new ResizeObserver(update)
+    ro.observe(el)
+  }
+}
+onMounted(() => {
+  setupCanvasObserver(canvasEl.value)
+})
+onUnmounted(() => { if (ro) ro.disconnect() })
+
+// ───────── 工具 ─────────
 
 const keyOf = (x: number, y: number) => `${x},${y}`
-const parseKey = (k: string): [number, number] => {
-  const [x, y] = k.split(',').map(Number)
-  return [x, y]
-}
+const parseKey = (k: string): [number, number] => k.split(',').map(Number) as [number, number]
 
-const colLetter = (x: number): string => {
-  // 1=A, ..., 26=Z, 27=AA
-  let v = x, s = ''
-  while (v > 0) {
-    v--
-    s = String.fromCharCode(65 + (v % 26)) + s
-    v = Math.floor(v / 26)
+/**
+ * 视口内的格子范围。
+ * 屏幕像素 p → 格子坐标 g = floor((p + view) / CELL)
+ * 视口 = 容器 0..w → 格子 x ∈ [floor(view/CELL), floor((view+w)/CELL)]
+ */
+const viewportCells = computed(() => {
+  const x1 = Math.floor(viewX.value / CELL) - 2
+  const y1 = Math.floor(viewY.value / CELL) - 2
+  const x2 = Math.floor((viewX.value + canvasSize.value.width) / CELL) + 2
+  const y2 = Math.floor((viewY.value + canvasSize.value.height) / CELL) + 2
+  return { x1, y1, x2, y2 }
+})
+
+/** 渲染所有格子（视口内 + 有座位的） */
+const cellsToRender = computed(() => {
+  const out: Array<{ x: number; y: number; key: string; seat: Seat | null }> = []
+  const { x1, y1, x2, y2 } = viewportCells.value
+  for (let y = y1; y <= y2; y++) {
+    for (let x = x1; x <= x2; x++) {
+      const k = keyOf(x, y)
+      out.push({ x, y, key: k, seat: seats.get(k) ?? null })
+    }
   }
-  return s
+  return out
+})
+
+/** 格子 → 屏幕像素（相对容器） */
+const gridToScreen = (gx: number, gy: number) => ({
+  px: gx * CELL - viewX.value,
+  py: gy * CELL - viewY.value,
+})
+
+/** 屏幕像素（相对容器）→ 格子 */
+const screenToGrid = (px: number, py: number) => ({
+  x: Math.floor((px + viewX.value) / CELL),
+  y: Math.floor((py + viewY.value) / CELL),
+})
+
+// ───────── 交互 ─────────
+
+function onMouseDown(e: MouseEvent) {
+  const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
+  const px = e.clientX - rect.left
+  const py = e.clientY - rect.top
+  if (e.button === 1 || e.button === 2) {
+    // 中/右键：平移
+    panning.value = { sx: e.clientX, sy: e.clientY, vx: viewX.value, vy: viewY.value }
+    e.preventDefault()
+    return
+  }
+  if (e.button === 0) {
+    // 左键：框选
+    const g = screenToGrid(px, py)
+    boxStart.value = g
+    boxEnd.value = g
+  }
 }
 
-const displayLabel = (x: number, y: number) => `${colLetter(x)}${y}`
+function onMouseMove(e: MouseEvent) {
+  if (panning.value) {
+    viewX.value = panning.value.vx - (e.clientX - panning.value.sx)
+    viewY.value = panning.value.vy - (e.clientY - panning.value.sy)
+    return
+  }
+  if (boxStart.value) {
+    const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
+    const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
+    boxEnd.value = g
+  }
+}
 
-// ───────── 初始化与同步 ─────────
-
-watch(
-  () => props.initialSeats,
-  (newSeats) => {
-    seats.clear()
-    for (const s of newSeats) {
-      seats.set(keyOf(s.x, s.y), { ...s })
+function onMouseUp(e: MouseEvent) {
+  if (panning.value) {
+    panning.value = null
+    return
+  }
+  if (boxStart.value && boxEnd.value) {
+    // 框选完成：只选中矩形内格子（不自动创建）
+    const xa = Math.min(boxStart.value.x, boxEnd.value.x)
+    const xb = Math.max(boxStart.value.x, boxEnd.value.x)
+    const ya = Math.min(boxStart.value.y, boxEnd.value.y)
+    const yb = Math.max(boxStart.value.y, boxEnd.value.y)
+    const sel = new Set<string>()
+    for (let y = ya; y <= yb; y++) {
+      for (let x = xa; x <= xb; x++) {
+        sel.add(keyOf(x, y))
+      }
     }
-  },
-  { immediate: true },
-)
-
-watch(
-  () => props.open,
-  (open) => {
-    if (open) {
-      // 重置视图与选区
-      offsetX.value = 0
-      offsetY.value = 0
-      scale.value = 1.0
-      selected.clear()
-      dragRect.value = null
-    }
-  },
-)
-
-// ───────── 坐标转换（屏幕 ↔ 网格） ─────────
-
-const CELL_PX = 32 // 基准每格 32px
-
-/** 网格坐标 → 屏幕像素 */
-const gridToScreen = (x: number, y: number) => ({
-  px: (x - 0) * CELL_PX * scale.value + offsetX.value,
-  py: (y - 0) * CELL_PX * scale.value + offsetY.value,
-})
-
-/** 屏幕像素 → 网格坐标 */
-const screenToGrid = (px: number, py: number) => ({
-  x: Math.floor((px - offsetX.value) / (CELL_PX * scale.value)),
-  y: Math.floor((py - offsetY.value) / (CELL_PX * scale.value)),
-})
+    selected.value = sel
+  }
+  boxStart.value = null
+  boxEnd.value = null
+}
 
 // ───────── 工具栏操作 ─────────
 
-async function handleSaveGrid() {
-  if (saving.value) return
-  // 找出 selected 范围的 bounding box
-  const xs: number[] = []
-  const ys: number[] = []
-  for (const k of selected) {
-    const [x, y] = parseKey(k)
-    xs.push(x); ys.push(y)
+/** 把选中的空格变成座位 */
+async function createSelected() {
+  const items: Array<{ x: number; y: number; seat_no: null }> = []
+  for (const k of selected.value) {
+    if (!seats.has(k)) {
+      const [x, y] = parseKey(k)
+      items.push({ x, y, seat_no: null })
+    }
   }
-  if (xs.length === 0) {
-    toast.error('请先在画布上框选区域')
+  if (items.length === 0) {
+    toast.info('选中区域没有空格')
     return
   }
-  const x1 = Math.min(...xs), x2 = Math.max(...xs)
-  const y1 = Math.min(...ys), y2 = Math.max(...ys)
-  const cells = (x2 - x1 + 1) * (y2 - y1 + 1)
-  if (cells > 500) {
-    toast.error(`单次最多 500 格（当前 ${cells}）`)
+  if (items.length > 500) {
+    toast.error(`单次最多创建 500 个座位（当前 ${items.length}）`)
     return
   }
   saving.value = true
   try {
-    const res = await createGrid(props.roomId, { x1, y1, x2, y2 })
-    // 合并新座位
+    const res = await batchUpsertSeats(props.roomId, { items })
     for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
-    selected.clear()
-    toast.success(`已创建 ${res.created.length} 个座位${res.skipped.length ? `（${res.skipped.length} 个已存在跳过）` : ''}`)
-    emit('changed')
+    toast.success(`已创建 ${res.created.length} 个座位${res.skipped.length ? `（${res.skipped.length} 个跳过）` : ''}`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '创建失败')
   } finally {
@@ -186,462 +228,310 @@ async function handleSaveGrid() {
   }
 }
 
-async function handleDeleteSelected() {
-  if (saving.value) return
-  // 先收集需要删除的 seat ids
+/** 删除选中的座位（变回空格） */
+async function deleteSelected() {
   const ids: number[] = []
-  for (const k of selected) {
-    const s = seats.get(k)
-    if (s) ids.push(s.id)
+  for (const k of selected.value) {
+    const seat = seats.get(k)
+    if (seat && seat.id) ids.push(seat.id)
   }
   if (ids.length === 0) {
-    toast.error('未选中任何座位')
-    return
-  }
-  saving.value = true
-  let deleted = 0
-  let failed = 0
-  for (const id of ids) {
-    try {
-      await deleteSeat(id)
-      // 从本地 Map 中删除（通过遍历找匹配的 key）
-      for (const [k, s] of seats) {
-        if (s.id === id) {
-          seats.delete(k)
-          selected.delete(k)
-          break
-        }
-      }
-      deleted++
-    } catch {
-      failed++
-    }
-  }
-  saving.value = false
-  toast.success(`已删除 ${deleted} 个座位${failed ? `，${failed} 个失败` : ''}`)
-  emit('changed')
-}
-
-async function handleClearNumber() {
-  if (saving.value) return
-  const ids: number[] = []
-  for (const k of selected) {
-    const s = seats.get(k)
-    if (s && s.seat_no != null) ids.push(s.id)
-  }
-  if (ids.length === 0) {
-    toast.error('选中的座位都没有编号')
+    toast.info('选中区域没有座位')
     return
   }
   saving.value = true
   try {
-    const res = await clearSeatNumber(ids)
-    // 本地清除编号
     for (const id of ids) {
+      await deleteSeat(id)
+      // 从本地 Map 删除
       for (const [k, s] of seats) {
-        if (s.id === id) {
-          s.seat_no = null
-          break
-        }
+        if (s.id === id) { seats.delete(k); break }
       }
     }
-    toast.success(`已清除 ${res.cleared} 个编号`)
-    emit('changed')
+    toast.success(`已删除 ${ids.length} 个座位`)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '清除失败')
+    toast.error(err instanceof Error ? err.message : '删除失败')
   } finally {
     saving.value = false
   }
 }
 
-async function handleClearRoom() {
-  if (saving.value) return
-  if (!confirm(`确认清空房间所有 ${seats.size} 个座位？此操作不可恢复。`)) return
-  saving.value = true
-  try {
-    const res = await clearRoomSeats(props.roomId)
-    seats.clear()
-    selected.clear()
-    toast.success(`已清空 ${res.deleted} 个座位`)
-    emit('changed')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '清空失败')
-  } finally {
-    saving.value = false
+/** 当前选中矩形（用于把手判断） */
+const selectionRect = computed(() => {
+  if (selected.value.size === 0) return null
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const k of selected.value) {
+    const [x, y] = parseKey(k)
+    if (x < minX) minX = x
+    if (y < minY) minY = y
+    if (x > maxX) maxX = x
+    if (y > maxY) maxY = y
   }
-}
+  if (!Number.isFinite(minX)) return null
+  return { x1: minX, y1: minY, x2: maxX, y2: maxY }
+})
 
-// ───────── 拖拽编号 ─────────
+/** 选中区域是否全为座位（决定是否显示编号把手） */
+const allSelectedAreSeats = computed(() => {
+  const r = selectionRect.value
+  if (!r) return false
+  for (let y = r.y1; y <= r.y2; y++) {
+    for (let x = r.x1; x <= r.x2; x++) {
+      if (!seats.has(keyOf(x, y))) return false
+    }
+  }
+  return true
+})
 
-const dragging = ref(false)
-const dragStart = ref<{ x: number; y: number } | null>(null)
-const dragEnd = ref<{ x: number; y: number } | null>(null)
-const dragPreviewNums = ref<Map<string, number>>(new Map())
-let nextDragNumber = 1
-const dragDirection = ref<Direction>('row-major')
+/** 选中矩形是否为完整矩形（无空洞，Excel 把手需要） */
+const selectionIsRect = computed(() => {
+  const r = selectionRect.value
+  if (!r) return false
+  const total = (r.x2 - r.x1 + 1) * (r.y2 - r.y1 + 1)
+  return total === selected.value.size
+})
 
-function startDragNumber(e: MouseEvent, x: number, y: number) {
-  if (!e.shiftKey) return
-  dragging.value = true
-  dragStart.value = { x, y }
-  dragEnd.value = { x, y }
-  recomputeDragPreview()
-  e.preventDefault()
-}
+// ───────── Excel 编号填充（右下角把手）─────────
 
-function updateDragNumber(e: MouseEvent) {
-  if (!dragging.value) return
-  const rect = (e.currentTarget as HTMLElement).getBoundingClientRect()
-  const px = e.clientX - rect.left
-  const py = e.clientY - rect.top
-  const g = screenToGrid(px, py)
-  dragEnd.value = { x: g.x, y: g.y }
-  recomputeDragPreview()
-}
+/** 编号填充拖拽状态 */
+const fillDragging = ref(false)
+const fillDirection = ref<'row' | 'col'>('row')  // 拖拽方向推断
+const fillStart = ref<{ x: number; y: number } | null>(null)  // 把手起点
+const fillEnd = ref<{ x: number; y: number } | null>(null)    // 当前拖到哪
 
-function recomputeDragPreview() {
-  if (!dragStart.value || !dragEnd.value) return
-  const x1 = Math.min(dragStart.value.x, dragEnd.value.x)
-  const x2 = Math.max(dragStart.value.x, dragEnd.value.x)
-  const y1 = Math.min(dragStart.value.y, dragEnd.value.y)
-  const y2 = Math.max(dragStart.value.y, dragEnd.value.y)
-  const map = new Map<string, number>()
+/** 把手位置（选中矩形右下角） */
+const handlePos = computed(() => {
+  if (!selectionRect.value || !allSelectedAreSeats.value || !selectionIsRect.value) return null
+  const r = selectionRect.value
+  const p = gridToScreen(r.x2 + 1, r.y2 + 1)  // 右下角外侧
+  return { px: p.px - 4, py: p.py - 4 }
+})
+
+/** 拖把手 → 推断起始编号 + 方向，填充 */
+async function fillNumbers() {
+  if (!fillStart.value || !fillEnd.value || !selectionRect.value) return
+  const r = selectionRect.value
+  const sx = fillStart.value.x, sy = fillStart.value.y
+  const ex = fillEnd.value.x, ey = fillEnd.value.y
+
+  // 拖拽方向：主要扩展方向
+  const dx = ex - sx, dy = ey - sy
+  const horizontal = Math.abs(dx) >= Math.abs(dy)
+
+  // 从选中矩形角落读已有编号推断序列
+  // 起点编号 = 矩形内对应角落的 seat_no
+  const startSeat = seats.get(keyOf(sx, sy))
+  const startNo = startSeat?.seat_no ?? 1
+
+  // 构建要编号的格子列表
   const cells: Array<{ x: number; y: number }> = []
-  if (dragDirection.value === 'row-major') {
-    for (let y = y1; y <= y2; y++) for (let x = x1; x <= x2; x++) cells.push({ x, y })
-  } else {
-    for (let x = x1; x <= x2; x++) for (let y = y1; y <= y2; y++) cells.push({ x, y })
-  }
-  cells.forEach((c, i) => map.set(keyOf(c.x, c.y), i + 1))
-  dragPreviewNums.value = map
-}
-
-async function commitDragNumber() {
-  if (!dragStart.value || !dragEnd.value || saving.value) return
-  const x1 = Math.min(dragStart.value.x, dragEnd.value.x)
-  const x2 = Math.max(dragStart.value.x, dragEnd.value.x)
-  const y1 = Math.min(dragStart.value.y, dragEnd.value.y)
-  const y2 = Math.max(dragStart.value.y, dragEnd.value.y)
-  saving.value = true
-  try {
-    const res = await assignNumberRange({
-      room_id: props.roomId,
-      x1, y1, x2, y2,
-      direction: dragDirection.value,
-      start_no: 1,
-      asc: true,
-    })
-    // 合并到本地：先用拖拽预览重置选中区编号（用于乐观更新）
-    for (const s of res.assigned) {
-      seats.set(keyOf(s.x, s.y), { ...s })
+  if (horizontal) {
+    const step = dx >= 0 ? 1 : -1
+    for (let x = r.x2 + step; step > 0 ? x <= ex : x >= ex; x += step) {
+      for (let y = r.y1; y <= r.y2; y++) {
+        if (!seats.has(keyOf(x, y))) cells.push({ x, y })
+      }
     }
-    if (res.skipped.length > 0) {
-      const conflicts = res.skipped.filter((s) => s.reason === 'seat_no_conflict').length
-      const numbered = res.skipped.filter((s) => s.reason === 'already_numbered').length
-      toast.warning(`已编号 ${res.assigned.length} 个，跳过 ${res.skipped.length} 个（已编号 ${numbered}、冲突 ${conflicts}）`)
-    } else {
-      toast.success(`已生成 ${res.assigned.length} 个连续编号`)
-    }
-    emit('changed')
-  } catch (err) {
-    toast.error(err instanceof Error ? err.message : '编号生成失败')
-  } finally {
-    saving.value = false
-    dragging.value = false
-    dragStart.value = null
-    dragEnd.value = null
-    dragPreviewNums.value = new Map()
-  }
-}
-
-function cancelDragNumber() {
-  dragging.value = false
-  dragStart.value = null
-  dragEnd.value = null
-  dragPreviewNums.value = new Map()
-}
-
-// ───────── 框选 ─────────
-
-const boxSelect = ref<{ x1: number; y1: number; x2: number; y2: number } | null>(null)
-const boxSelectStart = ref<{ x: number; y: number } | null>(null)
-
-function startBoxSelect(e: MouseEvent, x: number, y: number) {
-  if (e.shiftKey) return // Shift 留给拖拽编号
-  if (e.button !== 0) return
-  boxSelectStart.value = { x, y }
-  boxSelect.value = { x1: x, y1: y, x2: x, y2: y }
-}
-
-function updateBoxSelect(e: MouseEvent) {
-  if (!boxSelectStart || !boxSelect.value) return
-  const target = e.currentTarget as HTMLElement
-  const rect = target.getBoundingClientRect()
-  const px = e.clientX - rect.left
-  const py = e.clientY - rect.top
-  const g = screenToGrid(px, py)
-  boxSelect.value = { x1: boxSelectStart.value!.x, y1: boxSelectStart.value!.y, x2: g.x, y2: g.y }
-}
-
-function endBoxSelect(e: MouseEvent) {
-  if (!boxSelect.value || !boxSelectStart.value) return
-  const { x1, y1, x2, y2 } = boxSelect.value
-  const xa = Math.min(x1, x2), xb = Math.max(x1, x2)
-  const ya = Math.min(y1, y2), yb = Math.max(y1, y2)
-  if (e.shiftKey) {
-    // Shift+click 添加/移除单个
-    const k = keyOf(xa, ya)
-    if (selected.has(k)) selected.delete(k); else selected.add(k)
   } else {
-    // 框选：替换选区
-    selected.clear()
-    for (let y = ya; y <= yb; y++) for (let x = xa; x <= xb; x++) selected.add(keyOf(x, y))
-  }
-  boxSelect.value = null
-  boxSelectStart.value = null
-}
-
-// ───────── 平移与缩放 ─────────
-
-function onWheel(e: WheelEvent) {
-  if (!e.ctrlKey && !e.altKey) return
-  e.preventDefault()
-  const delta = e.deltaY > 0 ? -0.1 : 0.1
-  scale.value = Math.max(0.5, Math.min(2.0, scale.value + delta))
-}
-
-const panStart = ref<{ px: number; py: number; ox: number; oy: number } | null>(null)
-
-function onMouseDownPan(e: MouseEvent) {
-  // 中键或右键：平移（但 Shift+左键留作拖拽编号）
-  if (e.button === 1 || e.button === 2) {
-    panStart.value = { px: e.clientX, py: e.clientY, ox: offsetX.value, oy: offsetY.value }
-    e.preventDefault()
-  }
-}
-
-function onMouseMovePan(e: MouseEvent) {
-  if (!panStart.value) return
-  offsetX.value = panStart.value.ox + (e.clientX - panStart.value.px)
-  offsetY.value = panStart.value.oy + (e.clientY - panStart.value.py)
-}
-
-function onMouseUpPan() {
-  panStart.value = null
-}
-
-function onContextMenu(e: MouseEvent) {
-  e.preventDefault() // 阻止右键菜单
-}
-
-// ───────── 渲染用的格子集合 ─────────
-
-const cellsToRender = computed(() => {
-  const out: Array<{ x: number; y: number; key: string; state: 'seat-numbered' | 'seat-empty' | 'empty'; previewNum: number | null; label: string }> = []
-  const { x1, y1, x2, y2 } = viewport.value
-  for (let y = Math.max(1, y1); y <= y2; y++) {
-    for (let x = Math.max(1, x1); x <= x2; x++) {
-      const k = keyOf(x, y)
-      const seat = seats.get(k)
-      const previewNum = dragPreviewNums.value.get(k) ?? null
-      if (seat) {
-        out.push({ x, y, key: k, state: seat.seat_no != null ? 'seat-numbered' : 'seat-empty', previewNum, label: displayLabel(x, y) })
-      } else if (previewNum != null) {
-        out.push({ x, y, key: k, state: 'empty', previewNum, label: '' })
+    const step = dy >= 0 ? 1 : -1
+    for (let y = r.y2 + step; step > 0 ? y <= ey : y >= ey; y += step) {
+      for (let x = r.x1; x <= r.x2; x++) {
+        if (!seats.has(keyOf(x, y))) cells.push({ x, y })
       }
     }
   }
-  return out
-})
+  if (cells.length === 0) return
 
-// ───────── 拖拽编号时整行整列高亮 ─────────
+  // 分配编号：按填充顺序递增
+  const items: Array<{ x: number; y: number; seat_no: number }> = []
+  // 先创建空白格座位（无编号），再编号
+  const createItems = cells.map(c => ({ x: c.x, y: c.y, seat_no: null as null }))
+  const res = await batchUpsertSeats(props.roomId, { items: createItems })
+  for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
 
-const dragHighlights = computed(() => {
-  if (!boxSelect.value) return null
-  const { x1, y1, x2, y2 } = boxSelect.value
-  return { x1: Math.min(x1, x2), x2: Math.max(x1, x2), y1: Math.min(y1, y2), y2: Math.max(y1, y2) }
-})
-
-// ───────── 暴露给单测（avoid _ctx 命名问题）──
-
-defineExpose({
-  seats, selected, scale, offsetX, offsetY,
-  boxSelect, boxSelectStart,
-  dragRect, dragHighlights, dragPreviewNums, dragStart, dragEnd,
-  viewport,
-  startBoxSelect, updateBoxSelect, endBoxSelect,
-  startDragNumber, recomputeDragPreview, commitDragNumber,
-  handleSaveGrid, handleDeleteSelected, handleClearNumber, handleClearRoom,
-})
-
-// ───────── 关闭 ─────────
-
-function close() {
-  emit('update:open', false)
+  // 编号：Excel 方式 = 按行（col-major 按列）递增
+  const sorted = [...cells]
+  if (horizontal) {
+    sorted.sort((a, b) => (a.x - b.x) || (a.y - b.y))
+  } else {
+    sorted.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+  }
+  const numItems: Array<{ x: number; y: number; seat_no: number }> = []
+  sorted.forEach((c, i) => {
+    // 找对应 seat id
+    const seat = seats.get(keyOf(c.x, c.y))
+    if (seat) numItems.push({ x: c.x, y: c.y, seat_no: startNo + i + 1 })
+  })
+  const res2 = await batchUpsertSeats(props.roomId, { items: numItems })
+  for (const s of res2.created) seats.set(keyOf(s.x, s.y), s)
+  for (const s of res2.updated) seats.set(keyOf(s.x, s.y), s)
+  toast.success(`已填充编号 ${startNo + 1} ~ ${startNo + sorted.length}`)
 }
 
-// 屏蔽全局默认的滚轮缩放（避免双击 Canvas 误触发浏览器 zoom）
-onMounted(() => {
-  // noop
+/** 把手 mousedown */
+function onHandleMouseDown(e: MouseEvent) {
+  e.stopPropagation()
+  e.preventDefault()
+  if (!selectionRect.value) return
+  fillStart.value = { x: selectionRect.value.x2, y: selectionRect.value.y2 }
+  fillEnd.value = { x: selectionRect.value.x2, y: selectionRect.value.y2 }
+  fillDragging.value = true
+}
+
+function onHandleMouseMove(e: MouseEvent) {
+  if (!fillDragging.value) return
+  const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
+  const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
+  fillEnd.value = g
+}
+
+async function onHandleMouseUp() {
+  if (!fillDragging.value) return
+  fillDragging.value = false
+  if (fillStart.value && fillEnd.value) {
+    await fillNumbers()
+  }
+  fillStart.value = null
+  fillEnd.value = null
+}
+
+/** 框选矩形（用于预览） */
+const boxRect = computed(() => {
+  if (!boxStart.value || !boxEnd.value) return null
+  const xa = Math.min(boxStart.value.x, boxEnd.value.x)
+  const xb = Math.max(boxStart.value.x, boxEnd.value.x)
+  const ya = Math.min(boxStart.value.y, boxEnd.value.y)
+  const yb = Math.max(boxStart.value.y, boxEnd.value.y)
+  const p = gridToScreen(xa, ya)
+  return {
+    left: p.px,
+    top: p.py,
+    width: (xb - xa + 1) * CELL,
+    height: (yb - ya + 1) * CELL,
+  }
 })
+
+defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, onHandleMouseDown, onHandleMouseMove, onHandleMouseUp })
 </script>
 
 <template>
-  <Dialog :open="open" @update:open="(v) => emit('update:open', v)">
-    <DialogContent class="max-w-5xl">
+  <Dialog
+    :open="open"
+    @update:open="(v) => {
+      // 关闭时通知父组件刷新（本地已改动的座位同步到列表）
+      if (!v) emit('changed')
+      emit('update:open', v)
+    }"
+  >
+    <DialogContent
+      class="max-w-5xl"
+      @pointer-down-outside.prevent
+      @interact-outside.prevent
+    >
       <DialogHeader>
         <DialogTitle>座位布局编辑器</DialogTitle>
-        <DialogDescription>
-          点击或拖拽框选格子创建座位，按住 Shift 拖拽矩形可批量编号。
-        </DialogDescription>
       </DialogHeader>
-
-      <!-- 工具栏 -->
-      <div class="flex flex-wrap items-center gap-2 border-b border-line pb-3">
-        <Button size="sm" :disabled="saving || selected.size === 0" @click="handleSaveGrid">
-          创建 {{ selected.size }} 格
-        </Button>
-        <Button size="sm" variant="outline" :disabled="saving || selected.size === 0" @click="handleDeleteSelected">
-          删除选中
-        </Button>
-        <Button size="sm" variant="outline" :disabled="saving || selected.size === 0" @click="handleClearNumber">
-          清编号
-        </Button>
-        <Button size="sm" variant="ghost" :disabled="saving || seats.size === 0" @click="handleClearRoom">
-          清空房间
-        </Button>
-        <div class="ml-auto flex items-center gap-3 text-xs text-muted-foreground">
-          <span>缩放 {{ (scale * 100).toFixed(0) }}%</span>
-          <span>已选 {{ selected.size }}</span>
-          <span>共 {{ seats.size }} 座位</span>
-        </div>
+  <div class="flex flex-col gap-3">
+    <!-- 工具栏 -->
+    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+      <div class="flex items-center gap-2">
+        <button
+          class="rounded-md border border-[#45b9b9] px-3 py-1.5 text-[12px] font-medium text-[#45b9b9] transition-all hover:bg-[#45b9b9] hover:text-white active:translate-y-px"
+          :disabled="saving || selected.size === 0"
+          @click="createSelected"
+        >创建选中 ({{ selected.size }})</button>
+        <button
+          class="rounded-md border border-slate-300 px-3 py-1.5 text-[12px] font-medium text-slate-600 transition-all hover:bg-slate-100 active:translate-y-px"
+          :disabled="saving || selected.size === 0"
+          @click="deleteSelected"
+        >删除选中</button>
       </div>
+      <span class="text-muted-foreground">左键框选 · 中/右键平移 · 共 {{ seats.size }} 座位</span>
+    </div>
 
-      <!-- 画布 -->
+    <!-- 画布 -->
+    <div
+      ref="canvasEl"
+      class="relative h-[520px] overflow-hidden rounded-xl border border-line/60 bg-white"
+      @mousedown="onMouseDown"
+      @mousemove="fillDragging ? onHandleMouseMove : onMouseMove"
+      @mouseup="fillDragging ? onHandleMouseUp : onMouseUp"
+      @mouseleave="onMouseUp"
+      @contextmenu.prevent
+    >
+      <!-- 格子 -->
       <div
-        class="relative h-[500px] overflow-hidden rounded-md border border-line bg-[var(--surface-1)]"
-        @wheel="onWheel"
-        @mousedown="onMouseDownPan"
-        @mousemove="onMouseMovePan"
-        @mouseup="onMouseUpPan"
-        @mouseleave="onMouseUpPan"
-        @contextmenu="onContextMenu"
+        v-for="cell in cellsToRender"
+        :key="cell.key"
+        class="absolute select-none"
+        :style="cell.seat && cell.seat.seat_no != null
+          ? {
+              left: gridToScreen(cell.x, cell.y).px + 'px',
+              top: gridToScreen(cell.x, cell.y).py + 'px',
+              width: CELL + 'px', height: CELL + 'px',
+              background: 'linear-gradient(135deg, #45b9b9, #3a9d9d)',
+              boxShadow: '0 2px 6px rgba(69,185,185,0.3)',
+              borderRadius: '6px',
+            }
+          : cell.seat
+          ? {
+              left: gridToScreen(cell.x, cell.y).px + 'px',
+              top: gridToScreen(cell.x, cell.y).py + 'px',
+              width: CELL + 'px', height: CELL + 'px',
+              background: selected.has(cell.key) ? 'rgba(69,185,185,0.10)' : 'rgba(148,163,184,0.08)',
+              border: selected.has(cell.key) ? '2px dashed #45b9b9' : '1px solid rgba(148,163,184,0.3)',
+              borderRadius: '4px',
+            }
+          : {
+              left: gridToScreen(cell.x, cell.y).px + 'px',
+              top: gridToScreen(cell.x, cell.y).py + 'px',
+              width: CELL + 'px', height: CELL + 'px',
+              border: selected.has(cell.key) ? '2px dashed #45b9b9' : '0.5px solid rgba(148,163,184,0.2)',
+              borderRadius: selected.has(cell.key) ? '4px' : '2px',
+            }"
       >
-        <!-- 拖拽编号响应层（覆盖整个画布） -->
-        <div
-          v-if="dragging"
-          class="absolute inset-0 z-30 cursor-crosshair"
-          @mousemove="updateDragNumber"
-          @mouseup="commitDragNumber"
-          @mouseleave="cancelDragNumber"
-        ></div>
-
-        <!-- 框选响应层 -->
-        <div
-          v-if="!dragging"
-          class="absolute inset-0 z-10"
-          @mousedown="(e) => { const rect = (e.currentTarget as HTMLElement).getBoundingClientRect(); const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top); startBoxSelect(e, g.x, g.y); }"
-          @mousemove="updateBoxSelect"
-          @mouseup="endBoxSelect"
-        ></div>
-
-        <!-- 网格背景（每格 32px） -->
-        <svg class="absolute inset-0 h-full w-full pointer-events-none" :style="{ left: 0, top: 0 }">
-          <defs>
-            <pattern :id="`grid-${props.roomId}`" :width="CELL_PX" :height="CELL_PX" patternUnits="userSpaceOnUse">
-              <path :d="`M ${CELL_PX} 0 L 0 0 0 ${CELL_PX}`" fill="none" stroke="var(--line)" stroke-width="0.5" opacity="0.4" />
-            </pattern>
-          </defs>
-          <rect width="100%" height="100%" :fill="`url(#grid-${props.roomId})`" />
-        </svg>
-
-        <!-- 已选中的格子（黄色高亮） -->
-        <svg
-          v-for="k in [...selected]"
-          :key="`sel-${k}`"
-          class="absolute pointer-events-none"
-          :width="CELL_PX * scale"
-          :height="CELL_PX * scale"
-          :style="(() => {
-            const [x, y] = parseKey(k)
-            const p = gridToScreen(x, y)
-            return { left: `${p.px}px`, top: `${p.py}px` }
-          })()"
-        >
-          <rect
-            :width="CELL_PX * scale"
-            :height="CELL_PX * scale"
-            fill="rgba(245, 158, 11, 0.18)"
-            stroke="var(--accent-warning)"
-            stroke-width="2"
-          />
-        </svg>
-
-        <!-- 拖拽编号矩形预览 -->
-        <svg
-          v-if="dragHighlights"
-          class="absolute pointer-events-none"
-          :style="{ left: gridToScreen(dragHighlights.x1, dragHighlights.y1).px + 'px', top: gridToScreen(dragHighlights.x1, dragHighlights.y1).py + 'px' }"
-          :width="(dragHighlights.x2 - dragHighlights.x1 + 1) * CELL_PX * scale"
-          :height="(dragHighlights.y2 - dragHighlights.y1 + 1) * CELL_PX * scale"
-        >
-          <rect
-            :width="(dragHighlights.x2 - dragHighlights.x1 + 1) * CELL_PX * scale"
-            :height="(dragHighlights.y2 - dragHighlights.y1 + 1) * CELL_PX * scale"
-            fill="rgba(245, 158, 11, 0.12)"
-            stroke="var(--accent-warning)"
-            stroke-width="2"
-            stroke-dasharray="4 2"
-          />
-        </svg>
-
-        <!-- 渲染每个格子（位置用 absolute + 计算偏移） -->
-        <div
-          v-for="cell in cellsToRender"
-          :key="cell.key"
-          class="absolute flex items-center justify-center rounded select-none"
-          :style="{
-            left: gridToScreen(cell.x, cell.y).px + 'px',
-            top: gridToScreen(cell.x, cell.y).py + 'px',
-            width: CELL_PX * scale + 'px',
-            height: CELL_PX * scale + 'px',
-          }"
-          :class="[
-            cell.state === 'seat-numbered' ? 'bg-[var(--accent-1)] text-white shadow-sm' : 'bg-[var(--surface-2)] border border-line',
-            dragPreviewNums.has(cell.key) ? 'ring-2 ring-orange-400' : ''
-          ]"
-          @click="(e) => { e.stopPropagation(); const k = cell.key; if (e.shiftKey) { if (selected.has(k)) selected.delete(k); else selected.add(k); } else { if (selected.has(k)) selected.delete(k); else selected.add(k); } }"
-          @mousedown.stop="(e) => { const [x, y] = parseKey(cell.key); startDragNumber(e, x, y); }"
-        >
-          <template v-if="cell.previewNum != null">
-            <span class="text-[10px] font-mono font-bold">{{ cell.previewNum }}</span>
-          </template>
-          <template v-else-if="cell.state === 'seat-numbered'">
-            <span class="text-[11px] font-mono font-bold">{{ cell.label }} #{{ seats.get(cell.key)?.seat_no }}</span>
-          </template>
-          <template v-else-if="cell.state === 'seat-empty'">
-            <span class="text-[9px] font-mono text-muted-foreground">{{ cell.label }}</span>
-          </template>
-        </div>
+        <span
+          v-if="cell.seat && cell.seat.seat_no != null"
+          class="flex h-full w-full items-center justify-center font-mono text-[10px] font-bold text-white"
+        >{{ cell.seat.seat_no }}</span>
+        <span
+          v-else-if="cell.seat"
+          class="flex h-full w-full items-center justify-center font-mono text-[9px] text-slate-400"
+        >{{ cell.x }},{{ cell.y }}</span>
       </div>
 
-      <!-- 状态栏 -->
-      <div class="flex items-center justify-between border-t border-line pt-3 text-xs text-muted-foreground">
-        <span>Shift+拖拽 = 批量编号 | 右键/中键 = 平移 | Ctrl/Alt+滚轮 = 缩放</span>
-        <div class="flex items-center gap-2">
-          <Label class="text-xs">编号方向</Label>
-          <select v-model="dragDirection" class="rounded border border-line bg-[var(--surface-1)] px-2 py-1 text-xs">
-            <option value="row-major">先行后列</option>
-            <option value="col-major">先列后行</option>
-          </select>
-        </div>
-      </div>
+      <!-- 框选预览 -->
+      <div
+        v-if="boxRect"
+        class="pointer-events-none absolute rounded-md"
+        :style="{
+          left: boxRect.left + 'px',
+          top: boxRect.top + 'px',
+          width: boxRect.width + 'px',
+          height: boxRect.height + 'px',
+          background: 'rgba(69,185,185,0.12)',
+          border: '2px solid rgba(69,185,185,0.7)',
+        }"
+      />
+
+      <!-- Excel 编号把手（选中矩形全为座位时显示） -->
+      <div
+        v-if="handlePos"
+        class="absolute z-20 cursor-crosshair"
+        :style="{
+          left: handlePos.px + 'px',
+          top: handlePos.py + 'px',
+          width: '10px',
+          height: '10px',
+          background: '#45b9b9',
+          border: '1px solid white',
+          borderRadius: '2px',
+          boxShadow: '0 0 4px rgba(69,185,185,0.6)',
+        }"
+        @mousedown="onHandleMouseDown"
+      />
+    </div>
+  </div>
     </DialogContent>
   </Dialog>
 </template>
-
-<style scoped>
-.cursor-crosshair {
-  cursor: crosshair;
-}
-</style>

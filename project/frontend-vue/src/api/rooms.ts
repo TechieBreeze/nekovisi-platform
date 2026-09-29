@@ -5,6 +5,8 @@ import type {
   AssignNumberRangeResponse,
   Room,
   SeatBatchCreate,
+  SeatBatchUpsertRequest,
+  SeatBatchUpsertResponse,
   SeatGridCreateRequest,
   SeatGridCreateResponse,
   SeatPatchRequest,
@@ -89,5 +91,16 @@ export function assignNumberRange(data: AssignNumberRangeRequest): Promise<Assig
 export function clearSeatNumber(seatIds: number[]): Promise<{ cleared: number }> {
   return request('/api/seats/clear-number', {
     method: 'POST', body: JSON.stringify({ seat_ids: seatIds }),
+  })
+}
+
+
+/** POST /api/rooms/{roomId}/seats/batch-upsert — 批量 upsert 座位（方案 A：画布即落库）*/
+export function batchUpsertSeats(
+  roomId: number,
+  data: SeatBatchUpsertRequest,
+): Promise<SeatBatchUpsertResponse> {
+  return request<SeatBatchUpsertResponse>(`/api/rooms/${roomId}/seats/batch-upsert`, {
+    method: 'POST', body: JSON.stringify(data),
   })
 }
