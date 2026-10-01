@@ -150,6 +150,59 @@ describe('SeatLayoutEditor (最小可用版)', () => {
     w.unmount()
   })
 
+  it('单点编辑：startEditCell 打开编辑框，saveEditCell 保存编号', { timeout: 15000 }, async () => {
+    const w = factory()
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
+
+    // (1,1) 是未编号座位 id=4
+    vm.startEditCell(1, 1)
+    expect(vm.editingCell).not.toBeNull()
+    expect(vm.editingCell.x).toBe(1)
+    expect(vm.editingCell.y).toBe(1)
+
+    mockApi.batchUpsertSeats.mockResolvedValue({
+      created: [],
+      updated: [makeSeat(4, 1, 1, 1, 55)],
+      skipped: [],
+    })
+    vm.editInput = '55'
+    await vm.saveEditCell()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(mockApi.batchUpsertSeats).toHaveBeenCalled()
+    const call = mockApi.batchUpsertSeats.mock.calls[0]
+    expect(call[1].items[0].seat_no).toBe(55)
+    expect(vm.seats.get('1,1').seat_no).toBe(55)
+    // 编辑框关闭
+    expect(vm.editingCell).toBeNull()
+    w.unmount()
+  })
+
+  it('单点编辑：留空保存 = 清除编号', { timeout: 15000 }, async () => {
+    const w = factory()
+    await new Promise((r) => setTimeout(r, 20))
+    const vm = w.vm as unknown as any
+    setCanvasSize(vm)
+    await new Promise((r) => setTimeout(r, 20))
+
+    // (0,0) 是已编号座位 id=1
+    vm.startEditCell(0, 0)
+    vm.editInput = ''
+    mockApi.batchUpsertSeats.mockResolvedValue({
+      created: [],
+      updated: [makeSeat(1, 1, 0, 0, null)],
+      skipped: [],
+    })
+    await vm.saveEditCell()
+    await new Promise((r) => setTimeout(r, 20))
+
+    expect(vm.seats.get('0,0').seat_no).toBeNull()
+    w.unmount()
+  })
+
   it('视口渲染：只渲染可视区附近格子', async () => {
     const w = factory()
     await new Promise((r) => setTimeout(r, 20))
