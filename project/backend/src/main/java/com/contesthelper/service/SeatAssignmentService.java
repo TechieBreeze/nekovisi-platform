@@ -2,6 +2,7 @@ package com.contesthelper.service;
 
 import com.contesthelper.model.*;
 import com.contesthelper.repository.*;
+import com.contesthelper.util.*;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -223,7 +224,7 @@ public class SeatAssignmentService {
                 }
             }
 
-            // 校验机房可用性：空/无编号/有重号 → 不参与本次分配
+            // 校验机房可用性：空/无编号/有重号 → 不参与本次分配（用 SeatAvailabilityCalculator 统一规则）
             List<Long> problematicRoomIds = new ArrayList<>();
             for (Long roomId : roomIds) {
                 com.contesthelper.model.Room room = rooms.findById(roomId).orElse(null);
@@ -233,30 +234,17 @@ public class SeatAssignmentService {
                     continue;
                 }
                 List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
-                if (roomSeats.isEmpty()) {
+                SeatAvailabilityCalculator.AvailabilityResult av =
+                    SeatAvailabilityCalculator.compute(roomSeats);
+                if (!av.assignable) {
                     problematicRoomIds.add(roomId);
-                    errors.add(String.format("机房「%s」没有座位，无法用于比赛座位分配", room.getName()));
-                    continue;
-                }
-                int numbered = 0;
-                Map<String, Integer> numCount = new HashMap<>();
-                for (Seat s : roomSeats) {
-                    if (s.getSeatNo() != null) {
-                        numbered++;
-                        numCount.merge(s.getSeatNo().toString(), 1, Integer::sum);
-                    }
-                }
-                if (numbered == 0) {
-                    problematicRoomIds.add(roomId);
-                    errors.add(String.format("机房「%s」有座位但均未编号，无法用于比赛座位分配", room.getName()));
-                    continue;
-                }
-                for (int c : numCount.values()) {
-                    if (c > 1) {
-                        problematicRoomIds.add(roomId);
-                        errors.add(String.format("机房「%s」存在重复座位编号，无法用于比赛座位分配", room.getName()));
-                        break;
-                    }
+                    String reason = switch (av.assignableIssue) {
+                        case "empty" -> String.format("机房「%s」没有座位，无法用于比赛座位分配", room.getName());
+                        case "no_numbers" -> String.format("机房「%s」有座位但均未编号，无法用于比赛座位分配", room.getName());
+                        case "duplicate_numbers" -> String.format("机房「%s」存在重复座位编号，无法用于比赛座位分配", room.getName());
+                        default -> String.format("机房「%s」不可用于比赛座位分配", room.getName());
+                    };
+                    errors.add(reason);
                 }
             }
             // 剔除有问题机房后再分配

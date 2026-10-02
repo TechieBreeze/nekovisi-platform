@@ -1,5 +1,6 @@
 package com.contesthelper.util;
 
+import com.contesthelper.dto.SeatResponse;
 import com.contesthelper.model.Seat;
 import org.junit.jupiter.api.Test;
 
@@ -10,9 +11,12 @@ import java.util.List;
 import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * SeatAvailabilityCalculator 单测 — 比赛侧 / 机房侧机房可用性字段计算规则共用。
+ * SeatAvailabilityCalculator 单测 — 比赛侧 / 机房侧 / 座位分配扫描 共用同一规则。
  *
- * 对应端点：GET /api/contests/{id}/seat-assignments + GET /api/rooms/{id} (RoomResponse.fromSeatSelections)
+ * 对应端点：
+ * - GET /api/contests/{id}/seat-assignments (ContestsController)
+ * - GET /api/rooms/{id} (RoomResponse.fromSeatSelections)
+ * - POST /api/contests/{id}/assign-seats (SeatAssignmentService.assignSeatsForContest 扫描)
  */
 class SeatAvailabilityCalculatorTest {
 
@@ -28,11 +32,19 @@ class SeatAvailabilityCalculatorTest {
         return s;
     }
 
+    private SeatResponse dtoWithNo(Integer no) {
+        SeatResponse r = new SeatResponse();
+        r.setSeatNo(no);
+        return r;
+    }
+
     @Test
     void nullOrEmptySeatsGivesEmpty() {
-        assertEquals("empty", SeatAvailabilityCalculator.compute(null).assignableIssue);
-        assertFalse(SeatAvailabilityCalculator.compute(null).assignable);
-        assertEquals(0, SeatAvailabilityCalculator.compute(null).numberedCount);
+        SeatAvailabilityCalculator.AvailabilityResult r = SeatAvailabilityCalculator.compute(null);
+        assertEquals("empty", r.assignableIssue);
+        assertFalse(r.assignable);
+        assertEquals(0, r.numberedCount);
+        // empty list also empty
         assertEquals("empty", SeatAvailabilityCalculator.compute(new ArrayList<>()).assignableIssue);
     }
 
@@ -87,5 +99,45 @@ class SeatAvailabilityCalculatorTest {
         assertFalse(r.assignable);
         assertEquals(8, r.numberedCount);
         assertEquals("duplicate_numbers", r.assignableIssue);
+    }
+
+    // ─────────── computeGeneric (RoomResponse 路径) ───────────
+
+    @Test
+    void genericWithEmptyListEmptyResult() {
+        // 与 compute(null) 一致
+        SeatAvailabilityCalculator.AvailabilityResult r =
+            SeatAvailabilityCalculator.computeGeneric(new ArrayList<SeatResponse>(), SeatResponse::getSeatNo, 0);
+        assertEquals("empty", r.assignableIssue);
+        assertFalse(r.assignable);
+    }
+
+    @Test
+    void genericWithSizeOverrideWhenItemsNull() {
+        // RoomResponse.fromSeatSelections：seats 可能为 null 但 seatCount > 0（已建座位但都被反序列化丢了）
+        // 此时 sizeOverride 让工具知道总数；仍按 items.isEmpty() 走 empty 分支
+        SeatAvailabilityCalculator.AvailabilityResult r =
+            SeatAvailabilityCalculator.computeGeneric(null, SeatResponse::getSeatNo, 5);
+        assertEquals("empty", r.assignableIssue);
+    }
+
+    @Test
+    void genericAssignsViaMethodRef() {
+        List<SeatResponse> dtos = Arrays.asList(dtoWithNo(1), dtoWithNo(2), dtoWithNo(3));
+        SeatAvailabilityCalculator.AvailabilityResult r =
+            SeatAvailabilityCalculator.computeGeneric(dtos, SeatResponse::getSeatNo, 3);
+        assertTrue(r.assignable);
+        assertEquals(3, r.numberedCount);
+        assertFalse(r.hasDuplicateNumbers);
+    }
+
+    @Test
+    void genericDetectsDuplicates() {
+        List<SeatResponse> dtos = Arrays.asList(dtoWithNo(1), dtoWithNo(1), dtoWithNo(2));
+        SeatAvailabilityCalculator.AvailabilityResult r =
+            SeatAvailabilityCalculator.computeGeneric(dtos, SeatResponse::getSeatNo, 3);
+        assertFalse(r.assignable);
+        assertEquals("duplicate_numbers", r.assignableIssue);
+        assertTrue(r.hasDuplicateNumbers);
     }
 }

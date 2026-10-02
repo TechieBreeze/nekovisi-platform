@@ -1,5 +1,6 @@
 package com.contesthelper.dto;
 
+import com.contesthelper.util.SeatAvailabilityCalculator;
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Size;
 import lombok.Data;
@@ -36,32 +37,13 @@ public class RoomResponse {
         r.createdAt = createdAt;
         r.updatedAt = updatedAt;
 
-        // 计算可用性：前端徽章 + 后端预检共用
-        java.util.Map<String, Integer> countMap = new java.util.HashMap<>();
-        int numbered = 0;
-        for (SeatResponse s : seats) {
-            if (s.getSeatNo() != null) {
-                numbered++;
-                String key = s.getSeatNo().toString();
-                countMap.merge(key, 1, Integer::sum);
-            }
-        }
-        r.numberedCount = numbered;
-        boolean dup = false;
-        for (int c : countMap.values()) {
-            if (c > 1) { dup = true; break; }
-        }
-        r.hasDuplicateNumbers = dup;
-        if (seatCount == 0) {
-            r.assignable = false;
-            r.assignableIssue = "empty";
-        } else if (numbered == 0) {
-            r.assignable = false;
-            r.assignableIssue = "no_numbers";
-        } else if (dup) {
-            r.assignable = false;
-            r.assignableIssue = "duplicate_numbers";
-        }
+        // 委托给工具类（统一三处算法：ContestsController + SeatAssignmentService）
+        SeatAvailabilityCalculator.AvailabilityResult av =
+            SeatAvailabilityCalculator.computeGeneric(seats, SeatResponse::getSeatNo, seatCount);
+        r.numberedCount = av.numberedCount;
+        r.hasDuplicateNumbers = av.hasDuplicateNumbers;
+        r.assignable = av.assignable;
+        r.assignableIssue = av.assignableIssue;
         return r;
     }
 }
