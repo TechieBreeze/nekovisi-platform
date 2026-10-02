@@ -45,7 +45,7 @@ const sourceStatus: Partial<Record<ScoreboardSource, { text: string; variant: 'i
       {{ isRestoring ? '恢复中...' : '恢复上次成功数据' }}
     </Button>
     <label class="ml-2 flex cursor-pointer items-center gap-1.5 text-sm">
-      <Checkbox :checked="mockMode" @update:checked="(v: boolean) => emit('toggleMock', !!v)" />
+      <Checkbox :model-value="mockMode" @update:model-value="(v: boolean | 'indeterminate') => emit('toggleMock', v === true)" />
       Mock 测试
     </label>
     <Badge v-if="sourceStatus[scoreboardSource]" :variant="sourceStatus[scoreboardSource]!.variant">

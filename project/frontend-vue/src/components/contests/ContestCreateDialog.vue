@@ -225,8 +225,8 @@ async function handleSubmit() {
               <div v-for="room in rooms" :key="room.id" class="flex items-center gap-2">
                 <Checkbox
                   :id="`room-${room.id}`"
-                  :checked="selectedRoomIds.includes(room.id)"
-                  @update:checked="toggleRoom(room.id)"
+                  :model-value="selectedRoomIds.includes(room.id)"
+                  @update:model-value="toggleRoom(room.id)"
                 />
                 <label :for="`room-${room.id}`" class="cursor-pointer text-sm">
                   {{ room.name }}（{{ room.seat_count }} 座）

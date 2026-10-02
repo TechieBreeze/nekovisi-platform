@@ -326,7 +326,7 @@ const numClass = 'h-8 text-sm'
 
         <!-- 公开 -->
         <div class="flex items-center gap-2">
-          <Checkbox id="is-public" :checked="contest.is_public" :disabled="!canEdit" @update:checked="(v: boolean) => save({ is_public: !!v })" />
+          <Checkbox id="is-public" :model-value="contest.is_public" :disabled="!canEdit" @update:model-value="(v: boolean | 'indeterminate') => save({ is_public: v === true })" />
           <label for="is-public" class="cursor-pointer text-sm" :class="cn(!canEdit && 'text-muted-foreground')">公开榜单</label>
         </div>
       </div>

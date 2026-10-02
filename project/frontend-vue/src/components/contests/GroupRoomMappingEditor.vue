@@ -251,9 +251,9 @@ async function confirmDelete() {
               <div v-for="room in selectableRooms" :key="room.id" class="flex items-center gap-2">
                 <Checkbox
                   :id="`mapping-room-${room.id}`"
-                  :checked="editRoomIds.includes(room.id)"
+                  :model-value="editRoomIds.includes(room.id)"
                   :disabled="room.assignable === false"
-                  @update:checked="toggleRoom(room.id)"
+                  @update:model-value="toggleRoom(room.id)"
                 />
                 <label :for="`mapping-room-${room.id}`" class="flex-1 cursor-pointer text-sm">
                   {{ room.name }}（{{ room.seat_count }} 座）
