@@ -104,8 +104,29 @@ public class ContestAccountService {
      */
     @Transactional
     public Map<String, Object> generateContestAccounts(Long contestId) {
+        return generateContestAccounts(contestId, null);
+    }
+
+    /**
+     * 带密码长度覆盖的版本（spec 2.4 §8.4：UI 可选 password_length 6-20）。
+     * preflight 校验全部前置抛 ApiException，业务可恢复错误仍走 errors list。
+     */
+    @Transactional
+    public Map<String, Object> generateContestAccounts(Long contestId, Integer passwordLength) {
         Contest contest = contests.findById(contestId)
             .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (List.of("finished", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("已结束/归档的比赛不能生成账号");
+        }
+        if (passwordLength != null) {
+            if (passwordLength < 6 || passwordLength > 20) {
+                throw ApiException.badRequest("密码长度必须在 6-20 之间");
+            }
+            if (passwordLength != contest.getPasswordLength()) {
+                contest.setPasswordLength(passwordLength);
+                contests.save(contest);
+            }
+        }
 
         // 获取报名表字段定义（用于提取学校和姓名）
         RegistrationForm form = forms.findById(contest.getFormId())
