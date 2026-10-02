@@ -117,7 +117,8 @@ describe('Phase 1 页面挂载冒烟', () => {
     expect(bodyText).toContain('新建模板')
     expect(bodyText).toContain('字段定义')
     expect(bodyText).toContain('添加字段')
-    expect(bodyText).toContain('必填')
+    // 必填列：v-model 状态未选时显示 ○，已选显示 ✓（2026-10-03 改为图标）
+    expect(bodyText).toMatch(/[✓○]/)
     // 新增一个字段行
     const addField = [...document.body.querySelectorAll('button')].find((b) => b.textContent?.includes('添加字段'))
     expect(addField).toBeTruthy()
@@ -161,8 +162,8 @@ describe('Phase 1 页面挂载冒烟', () => {
     expect(w.text()).toContain('共 2 个团队')
     expect(w.text()).toContain('team01')
     expect(w.text()).toContain('队伍一')
-    // 切换到比赛视图
-    const contestTab = w.findAll('button').find((b) => b.text().includes('比赛'))
+    // 切换到比赛视图（限定在 SegmentedControl 的 tablist 内，避免命中 Select 触发器）
+    const contestTab = w.findAll('[role="tab"]').find((b) => b.text().includes('比赛'))
     expect(contestTab).toBeTruthy()
     await contestTab!.trigger('click')
     await flushPromises()
