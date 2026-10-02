@@ -92,7 +92,8 @@ async function handleAssign(force = false) {
       const fresh = await getContest(props.contestId)
       emit('updated', fresh)
     } catch {
-      emit('updated', props.contest)
+      // n4 修复：catch 块不要 emit props.contest（旧数据）— 父级维持原状态
+      // 让用户从 toast 看到"分配成功但状态拉取失败"，手动刷新即可
     }
   } catch (err) {
     toast.error(`${force ? '重新分配' : '分配'}失败：${(err as Error).message}`)

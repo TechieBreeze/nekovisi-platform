@@ -17,7 +17,6 @@ import com.contesthelper.repository.SeatAssignmentRepository;
 import jakarta.persistence.EntityManager;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.springframework.test.util.ReflectionTestUtils;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -65,8 +64,8 @@ class ContestRoomMappingServiceTest {
         service = new ContestRoomMappingService(
             contests, contestRooms, rooms, groupMappings,
             forms, registrations, seatAssignments, contestAccounts);
-        // @PersistenceContext 是 JPA 注入，构造时不赋值；用反射注入 mock
-        ReflectionTestUtils.setField(service, "entityManager", entityManager);
+        // m5 修复：显式 setter 注入 mock（替代 ReflectionTestUtils.setField）
+        service.setEntityManager(entityManager);
     }
 
     private Contest newContest(Long id, String status) {

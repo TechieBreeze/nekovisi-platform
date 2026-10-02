@@ -56,6 +56,15 @@ public class ContestRoomMappingService {
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
 
+    /**
+     * 显式 setter（仅用于单元测试注入 mock EntityManager）。
+     * Round 7 m5 修复：测试改用 setter 而非 ReflectionTestUtils.setField，
+     * 避免未来重构（如构造器注入）打破"测试与实现对称"。
+     */
+    void setEntityManager(EntityManager entityManager) {
+        this.entityManager = entityManager;
+    }
+
     @PersistenceContext
     private EntityManager entityManager;
 
