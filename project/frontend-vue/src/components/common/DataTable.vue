@@ -54,6 +54,8 @@ const props = withDefaults(
     rowClassName?: (row: T) => string
     /** Phase 2b 扩展点：整行点击（比赛列表进入详情）；提供时行加 pointer 光标 */
     onRowClick?: (row: T) => void
+    /** 全表对齐（默认 left）；单列 align 仍可覆盖 */
+    align?: 'left' | 'center' | 'right'
   }>(),
   {
     rowKey: (row: T) => String((row as Record<string, unknown>).id ?? ''),
@@ -71,6 +73,7 @@ const props = withDefaults(
     selectedRowIds: () => [],
     rowClassName: () => '',
     onRowClick: undefined,
+    align: 'left',
   },
 )
 
@@ -212,8 +215,8 @@ const cellClass = (col: ColMeta | undefined, density: 'standard' | 'compact') =>
   cn(
     'align-middle text-[13px]',
     density === 'standard' ? 'px-3 py-2' : 'px-2.5 py-1.5',
-    col?.align === 'center' && 'text-center',
-    col?.align === 'right' && 'text-right',
+    // 默认对齐走表级 props.align，单列 align 优先（向后兼容）
+    ((col?.align ?? props.align) === 'center' ? 'text-center' : (col?.align ?? props.align) === 'right' ? 'text-right' : 'text-left'),
     col?.className,
   )
 
@@ -254,20 +257,20 @@ function onPageSizeChange(value: string) {
 
         <!-- 数据表 -->
         <div v-else class="overflow-x-auto">
-          <table class="w-full caption-bottom text-[13px]">
+          <table class="w-full caption-bottom border-separate border-spacing-0 text-[13px]">
             <thead :class="stickyHeader && 'sticky top-0 z-10'">
-              <tr class="border-b bg-muted/80">
+              <tr class="bg-muted/60">
                 <th
                   v-for="header in table.getHeaderGroups()[0].headers"
                   :key="header.id"
                   :style="(header.column.columnDef.meta as ColMeta | undefined)?.width ? { width: (header.column.columnDef.meta as ColMeta | undefined)?.width } : undefined"
                   :class="
                     cn(
-                      'text-left align-middle text-xs font-medium text-muted-foreground',
+                      'sticky top-0 border-b border-border/80 align-middle text-xs font-semibold uppercase tracking-wide text-muted-foreground',
+                      // 默认对齐走表级 props.align，单列 align 优先（向后兼容）
+                      ((((header.column.columnDef.meta as ColMeta | undefined)?.align) ?? props.align) === 'center' ? 'text-center' : (((header.column.columnDef.meta as ColMeta | undefined)?.align) ?? props.align) === 'right' ? 'text-right' : 'text-left'),
                       density === 'standard' ? 'px-3 py-2.5' : 'px-2.5 py-2',
-                      ((header.column.columnDef.meta as ColMeta | undefined)?.align ?? 'left') === 'center' && 'text-center',
-                      ((header.column.columnDef.meta as ColMeta | undefined)?.align ?? 'left') === 'right' && 'text-right',
-                      stickyFirstCol && header.id === firstColId && 'sticky left-0 z-10 bg-muted',
+                      stickyFirstCol && header.id === firstColId && 'sticky left-0 z-20 bg-muted/80',
                     )
                   "
                 >
@@ -279,8 +282,8 @@ function onPageSizeChange(value: string) {
                   >
                     <FlexRender :render="header.column.columnDef.header" :props="header.getContext()" />
                     <ArrowUpDown v-if="!header.column.getIsSorted()" class="size-3 opacity-40" />
-                    <ArrowUp v-else-if="header.column.getIsSorted() === 'asc'" class="size-3" />
-                    <ArrowDown v-else class="size-3" />
+                    <ArrowUp v-else-if="header.column.getIsSorted() === 'asc'" class="size-3 text-primary" />
+                    <ArrowDown v-else class="size-3 text-primary" />
                   </button>
                   <FlexRender
                     v-else
@@ -297,8 +300,10 @@ function onPageSizeChange(value: string) {
                 :data-state="row.getIsSelected() ? 'selected' : undefined"
                 :class="
                   cn(
-                    'border-b transition-colors duration-100 last:border-0 hover:bg-muted/40',
-                    row.getIsSelected() && 'bg-primary-muted hover:bg-primary-muted',
+                    'group border-b border-border/40 transition-colors duration-100 last:border-0',
+                    'hover:bg-accent/40',
+                    row.getIsSelected() && 'bg-primary-muted/60 hover:bg-primary-muted',
+                    row.getIsSelected() && 'border-l-2 border-l-primary',
                     props.onRowClick && 'cursor-pointer',
                     props.rowClassName(row.original),
                   )
@@ -311,7 +316,8 @@ function onPageSizeChange(value: string) {
                   :class="
                     cn(
                       cellClass(cell.column.columnDef.meta as ColMeta | undefined, density),
-                      stickyFirstCol && cell.column.id === firstColId && 'sticky left-0 z-1 bg-card',
+                      stickyFirstCol && cell.column.id === firstColId && 'sticky left-0 z-10 bg-card group-hover:bg-accent/40',
+                      row.getIsSelected() && stickyFirstCol && cell.column.id === firstColId && 'bg-primary-muted/60 group-hover:bg-primary-muted',
                     )
                   "
                 >

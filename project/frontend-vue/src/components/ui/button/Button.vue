@@ -4,16 +4,20 @@ import { cva, type VariantProps } from 'class-variance-authority'
 import { cn } from '@/lib/utils'
 
 const buttonVariants = cva(
-  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:pointer-events-none disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0",
+  "inline-flex items-center justify-center gap-2 whitespace-nowrap rounded-md text-sm font-medium transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:opacity-50 [&_svg]:pointer-events-none [&_svg]:size-4 [&_svg]:shrink-0 cursor-pointer disabled:cursor-not-allowed",
   {
     variants: {
       variant: {
-        default: 'bg-primary text-primary-foreground shadow hover:bg-primary/90',
-        destructive:
-          'bg-destructive text-destructive-foreground shadow-sm hover:bg-destructive/90',
+        // 主按钮：实色 + 简单 hover 提亮
+        default: 'bg-primary text-primary-foreground hover:bg-primary-hover active:bg-primary-active',
+        // destructive：实色 + 简单 hover 提亮
+        destructive: 'bg-destructive text-destructive-foreground hover:bg-destructive/90',
+        // outline：primary 边框 + primary 文字 + hover 才落满底
         outline:
-          'border border-input bg-background shadow-sm hover:bg-accent hover:text-accent-foreground',
-        secondary: 'bg-secondary text-secondary-foreground shadow-sm hover:bg-secondary/80',
+          'border border-input bg-transparent text-primary hover:bg-primary hover:text-primary-foreground hover:border-primary',
+        // 次要按钮：极简
+        secondary: 'bg-secondary text-secondary-foreground hover:bg-secondary/80',
+        // 幽灵按钮：hover 才出底色
         ghost: 'hover:bg-accent hover:text-accent-foreground',
         link: 'text-primary underline-offset-4 hover:underline',
       },

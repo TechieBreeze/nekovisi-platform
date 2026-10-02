@@ -1,12 +1,33 @@
 <script setup lang="ts">
+import { computed } from 'vue'
+import { Check, ChevronDown } from 'lucide-vue-next'
+import {
+  SelectContent,
+  SelectItem,
+  SelectItemIndicator,
+  SelectPortal,
+  SelectRoot,
+  SelectTrigger,
+  SelectValue,
+  SelectViewport,
+} from 'reka-ui'
+
 import { cn } from '@/lib/utils'
 
-withDefaults(
+interface Option {
+  value: string
+  label: string
+  disabled?: boolean
+}
+
+const props = withDefaults(
   defineProps<{
     modelValue?: string
     placeholder?: string
-    options?: Array<{ value: string; label: string }>
+    options?: Option[]
     disabled?: boolean
+    /** 触发器类名（覆盖默认宽度等） */
+    triggerClass?: string
   }>(),
   { options: () => [] },
 )
@@ -15,31 +36,71 @@ const emit = defineEmits<{
   'update:modelValue': [value: string]
 }>()
 
-function onChange(event: Event) {
-  emit('update:modelValue', (event.target as HTMLSelectElement).value)
-}
+const selected = computed({
+  get: () => props.modelValue ?? '',
+  set: (v: string) => emit('update:modelValue', v),
+})
+
+const selectedLabel = computed(() => {
+  const hit = props.options.find((o) => o.value === props.modelValue)
+  return hit?.label ?? ''
+})
+
+const isPlaceholder = computed(
+  () => !props.modelValue || !props.options.some((o) => o.value === props.modelValue),
+)
 </script>
 
 <template>
-  <select
-    :value="modelValue"
-    :disabled="disabled"
-    :class="
-      cn(
-        'flex h-9 w-full appearance-none rounded-md border border-input bg-background px-3 py-1 text-sm shadow-sm transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring disabled:cursor-not-allowed disabled:opacity-50',
-        $attrs.class,
-      )
-    "
-    @change="onChange"
-  >
-    <option v-if="placeholder" value="" disabled>{{ placeholder }}</option>
-    <option
-      v-for="opt in options"
-      :key="opt.value"
-      :value="opt.value"
-      :selected="opt.value === modelValue"
+  <SelectRoot v-model="selected" :disabled="disabled">
+    <SelectTrigger
+      data-testid="select-trigger"
+      :class="
+        cn(
+          'group flex h-9 w-full items-center justify-between gap-1.5 rounded-md border border-input bg-transparent px-3 text-sm transition-colors cursor-pointer disabled:cursor-not-allowed',
+          'hover:border-primary/40 hover:bg-accent/30',
+          'data-[state=open]:border-primary/60',
+          'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          'disabled:cursor-not-allowed disabled:opacity-50',
+          triggerClass,
+        )
+      "
     >
-      {{ opt.label }}
-    </option>
-  </select>
+      <SelectValue :placeholder="placeholder || '请选择...'">
+        <span
+          :class="isPlaceholder ? 'text-muted-foreground' : 'text-foreground'"
+          class="truncate"
+        >
+          {{ selectedLabel || placeholder || '请选择...' }}
+        </span>
+      </SelectValue>
+      <ChevronDown
+        class="size-4 shrink-0 text-muted-foreground transition-transform duration-150 group-data-[state=open]:rotate-180"
+      />
+    </SelectTrigger>
+
+    <SelectPortal>
+      <SelectContent
+        position="popper"
+        :side-offset="4"
+        align="start"
+        class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-md border bg-popover text-popover-foreground"
+      >
+        <SelectViewport class="max-h-64 p-1">
+          <SelectItem
+            v-for="opt in options"
+            :key="opt.value"
+            :value="opt.value"
+            :disabled="opt.disabled"
+            class="relative flex cursor-pointer select-none items-center gap-2 rounded-sm px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
+          >
+            <span class="flex-1 truncate">{{ opt.label }}</span>
+            <SelectItemIndicator>
+              <Check class="size-4 text-primary" />
+            </SelectItemIndicator>
+          </SelectItem>
+        </SelectViewport>
+      </SelectContent>
+    </SelectPortal>
+  </SelectRoot>
 </template>

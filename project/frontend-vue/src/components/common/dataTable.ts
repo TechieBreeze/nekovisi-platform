@@ -13,6 +13,7 @@ export interface DataColumn<T> {
   /** 排序取值；缺省取 row[key] */
   accessor?: (row: T) => string | number | boolean | null | undefined
   sortable?: boolean
+  /** 列对齐（默认 left）：整张表统一对齐风格，操作/时间/状态列通过 meta.className 单独覆盖单元格内容 */
   align?: 'left' | 'center' | 'right'
   /** 追加到 th/td 的类（如 font-mono、whitespace-nowrap） */
   className?: string
