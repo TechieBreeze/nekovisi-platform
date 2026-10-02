@@ -26,7 +26,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  updated: []
+  updated: [contest?: Contest]
 }>()
 
 const rooms = ref<Awaited<ReturnType<typeof listRooms>>>([])
@@ -130,10 +130,11 @@ async function save() {
   }
   saving.value = true
   try {
-    await updateGroupMappings(props.contest.id, newMappings)
+    const updated = await updateGroupMappings(props.contest.id, newMappings)
     toast.success(isNew.value ? '映射已添加' : '映射已更新')
+    // 本地直接接管后端返回的最新 contest，并通知父级（避免父级异步 fetch 期间 UI 显示旧值）
+    emit('updated', updated)
     editOpen.value = false
-    emit('updated')
   } catch (err) {
     toast.error(`操作失败：${(err as Error).message}`)
   } finally {
@@ -146,11 +147,11 @@ async function confirmDelete() {
   saving.value = true
   try {
     const newMappings = props.contest.group_mappings.filter((m) => m.group_name !== deleteTarget.value!.group_name)
-    await updateGroupMappings(props.contest.id, newMappings)
+    const updated = await updateGroupMappings(props.contest.id, newMappings)
     toast.success('映射已删除')
+    emit('updated', updated)
     deleteOpen.value = false
     deleteTarget.value = null
-    emit('updated')
   } catch (err) {
     toast.error(`操作失败：${(err as Error).message}`)
   } finally {
@@ -251,10 +252,18 @@ async function confirmDelete() {
                 <Checkbox
                   :id="`mapping-room-${room.id}`"
                   :checked="editRoomIds.includes(room.id)"
+                  :disabled="room.assignable === false"
                   @update:checked="toggleRoom(room.id)"
                 />
                 <label :for="`mapping-room-${room.id}`" class="flex-1 cursor-pointer text-sm">
                   {{ room.name }}（{{ room.seat_count }} 座）
+                  <span v-if="room.assignable === false && room.assignable_issue" class="ml-1 text-xs text-amber-600 dark:text-amber-400">
+                    · {{ ({
+                      empty: '尚未创建座位',
+                      no_numbers: '座位均未编号',
+                      duplicate_numbers: '存在重复座位编号',
+                    } as Record<string, string>)[room.assignable_issue] || '不可用于分配' }}
+                  </span>
                   <span v-if="(roomUsedByGroups[room.id] ?? []).filter((g) => g !== editGroupName).length > 0" class="ml-1 text-xs text-muted-foreground">
                     · 已分配给：{{ (roomUsedByGroups[room.id] ?? []).filter((g) => g !== editGroupName).join('、') }}
                   </span>

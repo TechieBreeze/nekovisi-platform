@@ -142,7 +142,12 @@ async function confirmStatusChange() {
   }
 }
 
-function refresh() {
+function refresh(updated?: Contest) {
+  // 优先用子组件传回的最新 contest（如组别-机房映射保存），否则静默重拉
+  if (updated) {
+    contest.value = updated
+    return
+  }
   // 静默刷新：不切换 loading 骨架，避免子组件重新挂载导致重复副作用（如账号面板 mount 轮询）
   void fetchContest(true)
 }

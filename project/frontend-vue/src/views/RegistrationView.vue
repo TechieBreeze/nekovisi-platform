@@ -110,6 +110,11 @@ async function loadDetail() {
   }
 }
 
+/** 子组件保存后传回的最新 form（如来源组别），本地直接接管避免刷新等待 */
+function onFormUpdated(updated?: RegistrationForm) {
+  if (updated) form.value = updated
+}
+
 watch(formId, (id) => {
   activeTab.value = 'summary'
   if (id) void loadDetail()
@@ -329,7 +334,7 @@ function formatTime(iso: string): string {
           </TabsContent>
 
           <TabsContent value="sources" class="min-h-0 flex-1">
-            <SourcesTab :form="form" :form-id="form.id" />
+            <SourcesTab :form="form" :form-id="form.id" @updated="onFormUpdated" />
           </TabsContent>
         </Tabs>
 

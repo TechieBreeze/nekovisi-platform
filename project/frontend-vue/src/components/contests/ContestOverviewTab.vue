@@ -26,7 +26,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  updated: []
+  updated: [contest?: Contest]
 }>()
 
 const formName = ref('')
@@ -333,6 +333,6 @@ const numClass = 'h-8 text-sm'
     </div>
 
     <!-- 组别-机房映射 -->
-    <GroupRoomMappingEditor :contest="contest" @updated="emit('updated')" />
+    <GroupRoomMappingEditor :contest="contest" @updated="emit('updated', $event)" />
   </div>
 </template>

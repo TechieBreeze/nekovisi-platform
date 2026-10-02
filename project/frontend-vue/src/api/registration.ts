@@ -87,8 +87,8 @@ export function deleteRecords(formId: number, ids: number[]): Promise<void> {
 // ── 来源 ──────────────────────────────────────────────────
 
 /** DELETE /api/registrations/forms/{formId}/source/{source} */
-export function deleteBySource(formId: number, source: string): Promise<void> {
-  return request<void>(`/api/registrations/forms/${formId}/source/${encodeURIComponent(source)}`, {
+export function deleteBySource(formId: number, source: string): Promise<RegistrationForm> {
+  return request<RegistrationForm>(`/api/registrations/forms/${formId}/source/${encodeURIComponent(source)}`, {
     method: 'DELETE',
   })
 }

@@ -19,6 +19,10 @@ const props = defineProps<{
   formId: number
 }>()
 
+const emit = defineEmits<{
+  updated: [form?: RegistrationForm]
+}>()
+
 const selectedSource = ref<string | null>(null)
 
 // ── 列表视图状态 ──────────────────────────────────────────
@@ -47,9 +51,11 @@ function startGroupEdit(source: string) {
 
 async function saveGroup(source: string) {
   try {
-    await setSourceGroup(props.formId, { source, group: groupValue.value.trim() })
+    const updated = await setSourceGroup(props.formId, { source, group: groupValue.value.trim() })
     editingGroup.value = null
     toast.success('组别已更新')
+    // 本地接管后端返回的最新 form（避免父级异步 fetch 期间 UI 显示旧值）
+    emit('updated', updated)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '组别更新失败')
   }
@@ -87,14 +93,17 @@ async function confirmDelete() {
   deleting.value = true
   try {
     if (deleteTarget.value.startsWith('__batch__')) {
+      let last: RegistrationForm | undefined
       for (const source of selectedSources.value) {
-        await deleteBySource(props.formId, source)
+        last = await deleteBySource(props.formId, source)
       }
       toast.success(`已删除 ${selectedSources.value.size} 个来源`)
       selectedSources.value = new Set()
+      if (last) emit('updated', last)
     } else {
-      await deleteBySource(props.formId, deleteTarget.value)
+      const updated = await deleteBySource(props.formId, deleteTarget.value)
       toast.success(`已删除「${deleteTarget.value}」`)
+      emit('updated', updated)
     }
     deleteTarget.value = null
   } catch (err) {
