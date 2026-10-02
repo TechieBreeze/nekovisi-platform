@@ -105,9 +105,7 @@ export interface RoomAssignmentGroup {
   total_seats: number
   assigned_count: number
   assignments: SeatAssignment[]
-  // 机房可用性元信息（与 RoomResponse 同源；SeatAssignmentTab 用此禁用"分配座位"按钮）
-  numbered_count?: number
-  has_duplicate_numbers?: boolean
+  // 机房可用性元信息（与 RoomResponse.assignable 同源）— SeatAssignmentTab 用此禁用按钮 + 显示琥珀 banner
   assignable?: boolean
   assignable_issue?: 'empty' | 'no_numbers' | 'duplicate_numbers' | null
 }

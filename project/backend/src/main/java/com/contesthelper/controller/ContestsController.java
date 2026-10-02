@@ -561,9 +561,9 @@ public class ContestsController {
             rg.put("assignments", groupAssignments);
             // 携带机房可用性元信息（与 RoomResponse.assignable 同源）— 前端可在 SeatAssignmentTab
             // 用此禁用「分配座位」按钮 + 显示琥珀色徽章，避免用户提交后才发现机房不可分配
+            // 注意：numbered_count/has_duplicate_numbers 与 seatCount/totalSeats 重复，且前端
+            // 当前不消费，故不输出（如果以后 RoomAccordion 需要详细统计可再加回）
             SeatAvailabilityCalculator.AvailabilityResult av = SeatAvailabilityCalculator.compute(roomSeats);
-            rg.put("numbered_count", av.numberedCount);
-            rg.put("has_duplicate_numbers", av.hasDuplicateNumbers);
             rg.put("assignable", av.assignable);
             rg.put("assignable_issue", av.assignableIssue);
             roomsResponse.add(rg);
