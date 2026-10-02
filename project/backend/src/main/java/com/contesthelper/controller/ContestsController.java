@@ -51,6 +51,7 @@ public class ContestsController {
     private final DomjudgeWebClientFactory webClientFactory;
     private final DomjudgeClient domjudge;
     private final OjScoreboardFactory ojScoreboardFactory;
+    private final ContestRoomMappingService contestRoomMappingService;
 
     public ContestsController(ContestRepository contests,
                               ContestRoomRepository contestRooms,
@@ -77,7 +78,8 @@ public class ContestsController {
                               DomjudgeContestService domjudgeContestService,
                               DomjudgeWebClientFactory webClientFactory,
                               DomjudgeClient domjudge,
-                              OjScoreboardFactory ojScoreboardFactory) {
+                              OjScoreboardFactory ojScoreboardFactory,
+                              ContestRoomMappingService contestRoomMappingService) {
         this.contests = contests;
         this.contestRooms = contestRooms;
         this.groupMappings = groupMappings;
@@ -104,6 +106,7 @@ public class ContestsController {
         this.webClientFactory = webClientFactory;
         this.domjudge = domjudge;
         this.ojScoreboardFactory = ojScoreboardFactory;
+        this.contestRoomMappingService = contestRoomMappingService;
     }
 
     // Valid state transitions
@@ -351,150 +354,23 @@ public class ContestsController {
     @Transactional
     public Map<String, Object> updateContestRooms(@PathVariable Long contestId,
                                                   @RequestBody List<Long> roomIds) {
-        Contest contest = requireContest(contestId);
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
-            throw ApiException.badRequest("已结束/归档的比赛不允许修改机房配置");
-        }
-        if ("running".equals(contest.getStatus())) {
-            Set<Long> current = new HashSet<>();
-            for (ContestRoom cr : contestRooms.findByContestId(contestId)) {
-                current.add(cr.getRoomId());
-            }
-            Set<Long> next = new HashSet<>(roomIds);
-            next.removeAll(current);
-            Set<Long> removed = new HashSet<>(current);
-            removed.removeAll(roomIds);
-            if (!removed.isEmpty()) {
-                throw ApiException.badRequest("比赛进行中不允许移除已有机房（尝试移除: " + removed + "），只能添加新机房");
-            }
-        }
-        if (roomIds != null && !roomIds.isEmpty()) {
-            Set<Long> missing = validateRooms(roomIds);
-            if (!missing.isEmpty()) {
-                throw ApiException.badRequest("机房 ID " + missing + " 不存在");
-            }
-        }
-        contestRooms.deleteByContestId(contestId);
-        for (Long roomId : roomIds) {
-            ContestRoom cr = new ContestRoom();
-            cr.setContestId(contestId);
-            cr.setRoomId(roomId);
-            contestRooms.save(cr);
-        }
-        contest.setUpdatedAt(LocalDateTime.now());
-        contests.save(contest);
-        return buildContestResponse(contest);
+        Contest updated = contestRoomMappingService.updateContestRooms(contestId, roomIds);
+        return buildContestResponse(updated);
     }
 
     // ==================== Group-Room Mappings ====================
 
     @GetMapping("/{contestId}/group-mappings")
     public List<Map<String, Object>> getGroupMappings(@PathVariable Long contestId) {
-        requireContest(contestId);
-        Map<String, List<Long>> raw = new LinkedHashMap<>();
-        for (GroupRoomMapping gm : groupMappings.findByContestId(contestId)) {
-            raw.computeIfAbsent(gm.getGroupName(), k -> new ArrayList<>()).add(gm.getRoomId());
-        }
-        List<Map<String, Object>> out = new ArrayList<>();
-        for (Map.Entry<String, List<Long>> e : raw.entrySet()) {
-            out.add(Map.of("group_name", e.getKey(), "room_ids", e.getValue()));
-        }
-        return out;
+        return contestRoomMappingService.getGroupMappings(contestId);
     }
 
     @PutMapping("/{contestId}/group-mappings")
     @Transactional
     public Map<String, Object> updateGroupMappings(@PathVariable Long contestId,
                                                    @Valid @RequestBody GroupRoomMappingUpdate data) {
-        Contest contest = requireContest(contestId);
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
-            throw ApiException.badRequest("已结束/归档的比赛不允许修改组别映射");
-        }
-        List<GroupRoomMapping> currentMappings = groupMappings.findByContestId(contestId);
-        if ("running".equals(contest.getStatus())) {
-            Set<String> currentPairs = new HashSet<>();
-            for (GroupRoomMapping gm : currentMappings) {
-                currentPairs.add(gm.getGroupName() + ":" + gm.getRoomId());
-            }
-            Set<String> newPairs = new HashSet<>();
-            for (GroupRoomMappingItem item : data.getMappings()) {
-                for (Long rid : item.getRoomIds()) {
-                    newPairs.add(item.getGroupName() + ":" + rid);
-                }
-            }
-            Set<String> removed = new HashSet<>(currentPairs);
-            removed.removeAll(newPairs);
-            if (!removed.isEmpty()) {
-                throw ApiException.badRequest("比赛进行中不允许删除已有的组别映射，只能添加新映射");
-            }
-        }
-        // 校验 room_ids
-        Set<Long> allRoomIds = new HashSet<>();
-        for (GroupRoomMappingItem item : data.getMappings()) {
-            allRoomIds.addAll(item.getRoomIds());
-        }
-        if (!allRoomIds.isEmpty()) {
-            Set<Long> missing = validateRooms(allRoomIds.stream().toList());
-            if (!missing.isEmpty()) {
-                throw ApiException.badRequest("机房 ID " + missing + " 不存在");
-            }
-            Set<Long> allowed = new HashSet<>();
-            for (ContestRoom cr : contestRooms.findByContestId(contestId)) {
-                allowed.add(cr.getRoomId());
-            }
-            Set<Long> notReferenced = new HashSet<>(allRoomIds);
-            notReferenced.removeAll(allowed);
-            if (!notReferenced.isEmpty()) {
-                throw ApiException.badRequest("机房 ID " + notReferenced + " 未被本比赛引用，请先在机房管理中加入本比赛");
-            }
-        }
-        Set<String> oldGroupNames = new HashSet<>();
-        for (GroupRoomMapping gm : currentMappings) {
-            oldGroupNames.add(gm.getGroupName());
-        }
-        Set<String> newGroupNames = new HashSet<>();
-        for (GroupRoomMappingItem item : data.getMappings()) {
-            newGroupNames.add(item.getGroupName());
-        }
-        Set<String> removedGroups = new HashSet<>(oldGroupNames);
-        removedGroups.removeAll(newGroupNames);
-
-        groupMappings.deleteByContestId(contestId);
-        for (GroupRoomMappingItem item : data.getMappings()) {
-            for (Long roomId : item.getRoomIds()) {
-                GroupRoomMapping gm = new GroupRoomMapping();
-                gm.setContestId(contestId);
-                gm.setGroupName(item.getGroupName());
-                gm.setRoomId(roomId);
-                groupMappings.save(gm);
-            }
-        }
-        // 清理被删除组别的选手座位分配和账号
-        if (!removedGroups.isEmpty()) {
-            RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
-            if (form != null && form.getSourceGroups() != null) {
-                List<String> removedSources = new ArrayList<>();
-                for (Map.Entry<String, Object> e : form.getSourceGroups().entrySet()) {
-                    if (removedGroups.contains(String.valueOf(e.getValue()))) {
-                        removedSources.add(e.getKey());
-                    }
-                }
-                if (!removedSources.isEmpty()) {
-                    List<Long> regIds = registrations.findIdsByFormIdAndSourceIn(contest.getFormId(), removedSources);
-                    if (!regIds.isEmpty()) {
-                        seatAssignments.deleteByContestIdInAndRegistrationIdIn(List.of(contestId), regIds);
-                        List<ContestAccount> affected = contestAccounts.findByContestIdAndRegistrationIdIn(contestId, regIds);
-                        for (ContestAccount acc : affected) {
-                            acc.setSeatAssignmentId(null);
-                            contestAccounts.save(acc);
-                        }
-                    }
-                }
-            }
-        }
-        contest.setUpdatedAt(LocalDateTime.now());
-        contests.save(contest);
-        return buildContestResponse(contest);
+        Contest updated = contestRoomMappingService.updateGroupMappings(contestId, data);
+        return buildContestResponse(updated);
     }
 
     // ==================== Seat Assignment ====================
