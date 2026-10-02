@@ -41,6 +41,7 @@ const matches = ref<ColumnMatch[]>([])
 const errors = ref<Array<{ row: number; message: string }>>([])
 const source = ref(props.defaultSource ?? '')
 const importing = ref(false)
+const isDragging = ref(false)
 
 function reset() {
   step.value = 'upload'
@@ -48,6 +49,7 @@ function reset() {
   matches.value = []
   errors.value = []
   source.value = props.defaultSource ?? ''
+  isDragging.value = false
 }
 
 function handleOpenChange(open: boolean) {
@@ -55,12 +57,43 @@ function handleOpenChange(open: boolean) {
   emit('update:open', open)
 }
 
-async function onFileChange(event: Event) {
-  const input = event.target as HTMLInputElement
-  const file = input.files?.[0]
-  input.value = ''
-  if (!file) return
+function preventDefaults(e: DragEvent) {
+  e.preventDefault()
+  e.stopPropagation()
+}
 
+function onDragEnter(e: DragEvent) {
+  preventDefaults(e)
+  if (e.dataTransfer?.types.includes('Files')) {
+    isDragging.value = true
+  }
+}
+
+function onDragOver(e: DragEvent) {
+  preventDefaults(e)
+  if (e.dataTransfer) {
+    // dragover 必须 preventDefault 才能触发 drop
+    e.dataTransfer.dropEffect = 'copy'
+  }
+}
+
+function onDragLeave(e: DragEvent) {
+  preventDefaults(e)
+  // 只有真正离开 dropzone 才取消高亮（不是从子元素回到容器内）
+  const target = e.currentTarget as HTMLElement
+  if (e.relatedTarget && target.contains(e.relatedTarget as Node)) return
+  isDragging.value = false
+}
+
+async function onDrop(e: DragEvent) {
+  preventDefaults(e)
+  isDragging.value = false
+  const file = e.dataTransfer?.files?.[0]
+  if (!file) return
+  await processFile(file)
+}
+
+async function processFile(file: File) {
   // 来源名自动取文件名（去扩展名）
   source.value = file.name.replace(/\.(xlsx|xls|csv)$/i, '')
 
@@ -81,6 +114,14 @@ async function onFileChange(event: Event) {
   } catch {
     toast.error('文件解析失败，请检查文件格式')
   }
+}
+
+async function onFileChange(event: Event) {
+  const input = event.target as HTMLInputElement
+  const file = input.files?.[0]
+  input.value = ''
+  if (!file) return
+  await processFile(file)
 }
 
 function handleMatchChange(fieldKey: string, header: string | null) {
@@ -138,10 +179,17 @@ const activeMatches = () => matches.value.filter((m) => m.matchedHeader !== null
       <label
         v-if="step === 'upload'"
         class="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed p-10 text-center transition-colors hover:border-primary/50"
+        :class="isDragging ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-input'"
+        @dragenter="onDragEnter"
+        @dragover="onDragOver"
+        @dragleave="onDragLeave"
+        @drop="onDrop"
       >
         <input type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="onFileChange" />
-        <Upload class="size-10 text-muted-foreground" />
-        <span class="text-sm font-medium">拖拽文件到此处，或点击选择文件</span>
+        <Upload class="size-10" :class="isDragging ? 'text-primary' : 'text-muted-foreground'" />
+        <span class="text-sm font-medium">
+          {{ isDragging ? '松开鼠标以上传文件' : '拖拽文件到此处，或点击选择文件' }}
+        </span>
         <span class="text-xs text-muted-foreground">支持 .xlsx, .xls, .csv 格式</span>
       </label>
 
