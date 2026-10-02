@@ -16,6 +16,8 @@ import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.repository.RegistrationRepository;
 import com.contesthelper.repository.RoomRepository;
 import com.contesthelper.repository.SeatAssignmentRepository;
+import jakarta.persistence.EntityManager;
+import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -53,6 +55,9 @@ public class ContestRoomMappingService {
     private final RegistrationRepository registrations;
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
+
+    @PersistenceContext
+    private EntityManager entityManager;
 
     public ContestRoomMappingService(ContestRepository contests,
                                      ContestRoomRepository contestRooms,
@@ -106,6 +111,9 @@ public class ContestRoomMappingService {
             }
         }
         contestRooms.deleteByContestId(contestId);
+        // 显式 flush + clear — 同 updateGroupMappings 的 unique 撞键问题
+        entityManager.flush();
+        entityManager.clear();
         for (Long roomId : roomIds) {
             ContestRoom cr = new ContestRoom();
             cr.setContestId(contestId);
@@ -207,6 +215,11 @@ public class ContestRoomMappingService {
 
         // 全量替换
         groupMappings.deleteByContestId(contestId);
+        // 显式 flush + clear — JPQL DELETE 在事务结束前可能未真正落到 DB，
+        // 立即 save() 新行会撞 unique 约束（同一事务内 INSERT 顺序竞争）。
+        // repository @Modifying(flushAutomatically=true) 在嵌套事务中行为不可靠，手工刷一次保险。
+        entityManager.flush();
+        entityManager.clear();
         for (GroupRoomMappingItem item : data.getMappings()) {
             for (Long roomId : item.getRoomIds()) {
                 GroupRoomMapping gm = new GroupRoomMapping();
