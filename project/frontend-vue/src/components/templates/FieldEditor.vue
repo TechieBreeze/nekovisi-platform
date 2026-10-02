@@ -66,21 +66,25 @@ function updateField(index: number, updates: Partial<FieldDef>) {
           <Input
             :model-value="element.label"
             placeholder="字段名"
-            class="h-8 flex-1"
+            class="h-8 min-w-0 flex-1"
             @update:model-value="updateField(index, { label: $event })"
           />
           <Select
             :model-value="element.type"
-            class="h-8 w-28"
+            class="h-8 shrink-0"
+            :triggerClass="'h-8 w-24'"
             :options="FIELD_TYPES"
             @update:model-value="updateField(index, { type: $event as FieldType })"
           />
-          <label class="flex items-center gap-1.5 whitespace-nowrap text-xs text-muted-foreground">
+          <label
+            class="flex shrink-0 cursor-pointer items-center gap-1.5 text-xs text-muted-foreground"
+            :title="element.required ? '必填' : '非必填'"
+          >
             <Checkbox
               :model-value="element.required"
               @update:model-value="updateField(index, { required: !!$event })"
             />
-            必填
+            <span aria-hidden="true" class="text-base leading-none">{{ element.required ? '✓' : '○' }}</span>
           </label>
           <Button
             variant="ghost"
