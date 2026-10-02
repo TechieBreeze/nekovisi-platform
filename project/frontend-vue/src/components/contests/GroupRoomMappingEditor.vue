@@ -10,6 +10,7 @@ import { listRooms } from '@/api/rooms'
 import { ConfirmDialog } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
+import { assignableIssueLabel } from '@/constants/roomAssignability'
 import {
   Dialog,
   DialogContent,
@@ -258,11 +259,7 @@ async function confirmDelete() {
                 <label :for="`mapping-room-${room.id}`" class="flex-1 cursor-pointer text-sm">
                   {{ room.name }}（{{ room.seat_count }} 座）
                   <span v-if="room.assignable === false && room.assignable_issue" class="ml-1 text-xs text-amber-600 dark:text-amber-400">
-                    · {{ ({
-                      empty: '尚未创建座位',
-                      no_numbers: '座位均未编号',
-                      duplicate_numbers: '存在重复座位编号',
-                    } as Record<string, string>)[room.assignable_issue] || '不可用于分配' }}
+                    · {{ assignableIssueLabel(room.assignable_issue) }}
                   </span>
                   <span v-if="(roomUsedByGroups[room.id] ?? []).filter((g) => g !== editGroupName).length > 0" class="ml-1 text-xs text-muted-foreground">
                     · 已分配给：{{ (roomUsedByGroups[room.id] ?? []).filter((g) => g !== editGroupName).join('、') }}

@@ -3,11 +3,12 @@
 import { computed, onMounted, ref } from 'vue'
 import { toast } from 'vue-sonner'
 
-import { assignSeats, getSeatAssignments } from '@/api/contests'
+import { assignSeats, getContest, getSeatAssignments } from '@/api/contests'
 import { getForm } from '@/api/registration'
 import { ConfirmDialog, SkeletonTable } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Select } from '@/components/ui/select'
+import { assignableIssueLabel } from '@/constants/roomAssignability'
 import type { Contest, SeatAssignmentsResponse } from '@/types/contest'
 
 import RoomAccordion from './RoomAccordion.vue'
@@ -18,7 +19,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  updated: []
+  /** 分配座位后通知父级刷新 — payload 为最新 contest（避免父级 fetch 期间 UI 显示旧值） */
+  updated: [contest?: Contest]
 }>()
 
 const data = ref<SeatAssignmentsResponse | null>(null)
@@ -48,17 +50,6 @@ const blockedRooms = computed<BlockedRoom[]>(() =>
 
 type AssignableIssue = 'empty' | 'no_numbers' | 'duplicate_numbers'
 type BlockedRoom = { name: string; issue: AssignableIssue | null }
-
-/** 不可分配原因的中文文案（与 RoomCard.assignableIssue 文案一致） */
-function issueLabel(issue: AssignableIssue | null | undefined): string {
-  return (
-    {
-      empty: '尚未创建座位',
-      no_numbers: '座位均未编号',
-      duplicate_numbers: '存在重复座位编号',
-    } as Record<AssignableIssue, string>
-  )[issue as AssignableIssue] ?? '不可用于分配'
-}
 
 async function load() {
   loading.value = true
@@ -96,7 +87,13 @@ async function handleAssign(force = false) {
       assignErrors.value = result.errors
     }
     await load()
-    emit('updated')
+    // emit 完整 contest 让父级 refresh(payload) 直接接管，避免 1-2s 旧值闪烁
+    try {
+      const fresh = await getContest(props.contestId)
+      emit('updated', fresh)
+    } catch {
+      emit('updated', props.contest)
+    }
   } catch (err) {
     toast.error(`${force ? '重新分配' : '分配'}失败：${(err as Error).message}`)
     if (force) reassignOpen.value = false
@@ -120,7 +117,7 @@ async function handleAssign(force = false) {
         </span>
         <ul class="list-disc pl-4 text-amber-700/90 dark:text-amber-300/90 space-y-1">
           <li v-for="(r, i) in blockedRooms" :key="i">
-            「{{ r.name }}」— {{ issueLabel(r.issue) }}
+            「{{ r.name }}」— {{ assignableIssueLabel(r.issue) }}
           </li>
         </ul>
       </div>

@@ -7,6 +7,7 @@ import { toast } from 'vue-sonner'
 import { deleteRoom } from '@/api/rooms'
 import { Button } from '@/components/ui/button'
 import { ConfirmDialog } from '@/components/common'
+import { assignableIssueLabel } from '@/constants/roomAssignability'
 import type { Room, Seat } from '@/types/rooms'
 
 import RoomDialog from './RoomDialog.vue'
@@ -97,14 +98,7 @@ const assignableIssue = computed<string | null>(() => {
   return null
 })
 
-const assignableLabel = computed(() => {
-  switch (assignableIssue.value) {
-    case 'empty': return '尚未创建座位'
-    case 'no_numbers': return '座位均未编号'
-    case 'duplicate_numbers': return '存在重复座位编号'
-    default: return null
-  }
-})
+const assignableLabel = computed(() => assignableIssueLabel(assignableIssue.value))
 
 /* 真实 (cols × rows) 网格 bbox（用于给不规则布局预留画布） */
 interface BBox { cols: number; rows: number }
