@@ -53,6 +53,7 @@ public class ContestsController {
     private final DomjudgeClient domjudge;
     private final OjScoreboardFactory ojScoreboardFactory;
     private final ContestRoomMappingService contestRoomMappingService;
+    private final ContestResponseAssembler contestResponseAssembler;
 
     public ContestsController(ContestRepository contests,
                               ContestRoomRepository contestRooms,
@@ -80,7 +81,8 @@ public class ContestsController {
                               DomjudgeWebClientFactory webClientFactory,
                               DomjudgeClient domjudge,
                               OjScoreboardFactory ojScoreboardFactory,
-                              ContestRoomMappingService contestRoomMappingService) {
+                              ContestRoomMappingService contestRoomMappingService,
+                              ContestResponseAssembler contestResponseAssembler) {
         this.contests = contests;
         this.contestRooms = contestRooms;
         this.groupMappings = groupMappings;
@@ -108,6 +110,7 @@ public class ContestsController {
         this.domjudge = domjudge;
         this.ojScoreboardFactory = ojScoreboardFactory;
         this.contestRoomMappingService = contestRoomMappingService;
+        this.contestResponseAssembler = contestResponseAssembler;
     }
 
     // Valid state transitions
@@ -125,33 +128,9 @@ public class ContestsController {
 
     // ==================== Helper ====================
 
-    /** 构建完整比赛响应（含计算字段）— 对应 _build_contest_response */
+    /** 构建完整比赛响应（含计算字段）— 委派给 ContestResponseAssembler */
     private ContestResponse buildContestResponse(Contest contest) {
-        ContestResponse r = ContestResponse.fromContest(contest);
-        // 聚合字段：room_ids / group_mappings / 3 个 count
-        List<Long> roomIds = new ArrayList<>();
-        for (ContestRoom cr : contestRooms.findByContestId(contest.getId())) {
-            roomIds.add(cr.getRoomId());
-        }
-        r.setRoomIds(roomIds);
-        Map<String, List<Long>> mappingsRaw = new LinkedHashMap<>();
-        for (GroupRoomMapping gm : groupMappings.findByContestId(contest.getId())) {
-            mappingsRaw.computeIfAbsent(gm.getGroupName(), k -> new ArrayList<>()).add(gm.getRoomId());
-        }
-        List<Map<String, Object>> groupMappingsOut = new ArrayList<>();
-        for (Map.Entry<String, List<Long>> e : mappingsRaw.entrySet()) {
-            Map<String, Object> g = new LinkedHashMap<>();
-            g.put("group_name", e.getKey());
-            g.put("room_ids", e.getValue());
-            groupMappingsOut.add(g);
-        }
-        r.setGroupMappings(groupMappingsOut);
-        r.setRegistrationCount(registrations.countByFormId(contest.getFormId()));
-        r.setAssignedCount((long) seatAssignments.findByContestId(contest.getId()).size());
-        r.setAccountCount((long) contestAccounts.findByContestId(contest.getId()).size());
-        // form_name（关联报名表名 — 详情页用）
-        forms.findById(contest.getFormId()).ifPresent(form -> r.setFormName(form.getName()));
-        return r;
+        return contestResponseAssembler.assemble(contest);
     }
 
     // ==================== Contest CRUD ====================
