@@ -1,5 +1,6 @@
 <script setup lang="ts">
-// 新建报名表 Dialog（05 §3.1：名称 + 从模板加载 + FieldEditor）
+// 新建报名表 Dialog（05 §3.1：名称 + FieldEditor）
+// 内置模板已下架（2026-10-03）：移除 TemplateSelector，仅保留名称输入 + 字段编辑器
 import { ref } from 'vue'
 
 import { toast } from 'vue-sonner'
@@ -17,8 +18,6 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import FieldEditor from '@/components/templates/FieldEditor.vue'
 import type { FieldDef } from '@/types/templates'
-
-import TemplateSelector from './TemplateSelector.vue'
 
 const props = defineProps<{
   open: boolean
@@ -82,7 +81,6 @@ async function handleSubmit() {
           <Label for="form-name">报名表名称</Label>
           <Input id="form-name" v-model="name" placeholder="例如：2024 校赛报名" />
         </div>
-        <TemplateSelector @select="fields = $event" />
         <div class="space-y-1.5">
           <Label>字段定义</Label>
           <FieldEditor v-model="fields" />
@@ -98,3 +96,4 @@ async function handleSubmit() {
     </DialogContent>
   </Dialog>
 </template>
+

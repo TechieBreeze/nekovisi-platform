@@ -54,30 +54,8 @@ public class RegistrationController {
         this.groupMappings = groupMappings;
     }
 
-    // ============ 内置模板种子数据 ============
-
-    private static final List<Map<String, Object>> BUILTIN_TEMPLATES = List.of(
-            Map.of(
-                    "name", "ICPC 三人队伍",
-                    "fields", List.of(
-                            field("team_name", "队名", "text", true),
-                            field("member1_name", "队员1姓名", "text", true),
-                            field("member1_id", "队员1学号", "text", true),
-                            field("member1_school", "队员1学校", "text", true),
-                            field("member2_name", "队员2姓名", "text", true),
-                            field("member2_id", "队员2学号", "text", true),
-                            field("member2_school", "队员2学校", "text", true),
-                            field("member3_name", "队员3姓名", "text", true),
-                            field("member3_id", "队员3学号", "text", true),
-                            field("member3_school", "队员3学校", "text", true))),
-            Map.of(
-                    "name", "个人赛",
-                    "fields", List.of(
-                            field("name", "姓名", "text", true),
-                            field("student_id", "学号", "text", true),
-                            field("school", "学校", "text", true),
-                            field("grade", "年级", "number", false),
-                            field("contact", "联系方式", "text", false))));
+    // 内置模板已下架（2026-10-03）：保留种子框架但 BUILTIN_TEMPLATES 留空，listTemplates 不再自调种子。
+    private static final List<Map<String, Object>> BUILTIN_TEMPLATES = List.of();
 
     private static Map<String, Object> field(String key, String label, String type, boolean required) {
         Map<String, Object> m = new LinkedHashMap<>();
@@ -88,21 +66,9 @@ public class RegistrationController {
         return m;
     }
 
-    /** 确保内置模板存在 — 对应 seed_builtin_templates。
-     *  注意：此方法由同类内 listTemplates() 自调用，@Transactional 经 Spring AOP 代理不生效，
-     *  故不加注解（S5）；依赖 Repository 的独立事务即可。 */
+    /** 内置模板已停用 — 仅保留空实现，未来恢复时只需填充 BUILTIN_TEMPLATES 并取消 listTemplates 中的调用。 */
     public void seedBuiltinTemplates() {
-        long existing = templates.countByIsBuiltinTrue();
-        if (existing == 0) {
-            for (Map<String, Object> tpl : BUILTIN_TEMPLATES) {
-                FieldTemplate t = new FieldTemplate();
-                t.setName((String) tpl.get("name"));
-                t.setFields((List<Object>) tpl.get("fields"));
-                t.setIsBuiltin(true);
-                t.setCreatedAt(LocalDateTime.now());
-                templates.save(t);
-            }
-        }
+        // no-op
     }
 
     // ============ 辅助函数 ============
@@ -351,11 +317,11 @@ public class RegistrationController {
 
     @DeleteMapping("/forms/{formId}/source/{source}")
     @Transactional
-    public Map<String, Object> deleteBySource(@PathVariable Long formId, @PathVariable String source) {
+    public FormResponse deleteBySource(@PathVariable Long formId, @PathVariable String source) {
         RegistrationForm form = forms.findById(formId)
                 .orElseThrow(() -> ApiException.notFound("报名表不存在"));
         List<Long> regIds = records.findIdsByFormIdAndSource(formId, source);
-        Map<String, Object> cleanup = cascadeCleanupRegistrations(formId, regIds);
+        cascadeCleanupRegistrations(formId, regIds);
         records.deleteByFormIdAndSource(formId, source);
         if (form.getSourceGroups() != null && form.getSourceGroups().containsKey(source)) {
             Map<String, Object> newGroups = new HashMap<>(form.getSourceGroups());
@@ -363,11 +329,11 @@ public class RegistrationController {
             form.setSourceGroups(newGroups);
         }
         cleanupEmptyGroupMappings(formId);
-        forms.save(form);
-        Map<String, Object> out = new HashMap<>();
-        out.put("deleted_records", regIds.size());
-        out.putAll(cleanup);
-        return out;
+        form = forms.save(form);
+        long count = records.countByFormId(form.getId());
+        List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
+        Map<String, Object> sourceCounts = records.countBySource(form.getId());
+        return formToResponse(form, count, sources, sourceCounts);
     }
 
     @PutMapping("/forms/{formId}/source-group")
@@ -392,7 +358,8 @@ public class RegistrationController {
         form = forms.save(form);
         long count = records.countByFormId(form.getId());
         List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
-        return formToResponse(form, count, sources, null);
+        Map<String, Object> sourceCounts = records.countBySource(form.getId());
+        return formToResponse(form, count, sources, sourceCounts);
     }
 
     @PostMapping("/forms/{formId}/import")
@@ -497,7 +464,7 @@ public class RegistrationController {
 
     @GetMapping("/templates")
     public List<TemplateResponse> listTemplates() {
-        seedBuiltinTemplates();
+        // 内置模板已下架（2026-10-03）：不再自动种子，仅返回用户自建模板
         return templates.findAllByOrderByIsBuiltinDescIdAsc().stream().map(t -> {
             TemplateResponse r = new TemplateResponse();
             r.setId(t.getId());
