@@ -13,6 +13,7 @@ import {
   pushToOj,
   verifyPush,
   fixPush,
+  getContest,
 } from '@/api/contests'
 import { AsyncTaskBar, DataTable, EmptyState, StatusBadge } from '@/components/common'
 import type { DataColumn } from '@/components/common'
@@ -44,7 +45,8 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  updated: []
+  /** 保存/推送/清理后通知父级刷新 — payload 为最新 contest（避免父级 fetch 期间 UI 显示旧值） */
+  updated: [contest: Contest]
 }>()
 
 // ── 数据 ──
@@ -116,7 +118,7 @@ async function pollPushStatus() {
         if (task.success === 0 && task.failed === 0) toast.info('没有需要推送的账号')
         stopPushPoll()
         await loadAccounts()
-        emit('updated')
+        await emitUpdated()
       }
       // mount 时即已完成（prev 为空）：不 emit，避免父级刷新→重挂载→再次轮询的循环
     } else if (task.status === 'failed') {
@@ -124,7 +126,7 @@ async function pollPushStatus() {
         toast.error(`推送异常：${task.errors?.[0] ?? '未知错误'}`)
         stopPushPoll()
         await loadAccounts()
-        emit('updated')
+        await emitUpdated()
       }
     }
   } catch {
@@ -156,6 +158,16 @@ onMounted(async () => {
 
 onBeforeUnmount(stopPushPoll)
 
+/** 拉取最新 contest 后 emit — 让父级 refresh(payload) 直接接管，避免父级 fetch 期间 UI 显示旧值 */
+async function emitUpdated() {
+  try {
+    const fresh = await getContest(props.contestId)
+    emit('updated', fresh)
+  } catch {
+    emit('updated', props.contest) // fallback：拉取失败时仍 emit（父级走 fetch）
+  }
+}
+
 // ── 操作 ──
 async function handleGenerate() {
   generating.value = true
@@ -169,7 +181,7 @@ async function handleGenerate() {
     }
     result.errors.forEach((err) => toast.error(err))
     await loadAccounts()
-    emit('updated')
+    await emitUpdated()
   } catch (err) {
     toast.error(`生成失败：${(err as Error).message}`)
   } finally {

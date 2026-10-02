@@ -5,7 +5,7 @@ import { CheckCircle2, Upload, XCircle } from 'lucide-vue-next'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { toast } from 'vue-sonner'
 
-import { createOjContests, updateContest } from '@/api/contests'
+import { createOjContests, getContest, updateContest } from '@/api/contests'
 import { getForm } from '@/api/registration'
 import { listOjConfigs } from '@/api/oj'
 import { listRooms } from '@/api/rooms'
@@ -98,9 +98,9 @@ async function save(payload: Record<string, unknown>) {
   lastPayload = payload
   saveStatus.value = 'saving'
   try {
-    await updateContest(props.contest.id, payload)
+    const updated = await updateContest(props.contest.id, payload)
     markSaved()
-    emit('updated')
+    emit('updated', updated)
   } catch (err) {
     saveStatus.value = 'error'
     toast.error(`保存失败：${(err as Error).message}`)
@@ -147,7 +147,13 @@ async function handleSyncToOj() {
       if (res.warmup) parts.push(`热身赛: ${res.warmup}`)
       toast.success(parts.length > 0 ? `已创建 ${parts.join(', ')}` : '无需创建（未配置时间）')
     }
-    emit('updated')
+    // 同步到 DOMjudge 后 contest.oj_contest_id 变了，emit 新值让父级直接接管
+    try {
+      const updated = await getContest(props.contest.id)
+      emit('updated', updated)
+    } catch {
+      emit('updated', props.contest)
+    }
   } catch (err) {
     toast.error(`同步失败：${(err as Error).message}`)
   } finally {
