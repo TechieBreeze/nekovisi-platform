@@ -126,13 +126,15 @@ public class ContestsController {
     // ==================== Helper ====================
 
     /** 构建完整比赛响应（含计算字段）— 对应 _build_contest_response */
-    private Map<String, Object> buildContestResponse(Contest contest) {
-        Map<String, Object> m = new LinkedHashMap<>();
+    private ContestResponse buildContestResponse(Contest contest) {
+        ContestResponse r = ContestResponse.fromContest(contest);
+        // 聚合字段：room_ids / group_mappings / 3 个 count
         List<Long> roomIds = new ArrayList<>();
-        Map<String, List<Long>> mappingsRaw = new LinkedHashMap<>();
         for (ContestRoom cr : contestRooms.findByContestId(contest.getId())) {
             roomIds.add(cr.getRoomId());
         }
+        r.setRoomIds(roomIds);
+        Map<String, List<Long>> mappingsRaw = new LinkedHashMap<>();
         for (GroupRoomMapping gm : groupMappings.findByContestId(contest.getId())) {
             mappingsRaw.computeIfAbsent(gm.getGroupName(), k -> new ArrayList<>()).add(gm.getRoomId());
         }
@@ -143,36 +145,13 @@ public class ContestsController {
             g.put("room_ids", e.getValue());
             groupMappingsOut.add(g);
         }
-        long registrationCount = registrations.countByFormId(contest.getFormId());
-        long assignedCount = seatAssignments.findByContestId(contest.getId()).size();
-        long accountCount = contestAccounts.findByContestId(contest.getId()).size();
-
-        m.put("id", contest.getId());
-        m.put("name", contest.getName());
-        m.put("prefix", contest.getPrefix());
-        m.put("status", contest.getStatus());
-        m.put("form_id", contest.getFormId());
-        m.put("oj_config_id", contest.getOjConfigId());
-        m.put("oj_contest_id", contest.getOjContestId());
-        m.put("oj_warmup_id", contest.getOjWarmupId());
-        m.put("password_length", contest.getPasswordLength());
-        m.put("start_time", contest.getStartTime());
-        m.put("duration", contest.getDuration());
-        m.put("freeze_duration", contest.getFreezeDuration());
-        m.put("penalty_time", contest.getPenaltyTime());
-        m.put("warmup_start_time", contest.getWarmupStartTime());
-        m.put("warmup_duration", contest.getWarmupDuration());
-        m.put("is_public", contest.getIsPublic());
-        m.put("export_fields", contest.getExportFields() == null ? List.of() : contest.getExportFields());
-        m.put("medal_config", contest.getMedalConfig());
-        m.put("room_ids", roomIds);
-        m.put("group_mappings", groupMappingsOut);
-        m.put("registration_count", registrationCount);
-        m.put("assigned_count", assignedCount);
-        m.put("account_count", accountCount);
-        m.put("created_at", contest.getCreatedAt());
-        m.put("updated_at", contest.getUpdatedAt());
-        return m;
+        r.setGroupMappings(groupMappingsOut);
+        r.setRegistrationCount(registrations.countByFormId(contest.getFormId()));
+        r.setAssignedCount((long) seatAssignments.findByContestId(contest.getId()).size());
+        r.setAccountCount((long) contestAccounts.findByContestId(contest.getId()).size());
+        // form_name（关联报名表名 — 详情页用）
+        forms.findById(contest.getFormId()).ifPresent(form -> r.setFormName(form.getName()));
+        return r;
     }
 
     // ==================== Contest CRUD ====================
@@ -197,7 +176,7 @@ public class ContestsController {
 
     @PostMapping("/")
     @Transactional
-    public Map<String, Object> createContest(@Valid @RequestBody ContestCreate data) {
+    public ContestResponse createContest(@Valid @RequestBody ContestCreate data) {
         // 校验 form 存在
         if (!forms.existsById(data.getFormId())) {
             throw ApiException.badRequest("关联的报名表不存在");
@@ -263,13 +242,13 @@ public class ContestsController {
     }
 
     @GetMapping("/{contestId}")
-    public Map<String, Object> getContest(@PathVariable Long contestId) {
+    public ContestResponse getContest(@PathVariable Long contestId) {
         return buildContestResponse(requireContest(contestId));
     }
 
     @PutMapping("/{contestId}")
     @Transactional
-    public Map<String, Object> updateContest(@PathVariable Long contestId, @Valid @RequestBody ContestUpdate data) {
+    public ContestResponse updateContest(@PathVariable Long contestId, @Valid @RequestBody ContestUpdate data) {
         Contest contest = requireContest(contestId);
         // Bug-5/6 修复：archived 比赛任何字段都不允许修改（先前守卫仅拦截 finished/archived 基本字段）
         if ("archived".equals(contest.getStatus())) {
@@ -301,7 +280,7 @@ public class ContestsController {
 
     @DeleteMapping("/{contestId}")
     @Transactional
-    public Map<String, Object> deleteContest(@PathVariable Long contestId) {
+    public ContestResponse deleteContest(@PathVariable Long contestId) {
         Contest contest = requireContest(contestId);
         if ("archiving".equals(contest.getStatus())) {
             throw ApiException.badRequest("比赛正在归档清理中，请等待归档完成后再删除");
@@ -314,14 +293,14 @@ public class ContestsController {
             throw ApiException.badRequest("该比赛有已推送到 OJ 的实体，请先将比赛归档并执行清理操作后再删除");
         }
         contests.delete(contest);
-        return Map.of("ok", true);
+        return buildContestResponse(contest);
     }
 
     // ==================== Status ====================
 
     @PutMapping("/{contestId}/status")
     @Transactional
-    public Map<String, Object> updateContestStatus(@PathVariable Long contestId,
+    public ContestResponse updateContestStatus(@PathVariable Long contestId,
                                                    @Valid @RequestBody ContestStatusUpdate data) {
         Contest contest = requireContest(contestId);
         List<String> allowed = VALID_TRANSITIONS.getOrDefault(contest.getStatus(), List.of());
@@ -353,7 +332,7 @@ public class ContestsController {
 
     @PutMapping("/{contestId}/rooms")
     @Transactional
-    public Map<String, Object> updateContestRooms(@PathVariable Long contestId,
+    public ContestResponse updateContestRooms(@PathVariable Long contestId,
                                                   @RequestBody List<Long> roomIds) {
         Contest updated = contestRoomMappingService.updateContestRooms(contestId, roomIds);
         return buildContestResponse(updated);
@@ -368,7 +347,7 @@ public class ContestsController {
 
     @PutMapping("/{contestId}/group-mappings")
     @Transactional
-    public Map<String, Object> updateGroupMappings(@PathVariable Long contestId,
+    public ContestResponse updateGroupMappings(@PathVariable Long contestId,
                                                    @Valid @RequestBody GroupRoomMappingUpdate data) {
         Contest updated = contestRoomMappingService.updateGroupMappings(contestId, data);
         return buildContestResponse(updated);
