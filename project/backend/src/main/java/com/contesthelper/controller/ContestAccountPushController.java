@@ -120,13 +120,22 @@ public class ContestAccountPushController {
     /** POST /api/contests/{contestId}/cleanup */
     @PostMapping("/cleanup")
     public Map<String, Object> cleanupContest(@PathVariable Long contestId) {
-        // preflight 校验比赛状态 — 复杂业务留 ContestsController.cleanupContest 时同样校验
-        // 这里直接委派给 pushTaskService.startCleanupTask，状态校验由 PushTaskService 兜底
+        // Round 7 m4: 返回字段与 getCleanupStatus 对齐（status/deleted/failed/...），
+        // 替代之前的 {ok, message} 模式（前端 5 个 tab 都不消费 ok/messsage 字段）
         boolean started = pushTaskService.startCleanupTask(contestId);
-        if (!started) {
-            return Map.of("ok", false, "message", "清理任务已在运行中");
+        PushTaskService.CleanupTaskStatus task = pushTaskService.getCleanupStatus(contestId);
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("status", task.getStatus());
+        out.put("deleted", task.getDeleted());
+        out.put("failed", task.getFailed());
+        out.put("errors", task.getErrors());
+        out.put("started_at", task.getStartedAt());
+        out.put("finished_at", task.getFinishedAt());
+        // 兼容旧前端：started=true 时把状态置为 'running'，false 时为 'idle'
+        if (started && task.getStatus() == null) {
+            out.put("status", "running");
         }
-        return Map.of("ok", true, "message", "清理任务已启动");
+        return out;
     }
 
     // ─── helper ─────────────────────────────────────────────
