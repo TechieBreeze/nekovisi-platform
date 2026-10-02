@@ -18,7 +18,8 @@ class SeatAssignmentServiceTest {
     private final SeatAssignmentService service = new SeatAssignmentService(
             mock(ContestRepository.class), mock(RegistrationRepository.class),
             mock(RegistrationFormRepository.class), mock(GroupRoomMappingRepository.class),
-            mock(ContestRoomRepository.class), mock(SeatRepository.class),
+            mock(ContestRoomRepository.class), mock(RoomRepository.class),
+            mock(SeatRepository.class),
             mock(SeatAssignmentRepository.class), mock(ContestAccountRepository.class));
 
     @Test
@@ -134,4 +135,7 @@ class SeatAssignmentServiceTest {
         List<com.contesthelper.model.Registration> all = List.of(reg(1L), reg(2L));
         assertTrue(SeatAssignmentService.filterExcluded(all, List.of(1L, 2L)).isEmpty());
     }
+
+    // ==================== 机房可用性（assignSeatsForContest 集成测试） ====================
+    // 这里只验证空映射/缺报名表时返回 result 形状；详细校验需要数据库，留在集成测试做
 }

@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { deleteRoom } from '@/api/rooms'
@@ -73,6 +73,39 @@ const allSeatsSet = computed(() => {
 
 const numberedCount = computed(() => numberedSet.value.size)
 
+/* 机房是否可用于比赛座位分配：后端 assignable 优先；老版本 API 无该字段时按本地规则降级计算 */
+const assignableIssue = computed<string | null>(() => {
+  const r = props.room
+  if (r.assignable_issue) return r.assignable_issue
+  if (r.assignable === true) return null
+  if (r.assignable === false) {
+    if (r.seat_count === 0) return 'empty'
+    if (numberedCount.value === 0) return 'no_numbers'
+    return null
+  }
+  // 完全没字段时本地兜底
+  if (r.seat_count === 0) return 'empty'
+  if (numberedCount.value === 0) return 'no_numbers'
+  // 重号检测
+  const seen = new Set<string>()
+  for (const s of r.seats) {
+    if (s.seat_no == null) continue
+    const k = String(s.seat_no)
+    if (seen.has(k)) return 'duplicate_numbers'
+    seen.add(k)
+  }
+  return null
+})
+
+const assignableLabel = computed(() => {
+  switch (assignableIssue.value) {
+    case 'empty': return '尚未创建座位'
+    case 'no_numbers': return '座位均未编号'
+    case 'duplicate_numbers': return '存在重复座位编号'
+    default: return null
+  }
+})
+
 /* 真实 (cols × rows) 网格 bbox（用于给不规则布局预留画布） */
 interface BBox { cols: number; rows: number }
 const bbox = computed<BBox>(() => {
@@ -110,9 +143,21 @@ async function handleDelete() {
   >
     <!-- 顶部：标题 + 编号状态 -->
     <div class="mb-3 flex items-start justify-between gap-3">
-      <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
-        {{ room.name }}
-      </h3>
+      <div class="min-w-0 flex-1">
+        <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
+          {{ room.name }}
+        </h3>
+        <!-- 不可用于比赛分配时的徽章 -->
+        <div v-if="assignableLabel" class="mt-1.5">
+          <span
+            class="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+            :title="assignableLabel + ' — 该机房不会用于比赛座位分配'"
+          >
+            <AlertTriangle class="size-3" />
+            {{ assignableLabel }}
+          </span>
+        </div>
+      </div>
       <div v-if="thumb" class="shrink-0 text-right">
         <div class="text-[10px] uppercase tracking-wider text-muted-foreground">编号</div>
         <div class="text-[13px] font-medium leading-tight">
@@ -145,6 +190,7 @@ async function handleDelete() {
                 <div
                   v-if="hasSeat(lx, ly)"
                   class="rounded-[2px] bg-primary/60"
+                  :style="{ gridColumn: lx, gridRow: ly }"
                 />
               </template>
             </template>

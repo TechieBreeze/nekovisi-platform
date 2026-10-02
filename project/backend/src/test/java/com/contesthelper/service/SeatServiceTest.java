@@ -2,6 +2,7 @@ package com.contesthelper.service;
 
 import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.Seat;
+import com.contesthelper.repository.RoomRepository;
 import com.contesthelper.repository.SeatAssignmentRepository;
 import com.contesthelper.repository.SeatRepository;
 import org.junit.jupiter.api.Test;
@@ -27,7 +28,8 @@ class SeatServiceTest {
 
     private final SeatRepository seats = mock(SeatRepository.class);
     private final SeatAssignmentRepository seatAssignments = mock(SeatAssignmentRepository.class);
-    private final SeatService service = new SeatService(seats, seatAssignments);
+    private final RoomRepository rooms = mock(RoomRepository.class);
+    private final SeatService service = new SeatService(seats, seatAssignments, rooms);
 
     private Seat newSeat(long id, long roomId, int x, int y, Integer seatNo) {
         return Seat.builder()

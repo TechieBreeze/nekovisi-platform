@@ -77,24 +77,24 @@ class BatchUpsertIntegrationTest {
     }
 
     @Test
-    void seatNoConflict_isSkipped() {
-        // 两个座位编号 100
+    void seatNoConflict_isAllowed() {
+        // 重号在批次1 已放开：V4 删除 uq_seats_seat_no，UI 用琥珀色高亮但允许写入。
+        // 比赛分配层（SeatAssignmentService）会检测到机房存在重号并整体跳过该机房。
         seats.save(makeSeat(1, 1, 100));
         seats.save(makeSeat(2, 1, null));
         seats.flush();
 
-        // 想给 (2,1) 也赋 100
+        // 给 (2,1) 赋 100：重号允许落库
         var items = List.of(new SeatService.SeatUpsertItem(2, 1, 100));
         var r = seatService.batchUpsert(roomId, items);
         assertThat(r.created()).isEmpty();
-        assertThat(r.updated()).isEmpty();
-        assertThat(r.skipped()).hasSize(1);
-        assertThat(r.skipped().get(0).reason()).isEqualTo("seat_no_conflict");
+        assertThat(r.updated()).hasSize(1);
+        assertThat(r.skipped()).isEmpty();
 
-        // (2,1) 还是 null
+        // 两个座位都是 100
         var saved = seats.findByRoomIdOrderByYAscXAsc(roomId);
         var s21 = saved.stream().filter(s -> s.getX() == 2 && s.getY() == 1).findFirst().orElseThrow();
-        assertThat(s21.getSeatNo()).isNull();
+        assertThat(s21.getSeatNo()).isEqualTo(100);
     }
 
     @Test

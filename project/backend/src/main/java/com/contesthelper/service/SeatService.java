@@ -2,6 +2,7 @@ package com.contesthelper.service;
 
 import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.Seat;
+import com.contesthelper.repository.RoomRepository;
 import com.contesthelper.repository.SeatAssignmentRepository;
 import com.contesthelper.repository.SeatRepository;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -35,11 +36,13 @@ public class SeatService {
 
     private final SeatRepository seats;
     private final SeatAssignmentRepository seatAssignments;
+    private final RoomRepository rooms;
 
     @Autowired
-    public SeatService(SeatRepository seats, SeatAssignmentRepository seatAssignments) {
+    public SeatService(SeatRepository seats, SeatAssignmentRepository seatAssignments, RoomRepository rooms) {
         this.seats = seats;
         this.seatAssignments = seatAssignments;
+        this.rooms = rooms;
     }
 
     /**
@@ -292,6 +295,9 @@ public class SeatService {
      */
     @Transactional
     public BatchUpsertResult batchUpsert(Long roomId, List<SeatUpsertItem> items) {
+        if (!rooms.existsById(roomId)) {
+            throw ApiException.notFound("机房不存在");
+        }
         if (items == null || items.isEmpty()) {
             return new BatchUpsertResult(List.of(), List.of(), List.of());
         }
@@ -309,6 +315,12 @@ public class SeatService {
                 skipped.add(new SkippedSeat(null, x, y, "invalid_coordinates"));
                 continue;
             }
+            // seat_no 必须是正整数（与 patch()/assignNumberRange 一致）；0/负编号拒绝
+            if (item.seatNo() != null && item.seatNo() <= 0) {
+                skipped.add(new SkippedSeat(null, x, y, "invalid_seat_no"));
+                continue;
+            }
+            // 重号允许（Excel 填充语义）：不在此拒绝重复编号，前端对重号格子做高亮提醒
 
             // 查现有座位
             java.util.Optional<Seat> existing = seats.findByRoomIdAndXAndY(roomId, x, y);
@@ -320,24 +332,11 @@ public class SeatService {
                     // 无变化
                     continue;
                 }
-                if (newNo != null) {
-                    // 检查同房间内编号冲突（排除自己）
-                    if (seats.countByRoomSeatNoExcludingId(roomId, newNo, seat.getId()) > 0) {
-                        skipped.add(new SkippedSeat(seat.getId(), x, y, "seat_no_conflict"));
-                        continue;
-                    }
-                }
+                // 重号允许：不做冲突检查（前端高亮提醒）
                 seat.setSeatNo(newNo);
                 updated.add(seat);
             } else {
-                // 创建
-                if (item.seatNo() != null) {
-                    // 检查同房间内编号冲突
-                    if (seats.countByRoomSeatNoExcludingId(roomId, item.seatNo(), -1L) > 0) {
-                        skipped.add(new SkippedSeat(null, x, y, "seat_no_conflict"));
-                        continue;
-                    }
-                }
+                // 创建（重号允许：不做冲突检查，前端高亮提醒）
                 Seat seat = new Seat();
                 seat.setRoomId(roomId);
                 seat.setX(x);

@@ -31,6 +31,32 @@ async function load() {
   }
 }
 
+/** 局部刷新单个机房（编辑/删除后）：原地更新，不触发骨架屏、不重置滚动位置 */
+async function refreshRoom(id: number) {
+  try {
+    const list = await listRooms()
+    const fresh = list.find((r) => r.id === id)
+    const i = rooms.value.findIndex((r) => r.id === id)
+    if (fresh) {
+      if (i >= 0) rooms.value[i] = fresh
+      else rooms.value.push(fresh)
+    } else if (i >= 0) {
+      rooms.value.splice(i, 1) // 机房已删除
+    }
+  } catch {
+    /* 局部刷新静默失败，不打断用户操作 */
+  }
+}
+
+/** 静默全量刷新（新建机房后）：不闪骨架屏，保持滚动 */
+async function silentLoad() {
+  try {
+    rooms.value = await listRooms()
+  } catch {
+    /* 静默 */
+  }
+}
+
 onMounted(load)
 </script>
 
@@ -75,9 +101,9 @@ onMounted(load)
       v-for="room in rooms"
       :key="room.id"
       :room="room"
-      @changed="load"
+      @changed="refreshRoom(room.id)"
     />
   </div>
 
-  <RoomDialog :open="createOpen" :room="null" @update:open="createOpen = $event" @saved="load" />
+  <RoomDialog :open="createOpen" :room="null" @update:open="createOpen = $event" @saved="silentLoad" />
 </template>

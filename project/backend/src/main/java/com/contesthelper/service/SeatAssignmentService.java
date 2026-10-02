@@ -20,6 +20,7 @@ public class SeatAssignmentService {
     private final RegistrationFormRepository forms;
     private final GroupRoomMappingRepository groupRoomMappings;
     private final ContestRoomRepository contestRooms;
+    private final RoomRepository rooms;
     private final SeatRepository seats;
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
@@ -29,6 +30,7 @@ public class SeatAssignmentService {
                                  RegistrationFormRepository forms,
                                  GroupRoomMappingRepository groupRoomMappings,
                                  ContestRoomRepository contestRooms,
+                                 RoomRepository rooms,
                                  SeatRepository seats,
                                  SeatAssignmentRepository seatAssignments,
                                  ContestAccountRepository contestAccounts) {
@@ -37,6 +39,7 @@ public class SeatAssignmentService {
         this.forms = forms;
         this.groupRoomMappings = groupRoomMappings;
         this.contestRooms = contestRooms;
+        this.rooms = rooms;
         this.seats = seats;
         this.seatAssignments = seatAssignments;
         this.contestAccounts = contestAccounts;
@@ -218,6 +221,48 @@ public class SeatAssignmentService {
                     errors.add(String.format("组别「%s」未配置机房映射，%d 名选手未分配", groupName, registrations.size()));
                     continue;
                 }
+            }
+
+            // 校验机房可用性：空/无编号/有重号 → 不参与本次分配
+            List<Long> problematicRoomIds = new ArrayList<>();
+            for (Long roomId : roomIds) {
+                com.contesthelper.model.Room room = rooms.findById(roomId).orElse(null);
+                if (room == null) {
+                    problematicRoomIds.add(roomId);
+                    errors.add(String.format("机房 #%d 不存在", roomId));
+                    continue;
+                }
+                List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
+                if (roomSeats.isEmpty()) {
+                    problematicRoomIds.add(roomId);
+                    errors.add(String.format("机房「%s」没有座位，无法用于比赛座位分配", room.getName()));
+                    continue;
+                }
+                int numbered = 0;
+                Map<String, Integer> numCount = new HashMap<>();
+                for (Seat s : roomSeats) {
+                    if (s.getSeatNo() != null) {
+                        numbered++;
+                        numCount.merge(s.getSeatNo().toString(), 1, Integer::sum);
+                    }
+                }
+                if (numbered == 0) {
+                    problematicRoomIds.add(roomId);
+                    errors.add(String.format("机房「%s」有座位但均未编号，无法用于比赛座位分配", room.getName()));
+                    continue;
+                }
+                for (int c : numCount.values()) {
+                    if (c > 1) {
+                        problematicRoomIds.add(roomId);
+                        errors.add(String.format("机房「%s」存在重复座位编号，无法用于比赛座位分配", room.getName()));
+                        break;
+                    }
+                }
+            }
+            // 剔除有问题机房后再分配
+            if (!problematicRoomIds.isEmpty()) {
+                roomIds = new ArrayList<>(roomIds);
+                roomIds.removeAll(problematicRoomIds);
             }
 
             if (roomIds.isEmpty()) {

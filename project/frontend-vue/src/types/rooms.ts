@@ -23,6 +23,14 @@ export interface Room {
   seats: Seat[]
   created_at: string
   updated_at: string
+  /** 已编号座位数（seat_no != null） — 后端 fromSeatSelections 计算 */
+  numbered_count?: number
+  /** 机房内是否存在重复编号 */
+  has_duplicate_numbers?: boolean
+  /** 是否可用于比赛座位分配 */
+  assignable?: boolean
+  /** assignable=false 时的具体原因：empty / no_numbers / duplicate_numbers */
+  assignable_issue?: string | null
 }
 
 /** POST /api/rooms/{roomId}/seats（旧规则模式/手动列表）— 兼容保留 */
