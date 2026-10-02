@@ -271,4 +271,65 @@ class ContestRoomMappingServiceTest {
         when(contests.findById(99L)).thenReturn(Optional.empty());
         assertThrows(ApiException.class, () -> service.getGroupMappings(99L));
     }
+
+    // ─── M1: JPA flush() + clear() 行为保护 ─────────────────────
+    // 这些用例防止未来重构静默删除 entityManager.flush()/clear() 而所有用例仍绿。
+
+    @Test
+    void updateContestRoomsSuccessFlushesAndClears() {
+        Contest c = newContest(1L, "preparing");
+        when(contests.findById(1L)).thenReturn(Optional.of(c));
+        when(rooms.existsById(10L)).thenReturn(true);
+        when(contests.save(any(Contest.class))).thenAnswer(inv -> inv.getArgument(0));
+
+        service.updateContestRooms(1L, List.of(10L));
+        verify(entityManager, times(1)).flush();
+        verify(entityManager, times(1)).clear();
+    }
+
+    @Test
+    void updateContestRoomsValidationFailureSkipsFlush() {
+        // badRequest 在 deleteByContestId 之前抛出 → 不应触发 flush/clear
+        Contest c = newContest(1L, "finished");  // 触发 ApiException.badRequest
+        when(contests.findById(1L)).thenReturn(Optional.of(c));
+        assertThrows(ApiException.class, () -> service.updateContestRooms(1L, List.of(10L)));
+        verify(entityManager, never()).flush();
+        verify(entityManager, never()).clear();
+    }
+
+    @Test
+    void updateGroupMappingsSuccessFlushesAndClears() {
+        Contest c = newContest(1L, "preparing");
+        c.setFormId(7L);
+        when(contests.findById(1L)).thenReturn(Optional.of(c));
+        when(groupMappings.findByContestId(1L)).thenReturn(List.of());
+        when(rooms.existsById(20L)).thenReturn(true);
+        ContestRoom cr20 = new ContestRoom();
+        cr20.setRoomId(20L);
+        when(contestRooms.findByContestId(1L)).thenReturn(List.of(cr20));
+        when(contests.save(any(Contest.class))).thenAnswer(inv -> inv.getArgument(0));
+        // form source_groups 为空时 cleanup 不做事
+        when(forms.findById(7L)).thenReturn(Optional.empty());
+
+        GroupRoomMappingItem item = new GroupRoomMappingItem();
+        item.setGroupName("g1");
+        item.setRoomIds(List.of(20L));
+        GroupRoomMappingUpdate payload = new GroupRoomMappingUpdate();
+        payload.setMappings(List.of(item));
+
+        service.updateGroupMappings(1L, payload);
+        verify(entityManager, times(1)).flush();
+        verify(entityManager, times(1)).clear();
+    }
+
+    @Test
+    void updateGroupMappingsValidationFailureSkipsFlush() {
+        Contest c = newContest(1L, "finished");  // 触发 ApiException
+        when(contests.findById(1L)).thenReturn(Optional.of(c));
+        GroupRoomMappingUpdate payload = new GroupRoomMappingUpdate();
+        payload.setMappings(List.of());
+        assertThrows(ApiException.class, () -> service.updateGroupMappings(1L, payload));
+        verify(entityManager, never()).flush();
+        verify(entityManager, never()).clear();
+    }
 }
