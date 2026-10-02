@@ -1,15 +1,8 @@
 package com.contesthelper.controller;
 
 import com.contesthelper.model.ContestAccount;
-import com.contesthelper.model.Registration;
-import com.contesthelper.model.Room;
-import com.contesthelper.model.Seat;
-import com.contesthelper.model.SeatAssignment;
 import com.contesthelper.repository.ContestAccountRepository;
-import com.contesthelper.repository.RegistrationRepository;
-import com.contesthelper.repository.RoomRepository;
-import com.contesthelper.repository.SeatAssignmentRepository;
-import com.contesthelper.repository.SeatRepository;
+import com.contesthelper.service.AccountAssembler;
 import com.contesthelper.service.ContestAccountService;
 import com.contesthelper.service.PushTaskService;
 import com.contesthelper.service.PushVerifyService;
@@ -44,31 +37,22 @@ import java.util.Map;
 public class ContestAccountPushController {
 
     private final ContestAccountRepository contestAccounts;
+    private final AccountAssembler accountAssembler;
     private final ContestAccountService contestAccountService;
     private final PushTaskService pushTaskService;
     private final PushVerifyService pushVerifyService;
-    private final SeatAssignmentRepository seatAssignments;
-    private final SeatRepository seats;
-    private final RoomRepository rooms;
-    private final RegistrationRepository registrations;
 
     public ContestAccountPushController(
             ContestAccountRepository contestAccounts,
+            AccountAssembler accountAssembler,
             ContestAccountService contestAccountService,
             PushTaskService pushTaskService,
-            PushVerifyService pushVerifyService,
-            SeatAssignmentRepository seatAssignments,
-            SeatRepository seats,
-            RoomRepository rooms,
-            RegistrationRepository registrations) {
+            PushVerifyService pushVerifyService) {
         this.contestAccounts = contestAccounts;
+        this.accountAssembler = accountAssembler;
         this.contestAccountService = contestAccountService;
         this.pushTaskService = pushTaskService;
         this.pushVerifyService = pushVerifyService;
-        this.seatAssignments = seatAssignments;
-        this.seats = seats;
-        this.rooms = rooms;
-        this.registrations = registrations;
     }
 
     // ─── 账号 ────────────────────────────────────────────────
@@ -77,9 +61,7 @@ public class ContestAccountPushController {
     @GetMapping("/accounts")
     public List<Map<String, Object>> getContestAccounts(@PathVariable Long contestId) {
         List<ContestAccount> accs = contestAccounts.findByContestIdOrderByIdAsc(contestId);
-        return accs.stream()
-            .map(a -> toAccountMap(a, seatAssignments, seats, rooms, registrations))
-            .toList();
+        return accountAssembler.toAccountMaps(accs);
     }
 
     /** POST /api/contests/{contestId}/generate-accounts */
@@ -148,46 +130,5 @@ public class ContestAccountPushController {
     }
 
     // ─── helper ─────────────────────────────────────────────
-
-    private static Map<String, Object> toAccountMap(ContestAccount acc,
-                                              SeatAssignmentRepository seatAssignments,
-                                              SeatRepository seats,
-                                              RoomRepository rooms,
-                                              RegistrationRepository registrations) {
-        Map<String, Object> m = new LinkedHashMap<>();
-        m.put("id", acc.getId());
-        m.put("account_type", acc.getAccountType());
-        m.put("username", acc.getUsername());
-        m.put("password", acc.getPassword());
-        m.put("display_name", acc.getDisplayName());
-        // 关联座位信息：seat_assignment_id → seat → room
-        String seatLabel = null;
-        String roomName = null;
-        if (acc.getSeatAssignmentId() != null) {
-            SeatAssignment assignment = seatAssignments.findById(acc.getSeatAssignmentId()).orElse(null);
-            if (assignment != null && assignment.getSeatId() != null) {
-                Seat seat = seats.findById(assignment.getSeatId()).orElse(null);
-                if (seat != null) {
-                    seatLabel = seat.getLabel();
-                    Room room = rooms.findById(seat.getRoomId()).orElse(null);
-                    if (room != null) roomName = room.getName();
-                }
-            }
-        }
-        m.put("seat_label", seatLabel);
-        m.put("room_name", roomName);
-        // 关联报名数据
-        Map<String, Object> regData = new LinkedHashMap<>();
-        if (acc.getRegistrationId() != null) {
-            Registration reg = registrations.findById(acc.getRegistrationId()).orElse(null);
-            if (reg != null && reg.getData() != null) {
-                regData = new LinkedHashMap<>(reg.getData());
-            }
-        }
-        m.put("registration_data", regData);
-        m.put("push_status", acc.getPushStatus());
-        m.put("push_error", acc.getPushError());
-        m.put("pushed_at", acc.getPushedAt());
-        return m;
-    }
+    // （复杂组装已抽到 AccountAssembler，controller 只剩转发）
 }
