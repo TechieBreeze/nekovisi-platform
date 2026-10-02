@@ -18,6 +18,21 @@ public interface RegistrationRepository extends JpaRepository<Registration, Long
     List<Registration> findByFormIdOrderByIdAsc(Long formId);
     List<Registration> findByFormIdAndSourceOrderByIdAsc(Long formId, String source);
     long countByFormId(Long formId);
+    /**
+     * 批量取每个 form_id 的报名数（IN 查询）— 避免 listContests N+1
+     * 返回 Map<formId, count>
+     */
+    @org.springframework.data.jpa.repository.Query(
+        "SELECT r.formId, COUNT(r) FROM Registration r WHERE r.formId IN :formIds GROUP BY r.formId")
+    java.util.List<Object[]> countByFormIdInRaw(@org.springframework.data.repository.query.Param("formIds") java.util.Collection<Long> formIds);
+
+    default java.util.Map<Long, Long> countByFormIdIn(java.util.Collection<Long> formIds) {
+        java.util.Map<Long, Long> map = new java.util.HashMap<>();
+        for (Object[] row : countByFormIdInRaw(formIds)) {
+            map.put((Long) row[0], (Long) row[1]);
+        }
+        return map;
+    }
     Optional<Registration> findByFormIdAndId(Long formId, Long id);
 
     @Query("SELECT DISTINCT r.source FROM Registration r WHERE r.formId = :formId AND r.source <> ''")

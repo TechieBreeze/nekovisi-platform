@@ -157,19 +157,27 @@ public class ContestsController {
     // ==================== Contest CRUD ====================
 
     @GetMapping("/")
-    public List<Map<String, Object>> listContests() {
+    public List<ContestListItemResponse> listContests() {
         List<Contest> all = contests.findAllByOrderByIdDesc();
-        List<Map<String, Object>> out = new ArrayList<>();
+        // Round 7 m2: 收集所有 form_id → findAllById 批量取 form_name（1 次 SQL）
+        // 同时 registrations.countByFormIdIn(formIds) 批量取报名数（1 次 SQL）
+        // 之前每个 contest 都查 1 次 form + 1 次 count → N×2 SQL
+        java.util.Set<Long> formIds = all.stream()
+            .map(Contest::getFormId)
+            .filter(id -> id != null)
+            .collect(java.util.stream.Collectors.toSet());
+        java.util.Map<Long, RegistrationForm> formMap = formIds.isEmpty() ? java.util.Map.of()
+            : forms.findAllById(formIds).stream()
+                .collect(java.util.stream.Collectors.toMap(RegistrationForm::getId, f -> f));
+        java.util.Map<Long, Long> regCountMap = formIds.isEmpty() ? java.util.Map.of()
+            : registrations.countByFormIdIn(formIds);
+
+        List<ContestListItemResponse> out = new ArrayList<>();
         for (Contest c : all) {
-            RegistrationForm form = forms.findById(c.getFormId()).orElse(null);
-            Map<String, Object> m = new LinkedHashMap<>();
-            m.put("id", c.getId());
-            m.put("name", c.getName());
-            m.put("status", c.getStatus());
-            m.put("form_name", form == null ? "" : form.getName());
-            m.put("registration_count", registrations.countByFormId(c.getFormId()));
-            m.put("created_at", c.getCreatedAt());
-            out.add(m);
+            RegistrationForm form = c.getFormId() != null ? formMap.get(c.getFormId()) : null;
+            String formName = form == null ? "" : form.getName();
+            long regCount = c.getFormId() != null ? regCountMap.getOrDefault(c.getFormId(), 0L) : 0L;
+            out.add(ContestListItemResponse.fromContest(c, formName, regCount));
         }
         return out;
     }
