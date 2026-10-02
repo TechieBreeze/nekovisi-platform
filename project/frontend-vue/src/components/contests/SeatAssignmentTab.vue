@@ -40,21 +40,24 @@ const allRoomsAssignable = computed(() => {
 })
 
 /** 不可分配的机房列表（assignable=false） — 用于内联警告 */
-const blockedRooms = computed(() =>
+const blockedRooms = computed<BlockedRoom[]>(() =>
   (data.value?.rooms ?? [])
     .filter((r) => r.assignable === false)
-    .map((r) => ({ name: r.room_name, issue: r.assignable_issue ?? 'unknown' })),
+    .map((r) => ({ name: r.room_name, issue: r.assignable_issue ?? null })),
 )
 
+type AssignableIssue = 'empty' | 'no_numbers' | 'duplicate_numbers'
+type BlockedRoom = { name: string; issue: AssignableIssue | null }
+
 /** 不可分配原因的中文文案（与 RoomCard.assignableIssue 文案一致） */
-function issueLabel(issue: string): string {
+function issueLabel(issue: AssignableIssue | null | undefined): string {
   return (
     {
       empty: '尚未创建座位',
       no_numbers: '座位均未编号',
       duplicate_numbers: '存在重复座位编号',
-    } as Record<string, string>
-  )[issue] ?? '不可用于分配'
+    } as Record<AssignableIssue, string>
+  )[issue as AssignableIssue] ?? '不可用于分配'
 }
 
 async function load() {
@@ -173,7 +176,17 @@ async function handleAssign(force = false) {
           {{ assigning ? '分配中...' : '分配座位' }}
         </Button>
       </template>
-      <Button v-if="canReassign" variant="outline" :disabled="assigning" @click="reassignOpen = true">
+      <Button
+        v-if="canReassign"
+        variant="outline"
+        :disabled="assigning || allRoomsAssignable === false"
+        :title="
+          allRoomsAssignable === false
+            ? '有机房不可用于分配，请先在「机房管理」修复'
+            : '清除当前所有座位分配并重新分配'
+        "
+        @click="reassignOpen = true"
+      >
         重新分配
       </Button>
       <span v-if="!canAssign && !canReassign" class="text-sm text-muted-foreground">
