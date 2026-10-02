@@ -5,6 +5,7 @@ import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.*;
 import com.contesthelper.repository.*;
 import com.contesthelper.service.*;
+import com.contesthelper.util.*;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.springframework.http.HttpHeaders;
@@ -549,7 +550,8 @@ public class ContestsController {
         for (Long roomId : contestRoomIds) {
             Room room = rooms.findById(roomId).orElse(null);
             if (room == null) continue;
-            long totalSeats = seats.findByRoomIdOrderBySortOrder(roomId).size();
+            List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
+            long totalSeats = roomSeats.size();
             List<Map<String, Object>> groupAssignments = roomGroups.getOrDefault(roomId, List.of());
             Map<String, Object> rg = new LinkedHashMap<>();
             rg.put("room_id", roomId);
@@ -557,6 +559,13 @@ public class ContestsController {
             rg.put("total_seats", totalSeats);
             rg.put("assigned_count", groupAssignments.size());
             rg.put("assignments", groupAssignments);
+            // 携带机房可用性元信息（与 RoomResponse.assignable 同源）— 前端可在 SeatAssignmentTab
+            // 用此禁用「分配座位」按钮 + 显示琥珀色徽章，避免用户提交后才发现机房不可分配
+            SeatAvailabilityCalculator.AvailabilityResult av = SeatAvailabilityCalculator.compute(roomSeats);
+            rg.put("numbered_count", av.numberedCount);
+            rg.put("has_duplicate_numbers", av.hasDuplicateNumbers);
+            rg.put("assignable", av.assignable);
+            rg.put("assignable_issue", av.assignableIssue);
             roomsResponse.add(rg);
         }
         long totalRegistrations = registrations.countByFormId(contest.getFormId());
