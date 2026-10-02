@@ -8,6 +8,7 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.time.LocalDateTime;
 import java.util.*;
+import java.util.stream.Collectors;
 
 /**
  * 座位分配服务 — 对应 services/seat_assignment.py。
@@ -326,15 +327,18 @@ public class SeatAssignmentService {
         }
 
         // 重新关联已有账号的 seat_assignment_id（通过 registration_id 匹配）
+        // Round 6 M2：只查未关联账号的 registration_ids 对应的 seat_assignments，
+        // 而不是全量 findByContestId(contestId)（避免分配 1000 人时返回 1000 行 99% 不需要）
         List<ContestAccount> accountsWithoutSeat =
                 contestAccounts.findByContestIdAndSeatAssignmentIdIsNullAndRegistrationIdIsNotNull(contestId);
         if (!accountsWithoutSeat.isEmpty()) {
-            // 构建 registration_id -> seat_assignment_id 映射
+            Set<Long> regIds = accountsWithoutSeat.stream()
+                .map(ContestAccount::getRegistrationId)
+                .collect(Collectors.toSet());
+            // 只查需要的 registration_ids
             Map<Long, Long> regToAssignment = new HashMap<>();
-            for (SeatAssignment a : seatAssignments.findByContestId(contestId)) {
-                if (a.getRegistrationId() != null) {
-                    regToAssignment.put(a.getRegistrationId(), a.getId());
-                }
+            for (SeatAssignment a : seatAssignments.findByContestIdAndRegistrationIdIn(contestId, regIds)) {
+                regToAssignment.put(a.getRegistrationId(), a.getId());
             }
             for (ContestAccount acc : accountsWithoutSeat) {
                 Long newSaId = regToAssignment.get(acc.getRegistrationId());

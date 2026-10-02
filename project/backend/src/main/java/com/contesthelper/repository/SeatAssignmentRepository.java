@@ -15,6 +15,7 @@ import java.util.List;
 public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, Long> {
     List<SeatAssignment> findByContestId(Long contestId);
     List<SeatAssignment> findByContestIdAndRegistrationIdIsNotNull(Long contestId);
+    List<SeatAssignment> findByContestIdAndRegistrationIdIn(Long contestId, Collection<Long> registrationIds);
     @Transactional
     void deleteByContestId(Long contestId);
 
