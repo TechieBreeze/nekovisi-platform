@@ -130,32 +130,30 @@ try {
   const seatCountText = await dlg.locator('text=/共 \\d+ 座位/').textContent().catch(() => '')
   log('创建选中后座位数更新', /共 (\d+) 座位/.test(seatCountText || ''), seatCountText || '')
 
-  // 6. 单击某个座位 → 编号输入框
-  // 座位当前是选中态（青色虚线 dashed rgb(69,185,185)），用任意含 dashed 且 width:32px 的格子
-  const seatCell = dlg.locator('div[style*="dashed rgb(69, 185, 185)"]').first()
-  let seatVisible = await seatCell.count()
-  if (seatVisible === 0) {
-    const alt = dlg.locator('div[style*="2px dashed"]').first()
-    seatVisible = await alt.count()
-  }
-  const seatToClick = dlg.locator('div[style*="2px dashed"]').first()
-  if (seatVisible > 0) {
-    await seatToClick.click()
+  // 6. 单击座位 → 不应弹输入框（正常框选）；双击座位 → 编号输入框
+  const seatCell = dlg.locator('div[style*="2px dashed"]').first()
+  if ((await seatCell.count()) > 0) {
+    // 6a. 单击：不弹输入框，选区保留
+    await seatCell.click()
+    await page.waitForTimeout(500)
+    const inputAfterClick = await dlg.locator('input[placeholder="输入编号"]').count()
+    log('单击座位不弹输入框（保留框选）', inputAfterClick === 0, inputAfterClick ? '单击误弹输入框' : '')
+    // 6b. 双击：弹输入框
+    await seatCell.dblclick()
     await page.waitForTimeout(600)
     const input = dlg.locator('input[placeholder="输入编号"]')
     const inputVisible = await input.count()
-    log('单击座位弹出编号输入框', inputVisible > 0, inputVisible ? '' : '输入框未出现')
+    log('双击座位弹出编号输入框', inputVisible > 0, inputVisible ? '' : '双击未弹出输入框')
     if (inputVisible > 0) {
       await input.fill('101')
       await input.press('Enter')
       await page.waitForTimeout(1500)
-      // 检查 toast
-      const toastText = await page.evaluate(() => document.body.innerText.includes('冲突') || document.body.innerText.includes('失败'))
       const has101 = await dlg.locator('text=101').count()
       log('编号保存成功', has101 > 0)
     }
   } else {
-    log('单击座位弹出编号输入框', false, '未找到座位格子')
+    log('单击座位不弹输入框（保留框选）', false, '未找到座位格子')
+    log('双击座位弹出编号输入框', false, '未找到座位格子')
   }
 
   // 7. 框选座位区域 → 删除选中

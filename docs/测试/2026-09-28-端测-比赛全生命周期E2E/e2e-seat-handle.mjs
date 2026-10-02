@@ -51,28 +51,30 @@ const page = await context.newPage()
 
 async function getSeat1() {
   return page.evaluate(() => {
-    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'));
-    const divs = [...dlg.querySelectorAll('div')];
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'))
+    if (!dlg) return null
+    const divs = [...dlg.querySelectorAll('div')]
     const cell = divs.find(el => {
-      const s = el.getAttribute('style') || '';
-      return s.includes('rgb(69, 185, 185)') && s.includes('32px');
-    });
-    if (!cell) return null;
-    const r = cell.getBoundingClientRect();
-    return { x: r.left, y: r.top };
+      const s = el.getAttribute('style') || ''
+      return s.includes('rgb(69, 185, 185)') && s.includes('32px')
+    })
+    if (!cell) return null
+    const r = cell.getBoundingClientRect()
+    return { x: r.left, y: r.top }
   })
 }
 async function getHandle() {
   return page.evaluate(() => {
-    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'));
-    const divs = [...dlg.querySelectorAll('div')];
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'))
+    if (!dlg) return null
+    const divs = [...dlg.querySelectorAll('div')]
     const h = divs.find(el => {
-      const s = el.getAttribute('style') || '';
-      return s.includes('width: 10px') && s.includes('height: 10px');
-    });
-    if (!h) return null;
-    const r = h.getBoundingClientRect();
-    return { x: r.left + r.width / 2, y: r.top + r.height / 2 };
+      const s = el.getAttribute('style') || ''
+      return s.includes('width: 10px') && s.includes('height: 10px')
+    })
+    if (!h) return null
+    const r = h.getBoundingClientRect()
+    return { x: r.left + r.width / 2, y: r.top + r.height / 2 }
   })
 }
 async function boxSelect3x3(s) {
@@ -88,7 +90,25 @@ async function dragHandle(hp, dx, dy) {
 async function getMaxNo() {
   const rooms = await api(cookie, 'GET', '/api/rooms/')
   const r = rooms.find(x => x.id === roomId)
-  return { max: Math.max(...(r.seats.filter(s => s.seat_no != null).map(s => s.seat_no))), count: r.seats.length }
+  const nos = r.seats.filter(s => s.seat_no != null).map(s => s.seat_no)
+  return { max: nos.length ? Math.max(...nos) : 0, min: nos.length ? Math.min(...nos) : 0, count: r.seats.length }
+}
+/** 清空房间座位并写入指定源块，重开编辑器 */
+async function resetBlock(items) {
+  const rooms = await api(cookie, 'GET', '/api/rooms/')
+  const rr = rooms.find(x => x.id === roomId)
+  for (const st of rr.seats) await api(cookie, 'DELETE', `/api/seats/${st.id}`)
+  await api(cookie, 'POST', `/api/rooms/${roomId}/seats/batch-upsert`, { items })
+  await page.reload(); await page.waitForTimeout(1500)
+  const c = page.locator(`text=${room.name}`).locator('xpath=ancestor::*[contains(@class,"rounded-xl")]').first()
+  await c.waitFor({ timeout: 10000 })
+  await c.getByRole('button', { name: /布局编辑器/ }).click(); await page.waitForTimeout(1200)
+}
+/** 框选 w 列 × h 行（从 getSeat1 起点） */
+async function boxSelectWH(s, w, h) {
+  await page.mouse.move(s.x, s.y); await page.mouse.down()
+  await page.mouse.move(s.x + (w - 0.5) * 32, s.y + (h - 0.5) * 32, { steps: 6 }); await page.mouse.up()
+  await page.waitForTimeout(700)
 }
 
 try {
@@ -103,7 +123,7 @@ try {
   let s = await getSeat1(); await boxSelect3x3(s)
   let hp = await getHandle()
   log('场景1 向右：把手出现', hp != null)
-  if (hp) { await dragHandle(hp, 3 * 32, 0); let r = await getMaxNo(); log('向右填充 (新增3列)', r.count > 9, `座位=${r.count}`) }
+  if (hp) { await dragHandle(hp, 3 * 32, 0); let r = await getMaxNo(); log('向右填充 (新增3列, 续号>9)', r.count > 9 && r.min > 0 && r.max > 9, `座位=${r.count} min=${r.min} max=${r.max}`) }
 
   // ── 场景2：向下（先清掉右侧扩展列）──
   let rooms = await api(cookie, 'GET', '/api/rooms/')
@@ -114,29 +134,21 @@ try {
   s = await getSeat1(); await boxSelect3x3(s)
   hp = await getHandle()
   log('场景2 向下：把手出现', hp != null)
-  if (hp) { await dragHandle(hp, 0, 3 * 32); let r = await getMaxNo(); log('向下填充 (新增3行)', r.count > 9, `座位=${r.count}`) }
+  if (hp) { await dragHandle(hp, 0, 3 * 32); let r = await getMaxNo(); log('向下填充 (新增3行, 续号>9)', r.count > 9 && r.min > 0 && r.max > 9, `座位=${r.count} min=${r.min} max=${r.max}`) }
 
-  // ── 场景3：向左（清掉向下扩展）──
-  rooms = await api(cookie, 'GET', '/api/rooms/')
-  rr = rooms.find(x => x.id === roomId)
-  for (const st of rr.seats.filter(x => x.y > 7)) await api(cookie, 'DELETE', `/api/seats/${st.id}`)
-  await page.reload(); await page.waitForTimeout(1500)
-  await card.getByRole('button', { name: /布局编辑器/ }).click(); await page.waitForTimeout(1200)
-  s = await getSeat1(); await boxSelect3x3(s)
+  // ── 场景3：向左（单行源 7,8,9 → 左续 6,5,4；验证无负号、不撞号）──
+  await resetBlock([{ x: 5, y: 7, seat_no: 7 }, { x: 6, y: 7, seat_no: 8 }, { x: 7, y: 7, seat_no: 9 }])
+  s = await getSeat1(); await boxSelectWH(s, 3, 1)
   hp = await getHandle()
   log('场景3 向左：把手出现', hp != null)
-  if (hp) { await dragHandle(hp, -3 * 32, 0); let r = await getMaxNo(); log('向左填充 (新增左侧3列)', r.count > 9, `座位=${r.count}`) }
+  if (hp) { await dragHandle(hp, -6 * 32, 0); let r = await getMaxNo(); log('向左填充 (新增3格, 续 6,5,4)', r.count > 3 && r.min > 0 && r.max === 9, `座位=${r.count} min=${r.min} max=${r.max}`) }
 
-  // ── 场景4：向上（清掉向左扩展）──
-  rooms = await api(cookie, 'GET', '/api/rooms/')
-  rr = rooms.find(x => x.id === roomId)
-  for (const st of rr.seats.filter(x => x.x < 5)) await api(cookie, 'DELETE', `/api/seats/${st.id}`)
-  await page.reload(); await page.waitForTimeout(1500)
-  await card.getByRole('button', { name: /布局编辑器/ }).click(); await page.waitForTimeout(1200)
-  s = await getSeat1(); await boxSelect3x3(s)
+  // ── 场景4：向上（单列源 7,8,9 → 上续 6,5,4）──
+  await resetBlock([{ x: 5, y: 5, seat_no: 7 }, { x: 5, y: 6, seat_no: 8 }, { x: 5, y: 7, seat_no: 9 }])
+  s = await getSeat1(); await boxSelectWH(s, 1, 3)
   hp = await getHandle()
   log('场景4 向上：把手出现', hp != null)
-  if (hp) { await dragHandle(hp, 0, -3 * 32); let r = await getMaxNo(); log('向上填充 (新增上方3行)', r.count > 9, `座位=${r.count}`) }
+  if (hp) { await dragHandle(hp, 0, -6 * 32); let r = await getMaxNo(); log('向上填充 (新增3格, 续 6,5,4)', r.count > 3 && r.min > 0 && r.max === 9, `座位=${r.count} min=${r.min} max=${r.max}`) }
 
   // ── 场景5：不规则形状（L 形选中）──
   // 创建 L 形座位块：列(10,10)-(12,12) + 额外 (10,13)-(11,13)，编号 101+
@@ -151,15 +163,16 @@ try {
   await card.getByRole('button', { name: /布局编辑器/ }).click(); await page.waitForTimeout(1200)
   // 找编号 101 座位位置（L 形左上）
   const l1 = await page.evaluate(() => {
-    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'));
-    const divs = [...dlg.querySelectorAll('div')];
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'))
+    if (!dlg) return null
+    const divs = [...dlg.querySelectorAll('div')]
     const cell = divs.find(el => {
-      const s = el.getAttribute('style') || '';
-      return s.includes('rgb(69, 185, 185)') && s.includes('32px') && el.textContent.trim() === '101';
-    });
-    if (!cell) return null;
-    const r = cell.getBoundingClientRect();
-    return { x: r.left, y: r.top };
+      const s = el.getAttribute('style') || ''
+      return s.includes('rgb(69, 185, 185)') && s.includes('32px') && el.textContent.trim() === '101'
+    })
+    if (!cell) return null
+    const r = cell.getBoundingClientRect()
+    return { x: r.left, y: r.top }
   })
   log('场景5 不规则 L 形：座位可见', l1 != null)
   if (l1) {
@@ -180,6 +193,47 @@ try {
       await dragHandle(hp, 0, 2 * 32)
       let r = await getMaxNo()
       log('场景5 向下填充', r.count > 11, `座位=${r.count}`)
+    }
+  }
+
+  // ── 场景6：单击单个编号座位 → 1x1 选中 → 拖把手填充（用户实际路径）──
+  await resetBlock([{ x: 5, y: 5, seat_no: 7 }, { x: 6, y: 5, seat_no: 8 }, { x: 7, y: 5, seat_no: 9 }])
+  const seatPos = await page.evaluate(() => {
+    const dlg = [...document.querySelectorAll('[role="dialog"]')].find(d => !(d.getAttribute('style') || '').includes('display: none'))
+    if (!dlg) return null
+    const cell = [...dlg.querySelectorAll('div')].find(el => {
+      const st = el.getAttribute('style') || ''
+      return st.includes('rgb(69, 185, 185)') && st.includes('32px') && el.textContent.trim() === '9'
+    })
+    if (!cell) return null
+    const r = cell.getBoundingClientRect(); return { x: r.left, y: r.top }
+  })
+  log('场景6 座位9可见', seatPos != null)
+  if (seatPos) {
+    await page.mouse.click(seatPos.x + 16, seatPos.y + 16)
+    await page.waitForTimeout(700)
+    hp = await getHandle()
+    log('场景6 单击编号座位出现把手', hp != null)
+    if (hp) {
+      await dragHandle(hp, 3 * 32, 0)
+      let r = await getMaxNo()
+      log('场景6 单击后拖把手填充 (续 10,11,12)', r.count === 6 && r.min > 0 && r.max === 12, `座位=${r.count} min=${r.min} max=${r.max}`)
+    }
+    // 无编号座位不应显示把手
+    await resetBlock([{ x: 5, y: 5, seat_no: null }])
+    const emptyCell = dlg.locator('div[style*="rgba(148"]').first()
+    if ((await emptyCell.count()) > 0) {
+      const eb = await emptyCell.boundingBox()
+      if (eb) {
+        await page.mouse.click(eb.x + eb.width / 2, eb.y + eb.height / 2)
+        await page.waitForTimeout(700)
+        hp = await getHandle()
+        log('场景6 无编号座位不显示把手', hp == null)
+      } else {
+        log('场景6 无编号座位不显示把手', false, '无尺寸')
+      }
+    } else {
+      log('场景6 无编号座位不显示把手', false, '未找到无编号座位')
     }
   }
 

@@ -151,6 +151,10 @@ const screenToGrid = (px: number, py: number) => ({
 // ───────── 交互 ─────────
 
 function onMouseDown(e: MouseEvent) {
+  // 点击画布其他区域：关闭单点编辑弹窗并默认保存（弹窗自身有 @mousedown.stop 不会触发这里）
+  if (editingCell.value && e.button === 0) {
+    void saveEditCell()
+  }
   const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
   const px = e.clientX - rect.left
   const py = e.clientY - rect.top
@@ -187,26 +191,10 @@ function onMouseUp(e: MouseEvent) {
     panning.value = null
     return
   }
-  // 单击（位移 < 4px）：如果是座位则打开编辑，否则清空选区
+  // 单击/拖拽统一走框选：单击 = 1x1 选区，拖拽 = 矩形选区。
+  // 单点编辑由格子的 @dblclick 触发（避免单击弹窗干扰框选）。
   if (mouseDownPos.value) {
-    const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
-    const dx = e.clientX - rect.left - mouseDownPos.value.px
-    const dy = e.clientY - rect.top - mouseDownPos.value.py
-    const moved = Math.sqrt(dx * dx + dy * dy)
     mouseDownPos.value = null
-    if (moved < 4) {
-      // 点在哪个格子
-      const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
-      boxStart.value = null
-      boxEnd.value = null
-      const seat = seats.get(keyOf(g.x, g.y))
-      if (seat) {
-        startEditCell(g.x, g.y)
-      } else {
-        selected.value = new Set()
-      }
-      return
-    }
   }
   if (boxStart.value && boxEnd.value) {
     // 框选完成：只选中矩形内格子（不自动创建）
@@ -270,15 +258,31 @@ async function deleteSelected() {
   }
   saving.value = true
   try {
-    // 先本地删除（视觉立即消失），再并行调后端
-    for (const k of [...selected.value]) {
-      seats.delete(k)
+    // 以服务端结果为准：全部成功才本地删除，部分失败只删成功的（避免本地 map 与 DB 漂移）
+    const results = await Promise.allSettled(ids.map(id => deleteSeat(id)))
+    const failedIdx: number[] = []
+    results.forEach((r, i) => {
+      if (r.status === 'rejected') failedIdx.push(i)
+    })
+    if (failedIdx.length === 0) {
+      for (const k of [...selected.value]) {
+        seats.delete(k)
+      }
+      selected.value = new Set()
+      toast.success(`已删除 ${ids.length} 个座位`)
+    } else {
+      const failedKeys = new Set(failedIdx.map(i => ids[i]).map(id => {
+        for (const [k, s] of seats) if (s.id === id) return k
+        return ''
+      }))
+      for (const k of [...selected.value]) {
+        if (!failedKeys.has(k)) seats.delete(k)
+      }
+      selected.value = new Set()
+      toast.error(`删除失败 ${failedIdx.length} 个（如被进行中的比赛引用），已删除 ${ids.length - failedIdx.length} 个`)
     }
-    await Promise.all(ids.map(id => deleteSeat(id)))
-    toast.success(`已删除 ${ids.length} 个座位`)
   } catch (err) {
     toast.error(err instanceof Error ? err.message : '删除失败')
-    // 失败不恢复（保持简单）
   } finally {
     saving.value = false
   }
@@ -366,44 +370,84 @@ const selectionIsRect = computed(() => {
 
 /** 编号填充拖拽状态 */
 const fillDragging = ref(false)
-const fillDirection = ref<'row' | 'col'>('row')  // 拖拽方向推断
-const fillStart = ref<{ x: number; y: number } | null>(null)  // 把手起点
-const fillEnd = ref<{ x: number; y: number } | null>(null)    // 当前拖到哪
+const fillStart = ref<{ x: number; y: number } | null>(null)  // 把手起点（网格）
+const fillEnd = ref<{ x: number; y: number } | null>(null)    // 当前拖到哪（网格）
+const fillRawStart = ref<{ px: number; py: number } | null>(null)  // 原始像素起点（方向判定用）
+const fillRawEnd = ref<{ px: number; py: number } | null>(null)    // 原始像素当前点
+
+/** 拖拽主轴（基于原始像素位移，避免 sub-cell 时被 floor 误判成横向） */
+function fillAxis(): 'row' | 'col' | null {
+  if (!fillRawStart.value || !fillRawEnd.value) return null
+  const dx = fillRawEnd.value.px - fillRawStart.value.px
+  const dy = fillRawEnd.value.py - fillRawStart.value.py
+  return Math.abs(dx) >= Math.abs(dy) ? 'row' : 'col'
+}
+
+/** 计算填充目标范围：选择矩形 + 拖拽扩展。
+ * 把手画在选区右下角外侧 (x2+1, y2+1)，向右/下扩展要 -1（拖 N 格 = 扩展 N 格），向左/上直接用终点。 */
+function computeFillRange(): { x1: number; x2: number; y1: number; y2: number; axis: 'row' | 'col' } | null {
+  const r = selectionRect.value
+  if (!r || !fillStart.value || !fillEnd.value) return null
+  const axis = fillAxis()
+  if (!axis) return null
+  const dx = fillEnd.value.x - fillStart.value.x
+  const dy = fillEnd.value.y - fillStart.value.y
+  let x1 = r.x1, x2 = r.x2, y1 = r.y1, y2 = r.y2
+  if (axis === 'row') {
+    if (dx >= 0) x2 = Math.max(x2, fillEnd.value.x - 1)
+    else x1 = Math.min(x1, fillEnd.value.x)
+  } else {
+    if (dy >= 0) y2 = Math.max(y2, fillEnd.value.y - 1)
+    else y1 = Math.min(y1, fillEnd.value.y)
+  }
+  return { x1, x2, y1, y2, axis }
+}
+
+/** 房间内被重复使用的编号（重号格子背景高亮提醒） */
+const dupSeatNos = computed(() => {
+  const counts = new Map<number, number>()
+  for (const s of seats.values()) {
+    if (s.seat_no != null) counts.set(s.seat_no, (counts.get(s.seat_no) ?? 0) + 1)
+  }
+  const set = new Set<number>()
+  for (const [no, c] of counts) if (c > 1) set.add(no)
+  return set
+})
+
+/** 选中矩形内是否有已编号座位（无编号的选区不显示把手，拖了也没序列可续） */
+const selectionHasNumber = computed(() => {
+  const r = selectionRect.value
+  if (!r) return false
+  for (let y = r.y1; y <= r.y2; y++) {
+    for (let x = r.x1; x <= r.x2; x++) {
+      const s = seats.get(keyOf(x, y))
+      if (s && s.seat_no != null) return true
+    }
+  }
+  return false
+})
 
 /** 把手位置（选中矩形右下角） */
 const handlePos = computed(() => {
-  if (!selectionRect.value || !allSelectedAreSeats.value || !selectionIsRect.value) return null
+  if (!selectionRect.value || !allSelectedAreSeats.value || !selectionIsRect.value || !selectionHasNumber.value) return null
   const r = selectionRect.value
   const p = gridToScreen(r.x2 + 1, r.y2 + 1)  // 右下角外侧
   return { px: p.px - 4, py: p.py - 4 }
 })
 
-/** 拖把手 → 给拖拽范围内已有的未编号座位填充连续编号（不创建新座位） */
+/** 拖把手 → 给拖拽范围填充编号（Excel 语义：每行/列用各自源序列续号，重号允许由前端高亮提醒） */
 async function fillNumbers() {
   if (!fillStart.value || !fillEnd.value || !selectionRect.value) return
   const r = selectionRect.value
-  const sx = fillStart.value.x, sy = fillStart.value.y
-  const ex = fillEnd.value.x, ey = fillEnd.value.y
+  const range = computeFillRange()
+  if (!range) return
+  const { x1, x2, y1, y2, axis } = range
+  const dx = fillEnd.value.x - fillStart.value.x
+  const dy = fillEnd.value.y - fillStart.value.y
 
-  // 拖拽方向：主要扩展方向
-  const dx = ex - sx, dy = ey - sy
-  const horizontal = Math.abs(dx) >= Math.abs(dy)
-
-  // 等差序列推导（Excel 行为）：
-  // 1. 按拖拽方向读取矩形内对应的"填充行/列"编号序列
-  //    - 向右拖：读矩形最后一列右侧的序列 = 每行的最后编号（取矩形右缘列）
-  //    - 但为了支持 1,3 → 5 的单行等差，读整个矩形每行的编号序列
-  // 2. 推断差值（如 1,3 → 差 2；1,2 → 差 1）
-  // 3. 沿序列继续填充
-  let startNo: number | null = null
-  let step = 1
-
-  // 按拖拽方向读取编号序列：
-  // 向右拖：逐行读 [x1..x2] 的编号 → 每行序列，用最后 2 个推等差
-  // 向下拖：逐列读 [y1..y2] 的编号
-  // 向左/向上：方向反转读取
+  // 按拖拽方向读取源序列：向右=逐行读 [x1..x2]，向下=逐列读 [y1..y2]；向左/上方向反转
   const seqs: number[][] = []
-  if (horizontal) {
+  if (axis === 'row') {
     for (let y = r.y1; y <= r.y2; y++) {
       const rowNums: number[] = []
       for (let x = r.x1; x <= r.x2; x++) {
@@ -422,62 +466,78 @@ async function fillNumbers() {
       if (colNums.length > 0) seqs.push(dy >= 0 ? colNums : [...colNums].reverse())
     }
   }
-
-  // 取最长的序列推等差（通常所有行/列长度相同）
-  let bestSeq: number[] = []
-  for (const seq of seqs) if (seq.length > bestSeq.length) bestSeq = seq
-  if (bestSeq.length >= 2) {
-    step = bestSeq[1] - bestSeq[0]
-    if (step === 0) step = 1
-    startNo = bestSeq[bestSeq.length - 1]
-  } else if (bestSeq.length === 1) {
-    startNo = bestSeq[0]
-    step = 1
-  } else {
+  if (seqs.length === 0 || !seqs.some((s) => s.length > 0)) {
     toast.info('请先给选中的座位输入编号，再拖拽填充')
     return
   }
 
-  // 计算拖拽覆盖的完整范围（矩形 + 扩展方向）
-  let x1 = r.x1, x2 = r.x2, y1 = r.y1, y2 = r.y2
-  if (horizontal) {
-    if (dx >= 0) x2 = Math.max(x2, ex)
-    else x1 = Math.min(x1, ex)
-  } else {
-    if (dy >= 0) y2 = Math.max(y2, ey)
-    else y1 = Math.min(y1, ey)
-  }
-
-  // 收集范围内已有的【未编号】座位
-  const cells: Array<{ x: number; y: number }> = []
-  for (let y = y1; y <= y2; y++) {
-    for (let x = x1; x <= x2; x++) {
-      const seat = seats.get(keyOf(x, y))
-      if (seat && seat.seat_no == null) cells.push({ x, y })
-    }
-  }
-  if (cells.length === 0) {
-    toast.info('拖拽范围内没有未编号的座位')
+  // 上限保护：超大范围直接拒绝（后端单批 500，双循环也会卡死页面）
+  const area = (x2 - x1 + 1) * (y2 - y1 + 1)
+  if (area > 500) {
+    toast.error(`填充范围过大（${area} 格，上限 500），请缩小拖拽范围`)
     return
   }
 
-  // 按拖拽方向排序：向右=行优先（x 升序），向下=列优先（y 升序）
-  const sorted = [...cells]
-  if (horizontal) {
-    sorted.sort((a, b) => (a.x - b.x) || (a.y - b.y))
-  } else {
-    sorted.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+  // 收集填充目标：范围内【空位（无座位）→ 创建】+【已有座位但未编号 → 补号】；排除源选区；已编号的跳过不覆盖
+  const cells: Array<{ x: number; y: number }> = []
+  for (let y = y1; y <= y2; y++) {
+    for (let x = x1; x <= x2; x++) {
+      if (x >= r.x1 && x <= r.x2 && y >= r.y1 && y <= r.y2) continue
+      const seat = seats.get(keyOf(x, y))
+      if (!seat || seat.seat_no == null) cells.push({ x, y })
+    }
+  }
+  if (cells.length === 0) {
+    toast.info('拖拽范围内没有可填充的位置')
+    return
   }
 
-  // 分配编号并批量更新（等差步进）
+  // 排序：向右=行优先（x 升序），向下=列优先（y 升序）
+  const sorted = [...cells]
+  if (axis === 'row') sorted.sort((a, b) => (a.x - b.x) || (a.y - b.y))
+  else sorted.sort((a, b) => (a.y - b.y) || (a.x - b.x))
+
+  // 编号分配：每行/列用各自的源序列续号（Excel 规则）；重号允许，不回避；续号 <1 截断
   const numItems: Array<{ x: number; y: number; seat_no: number }> = []
-  sorted.forEach((c, i) => {
-    numItems.push({ x: c.x, y: c.y, seat_no: startNo! + (i + 1) * step })
-  })
-  const res = await batchUpsertSeats(props.roomId, { items: numItems })
-  for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
-  for (const s of res.updated) seats.set(keyOf(s.x, s.y), s)
-  toast.success(`已编号 ${sorted.length} 个座位（等差 ${step}，${startNo! + step} ~ ${startNo! + sorted.length * step}）`)
+  let tooLow = 0
+  const fallbackSeq = seqs[seqs.length - 1]
+  for (const c of sorted) {
+    const idx = axis === 'row' ? c.y - r.y1 : c.x - r.x1
+    const seq = seqs[idx] && seqs[idx].length > 0 ? seqs[idx] : fallbackSeq
+    if (!seq || seq.length === 0) continue
+    const st = seq.length >= 2 ? (seq[1] - seq[0] || 1) : 1
+    const last = seq[seq.length - 1]
+    const no =
+      axis === 'row'
+        ? last + (dx >= 0 ? c.x - r.x2 : r.x1 - c.x) * st
+        : last + (dy >= 0 ? c.y - r.y2 : r.y1 - c.y) * st
+    if (no < 1) {
+      tooLow++
+      continue
+    }
+    numItems.push({ x: c.x, y: c.y, seat_no: no })
+  }
+  if (numItems.length === 0) {
+    toast.warning('该方向续号会变成 0 或负数（座位编号必须为正整数），请先增大源区编号或缩小范围')
+    return
+  }
+  try {
+    const res = await batchUpsertSeats(props.roomId, { items: numItems })
+    for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
+    for (const s of res.updated) seats.set(keyOf(s.x, s.y), s)
+    // 选区扩展：填充成功的格子并入选中（Excel 行为：填充后选区 = 原选区 + 新填充区，把手随之移到新角）
+    for (const s of [...res.created, ...res.updated]) selected.value.add(keyOf(s.x, s.y))
+    const applied = res.created.length + res.updated.length
+    if (res.skipped.length > 0) {
+      const invalid = res.skipped.filter((s) => s.reason === 'invalid_seat_no' || s.reason === 'invalid_coordinates')
+      toast.warning(`已填充 ${applied} 个；${res.skipped.length} 个被跳过（${invalid.length} 个非法编号/坐标）`)
+    } else {
+      toast.success(`已填充 ${applied} 个（新建 ${res.created.length}，补号 ${res.updated.length}）`)
+    }
+    if (tooLow > 0) toast.info(`另有 ${tooLow} 个因续号 <1 未填充`)
+  } catch (err) {
+    toast.error(`填充失败：${(err as Error).message}`)
+  }
 }
 
 /** 把手 mousedown：开始填充拖拽（全局监听，不干扰画布框选/平移） */
@@ -485,8 +545,13 @@ function onHandleMouseDown(e: MouseEvent) {
   e.stopPropagation()
   e.preventDefault()
   if (!selectionRect.value) return
-  fillStart.value = { x: selectionRect.value.x2, y: selectionRect.value.y2 }
-  fillEnd.value = { x: selectionRect.value.x2, y: selectionRect.value.y2 }
+  // 把手画在选区右下角外侧一格 (x2+1, y2+1)，拖拽起点以把手为准
+  const g = { x: selectionRect.value.x2 + 1, y: selectionRect.value.y2 + 1 }
+  const p = gridToScreen(g.x, g.y)
+  fillStart.value = g
+  fillEnd.value = g
+  fillRawStart.value = { px: p.px, py: p.py }
+  fillRawEnd.value = { px: p.px, py: p.py }
   fillDragging.value = true
   // 全局监听 mousemove/mouseup（避免画布容器事件分支冲突）
   window.addEventListener('mousemove', onHandleWindowMove)
@@ -496,8 +561,8 @@ function onHandleMouseDown(e: MouseEvent) {
 function onHandleWindowMove(e: MouseEvent) {
   if (!fillDragging.value) return
   const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
-  const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
-  fillEnd.value = g
+  fillEnd.value = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
+  fillRawEnd.value = { px: e.clientX - rect.left, py: e.clientY - rect.top }
 }
 
 async function onHandleWindowUp() {
@@ -510,6 +575,8 @@ async function onHandleWindowUp() {
   }
   fillStart.value = null
   fillEnd.value = null
+  fillRawStart.value = null
+  fillRawEnd.value = null
 }
 
 /** 组件卸载时清理（防内存泄漏） */
@@ -534,7 +601,21 @@ const boxRect = computed(() => {
   }
 })
 
-defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell })
+/** 填充目标范围预览（拖把手时实时显示，与 fillNumbers 共用 computeFillRange，保证所见即所得） */
+const fillPreviewRect = computed(() => {
+  if (!fillDragging.value || !selectionRect.value) return null
+  const range = computeFillRange()
+  if (!range) return null
+  const p = gridToScreen(range.x1, range.y1)
+  return {
+    left: p.px,
+    top: p.py,
+    width: (range.x2 - range.x1 + 1) * CELL,
+    height: (range.y2 - range.y1 + 1) * CELL,
+  }
+})
+
+defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, fillPreviewRect, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell })
 </script>
 
 <template>
@@ -569,7 +650,7 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
           @click="deleteSelected"
         >删除选中</button>
       </div>
-      <span class="text-muted-foreground">左键框选 · 中/右键平移 · 共 {{ seats.size }} 座位</span>
+      <span class="text-muted-foreground">左键框选 · 中/右键平移 · 共 {{ seats.size }} 座位 · 琥珀色 = 编号重复</span>
     </div>
 
     <!-- 画布 -->
@@ -588,14 +669,18 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
         :key="cell.key"
         class="absolute select-none"
         :class="{ 'cursor-pointer': cell.seat }"
-        @click.stop="cell.seat && startEditCell(cell.x, cell.y)"
+        @dblclick.stop="cell.seat && startEditCell(cell.x, cell.y)"
         :style="cell.seat && cell.seat.seat_no != null
           ? {
               left: gridToScreen(cell.x, cell.y).px + 'px',
               top: gridToScreen(cell.x, cell.y).py + 'px',
               width: CELL + 'px', height: CELL + 'px',
-              background: 'linear-gradient(135deg, #45b9b9, #3a9d9d)',
-              boxShadow: '0 2px 6px rgba(69,185,185,0.3)',
+              background: dupSeatNos.has(cell.seat.seat_no)
+                ? 'linear-gradient(135deg, #f59e0b, #d97706)'
+                : 'linear-gradient(135deg, #45b9b9, #3a9d9d)',
+              boxShadow: selected.has(cell.key)
+                ? '0 0 0 2px #0b5d5d inset, 0 2px 8px rgba(69,185,185,0.5)'
+                : '0 2px 6px rgba(69,185,185,0.3)',
               borderRadius: '6px',
             }
           : cell.seat
@@ -636,6 +721,21 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
           height: boxRect.height + 'px',
           background: 'rgba(69,185,185,0.12)',
           border: '2px solid rgba(69,185,185,0.7)',
+        }"
+      />
+
+      <!-- 填充范围预览（拖把手时实时显示目标范围） -->
+      <div
+        v-if="fillPreviewRect"
+        class="pointer-events-none absolute z-40"
+        :style="{
+          left: fillPreviewRect.left + 'px',
+          top: fillPreviewRect.top + 'px',
+          width: fillPreviewRect.width + 'px',
+          height: fillPreviewRect.height + 'px',
+          border: '2px dashed #45b9b9',
+          background: 'rgba(69,185,185,0.07)',
+          borderRadius: '4px',
         }"
       />
 
