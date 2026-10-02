@@ -53,7 +53,7 @@ public class ContestResponse {
     @JsonProperty("is_public")
     private Boolean isPublic;
     @JsonProperty("export_fields")
-    private List<Object> exportFields;
+    private List<String> exportFields;
     @JsonProperty("medal_config")
     private Map<String, Object> medalConfig;
     @JsonProperty("room_ids")
@@ -92,7 +92,12 @@ public class ContestResponse {
         r.warmupStartTime = contest.getWarmupStartTime();
         r.warmupDuration = contest.getWarmupDuration();
         r.isPublic = contest.getIsPublic();
-        r.exportFields = contest.getExportFields() == null ? new ArrayList<>() : contest.getExportFields();
+        r.exportFields = new ArrayList<>();
+        if (contest.getExportFields() != null) {
+            for (Object o : contest.getExportFields()) {
+                r.exportFields.add(o == null ? null : o.toString());
+            }
+        }
         r.medalConfig = contest.getMedalConfig();
         r.createdAt = contest.getCreatedAt();
         r.updatedAt = contest.getUpdatedAt();
