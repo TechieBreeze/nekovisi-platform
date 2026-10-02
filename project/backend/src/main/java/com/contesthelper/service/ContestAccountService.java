@@ -1,5 +1,6 @@
 package com.contesthelper.service;
 
+import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.*;
 import com.contesthelper.repository.*;
 import org.springframework.stereotype.Service;
@@ -98,20 +99,17 @@ public class ContestAccountService {
      *
      * <p>两套独立检测，已有正赛账号但没有热身赛的选手也会补生成热身赛账号。
      *
-     * @return {"generated_count": int, "errors": list[str]}
+     * @return {"generated_count": int, "errors": list[str]} — 业务可恢复错误（部分账号生成失败等）走 errors list
+     * @throws ApiException 404 — 比赛或关联报名表不存在（结构性错误，必须前置抛）
      */
     @Transactional
     public Map<String, Object> generateContestAccounts(Long contestId) {
-        Contest contest = contests.findById(contestId).orElse(null);
-        if (contest == null) {
-            return result(0, List.of("比赛不存在"));
-        }
+        Contest contest = contests.findById(contestId)
+            .orElseThrow(() -> ApiException.notFound("比赛不存在"));
 
         // 获取报名表字段定义（用于提取学校和姓名）
-        RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
-        if (form == null) {
-            return result(0, List.of("关联的报名表不存在"));
-        }
+        RegistrationForm form = forms.findById(contest.getFormId())
+            .orElseThrow(() -> ApiException.notFound("关联的报名表不存在"));
 
         List<Map<String, Object>> formFields = castFieldList(form.getFields());
         List<String> errors = new ArrayList<>();

@@ -376,6 +376,7 @@ public class ContestsController {
     // ==================== Seat Assignment ====================
 
     @PostMapping("/{contestId}/assign-seats")
+    @Transactional
     public Map<String, Object> assignSeats(@PathVariable Long contestId,
                                            @RequestParam(defaultValue = "false") boolean force,
                                            @RequestParam(defaultValue = "random") String mode) {
