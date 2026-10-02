@@ -180,7 +180,6 @@ const columns: DataColumn<ContestListRow>[] = [
   {
     key: 'actions',
     header: '操作',
-    align: 'right',
     className: 'whitespace-nowrap',
     cell: actionCol,
   },

@@ -74,7 +74,7 @@ const navGroups: NavGroup[] = [
     <SidebarNav :collapsed="collapsed" :groups="navGroups" />
     <div class="flex min-w-0 flex-1 flex-col">
       <Topbar :collapsed="collapsed" @toggle-collapsed="collapsed = !collapsed" />
-      <main class="flex-1 min-h-0 overflow-auto">
+      <main data-scroll-main class="flex-1 min-h-0 overflow-auto">
         <div class="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-6 p-6">
           <slot />
         </div>

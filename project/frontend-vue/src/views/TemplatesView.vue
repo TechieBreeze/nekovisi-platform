@@ -167,7 +167,6 @@ const columns = computed<DataColumn<FieldTemplate>[]>(() => [
   {
     key: 'actions',
     header: '操作',
-    align: 'right',
     className: 'whitespace-nowrap',
     cell: (tpl) => {
       // 预设模板只读：不显示编辑/删除（05 §4）

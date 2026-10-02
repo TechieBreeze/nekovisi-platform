@@ -230,6 +230,13 @@ async function handleSubmit() {
                 />
                 <label :for="`room-${room.id}`" class="cursor-pointer text-sm">
                   {{ room.name }}（{{ room.seat_count }} 座）
+                  <span v-if="room.assignable === false && room.assignable_issue" class="ml-1 text-xs text-amber-600 dark:text-amber-400">
+                    · {{ ({
+                      empty: '尚未创建座位',
+                      no_numbers: '座位均未编号',
+                      duplicate_numbers: '存在重复座位编号',
+                    } as Record<string, string>)[room.assignable_issue] || '不可用于分配' }}
+                  </span>
                 </label>
               </div>
             </template>
