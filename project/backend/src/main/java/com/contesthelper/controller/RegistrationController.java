@@ -215,7 +215,8 @@ public class RegistrationController {
         for (RegistrationForm form : all) {
             long count = records.countByFormId(form.getId());
             List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
-            out.add(formToResponse(form, count, sources, null));
+            Map<String, Object> sourceCounts = records.countBySource(form.getId());
+            out.add(formToResponse(form, count, sources, sourceCounts));
         }
         return out;
     }
@@ -248,7 +249,9 @@ public class RegistrationController {
         form.setUpdatedAt(LocalDateTime.now());
         form = forms.save(form);
         long count = records.countByFormId(form.getId());
-        return formToResponse(form, count, null, null);
+        List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
+        Map<String, Object> sourceCounts = records.countBySource(form.getId());
+        return formToResponse(form, count, sources, sourceCounts);
     }
 
     @DeleteMapping("/forms/{formId}")
