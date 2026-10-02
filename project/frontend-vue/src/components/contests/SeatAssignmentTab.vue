@@ -32,6 +32,31 @@ const assignErrors = ref<string[]>([])
 const canAssign = computed(() => props.contest.status === 'preparing' || props.contest.status === 'running')
 const canReassign = computed(() => props.contest.status === 'preparing')
 
+/** 比赛关联的所有机房是否都可分配（assignable=true） */
+const allRoomsAssignable = computed(() => {
+  const rooms = data.value?.rooms ?? []
+  if (rooms.length === 0) return null // 加载中或无机房，不展示警告
+  return rooms.every((r) => r.assignable !== false)
+})
+
+/** 不可分配的机房列表（assignable=false） — 用于内联警告 */
+const blockedRooms = computed(() =>
+  (data.value?.rooms ?? [])
+    .filter((r) => r.assignable === false)
+    .map((r) => ({ name: r.room_name, issue: r.assignable_issue ?? 'unknown' })),
+)
+
+/** 不可分配原因的中文文案（与 RoomCard.assignableIssue 文案一致） */
+function issueLabel(issue: string): string {
+  return (
+    {
+      empty: '尚未创建座位',
+      no_numbers: '座位均未编号',
+      duplicate_numbers: '存在重复座位编号',
+    } as Record<string, string>
+  )[issue] ?? '不可用于分配'
+}
+
 async function load() {
   loading.value = true
   try {
@@ -80,6 +105,27 @@ async function handleAssign(force = false) {
 
 <template>
   <div class="space-y-4">
+    <!-- 机房不可分配警告（持久 banner，对齐 RoomCard.assignableIssue） -->
+    <div
+      v-if="blockedRooms.length > 0"
+      class="rounded-md border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm"
+      role="alert"
+    >
+      <div class="flex items-start gap-2">
+        <span class="font-medium text-amber-700 dark:text-amber-400">
+          有 {{ blockedRooms.length }} 个机房不可用于分配：
+        </span>
+        <ul class="list-disc pl-4 text-amber-700/90 dark:text-amber-300/90 space-y-1">
+          <li v-for="(r, i) in blockedRooms" :key="i">
+            「{{ r.name }}」— {{ issueLabel(r.issue) }}
+          </li>
+        </ul>
+      </div>
+      <p class="mt-2 text-xs text-muted-foreground">
+        请到「机房管理」检查座位与编号后，再到「座位分配」分配。
+      </p>
+    </div>
+
     <!-- 分配错误内联 banner（持久显示，避免 toast 一闪而过被忽略） -->
     <div
       v-if="assignErrors.length > 0"
@@ -115,7 +161,15 @@ async function handleAssign(force = false) {
           ]"
           class="w-32"
         />
-        <Button :disabled="assigning" @click="handleAssign(false)">
+        <Button
+          :disabled="assigning || allRoomsAssignable === false"
+          :title="
+            allRoomsAssignable === false
+              ? '有机房不可用于分配，请先在「机房管理」修复'
+              : '按当前模式分配座位'
+          "
+          @click="handleAssign(false)"
+        >
           {{ assigning ? '分配中...' : '分配座位' }}
         </Button>
       </template>
