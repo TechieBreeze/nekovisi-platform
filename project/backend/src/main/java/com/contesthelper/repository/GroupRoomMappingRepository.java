@@ -14,8 +14,16 @@ import java.util.List;
 @Repository
 public interface GroupRoomMappingRepository extends JpaRepository<GroupRoomMapping, Long> {
     List<GroupRoomMapping> findByContestId(Long contestId);
+
+    /**
+     * 必须 @Modifying(flushAutomatically=true) 让 JPA 先 flush 实体上下文中的 INSERT，
+     * 否则同一事务内 save() 新的 GroupRoomMapping 会被认为撞 unique key。
+     * 用 @Query 显式声明 JPQL（派生 deleteBy* 方法不加 @Modifying 注解不会触发 flush 行为）。
+     */
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
     @Transactional
-    void deleteByContestId(Long contestId);
+    @Query("DELETE FROM GroupRoomMapping g WHERE g.contestId = :contestId")
+    void deleteByContestId(@Param("contestId") Long contestId);
 
     @Modifying
     @Transactional
