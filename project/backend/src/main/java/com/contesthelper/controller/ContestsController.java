@@ -13,6 +13,7 @@ import org.springframework.transaction.annotation.Transactional;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URLEncoder;
+import java.util.stream.Collectors;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -398,16 +399,37 @@ public class ContestsController {
         for (ContestRoom cr : contestRooms.findByContestId(contestId)) {
             contestRoomIds.add(cr.getRoomId());
         }
+
+        // N+1 修复：批量查所有 seat/room/registration（避免 N×3 次 findById）
+        Set<Long> seatIds = new HashSet<>();
+        Set<Long> regIds = new HashSet<>();
+        for (SeatAssignment a : assignments) {
+            if (a.getSeatId() != null) seatIds.add(a.getSeatId());
+            if (a.getRegistrationId() != null) regIds.add(a.getRegistrationId());
+        }
+        Map<Long, Seat> seatMap = seatIds.isEmpty() ? Map.of()
+            : seats.findAllById(seatIds).stream().collect(Collectors.toMap(Seat::getId, s -> s));
+        Map<Long, Registration> regMap = regIds.isEmpty() ? Map.of()
+            : registrations.findAllById(regIds).stream().collect(Collectors.toMap(Registration::getId, r -> r));
+        // 补充：contest_rooms 关联的房间也需要单独查（不在 assignment 中）
+        Set<Long> allRoomIds = new HashSet<>(contestRoomIds);
+        allRoomIds.addAll(
+            seatMap.values().stream().map(Seat::getRoomId).distinct().toList()
+        );
+        Map<Long, Room> roomMap = allRoomIds.isEmpty() ? Map.of()
+            : rooms.findAllById(allRoomIds).stream()
+                .collect(Collectors.toMap(Room::getId, r -> r));
+
         Map<Long, List<Map<String, Object>>> roomGroups = new LinkedHashMap<>();
         for (SeatAssignment a : assignments) {
             if (a.getSeatId() == null) continue;
-            Seat seat = seats.findById(a.getSeatId()).orElse(null);
+            Seat seat = seatMap.get(a.getSeatId());
             if (seat == null) continue;
-            Room room = rooms.findById(seat.getRoomId()).orElse(null);
+            Room room = roomMap.get(seat.getRoomId());
             if (room == null) continue;
             Map<String, Object> regData = new LinkedHashMap<>();
             if (a.getRegistrationId() != null) {
-                Registration reg = registrations.findById(a.getRegistrationId()).orElse(null);
+                Registration reg = regMap.get(a.getRegistrationId());
                 if (reg != null) {
                     regData = new LinkedHashMap<>(reg.getData());
                     regData.put("__source__", reg.getSource());
@@ -423,9 +445,10 @@ public class ContestsController {
             item.put("registration_data", regData);
             roomGroups.computeIfAbsent(room.getId(), k -> new ArrayList<>()).add(item);
         }
+
         List<Map<String, Object>> roomsResponse = new ArrayList<>();
         for (Long roomId : contestRoomIds) {
-            Room room = rooms.findById(roomId).orElse(null);
+            Room room = roomMap.get(roomId);
             if (room == null) continue;
             List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
             long totalSeats = roomSeats.size();
@@ -436,8 +459,7 @@ public class ContestsController {
             rg.put("total_seats", totalSeats);
             rg.put("assigned_count", groupAssignments.size());
             rg.put("assignments", groupAssignments);
-            // 携带机房可用性元信息（与 RoomResponse.assignable 同源）— 前端可在 SeatAssignmentTab
-            // 用此禁用「分配座位」按钮 + 显示琥珀色徽章，避免用户提交后才发现机房不可分配
+            // 机房可用性元信息（与 RoomResponse.assignable 同源）
             // 注意：numbered_count/has_duplicate_numbers 与 seatCount/totalSeats 重复，且前端
             // 当前不消费，故不输出（如果以后 RoomAccordion 需要详细统计可再加回）
             SeatAvailabilityCalculator.AvailabilityResult av = SeatAvailabilityCalculator.compute(roomSeats);
