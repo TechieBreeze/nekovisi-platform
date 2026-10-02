@@ -27,6 +27,7 @@ const assigning = ref(false)
 const mode = ref('sequential')
 const reassignOpen = ref(false)
 const sourceGroups = ref<Record<string, string>>({})
+const assignErrors = ref<string[]>([])
 
 const canAssign = computed(() => props.contest.status === 'preparing' || props.contest.status === 'running')
 const canReassign = computed(() => props.contest.status === 'preparing')
@@ -51,6 +52,7 @@ onMounted(load)
 
 async function handleAssign(force = false) {
   assigning.value = true
+  assignErrors.value = []
   try {
     const result = await assignSeats(props.contestId, { force, mode: mode.value })
     if (force) {
@@ -61,7 +63,10 @@ async function handleAssign(force = false) {
     } else if (result.errors.length === 0) {
       toast.info('没有需要分配的选手')
     }
-    result.errors.forEach((err) => toast.error(err))
+    // 业务错误内联展示（持久 banner），不只 toast 防止一闪而过被忽略
+    if (result.errors.length > 0) {
+      assignErrors.value = result.errors
+    }
     await load()
     emit('updated')
   } catch (err) {
@@ -75,6 +80,30 @@ async function handleAssign(force = false) {
 
 <template>
   <div class="space-y-4">
+    <!-- 分配错误内联 banner（持久显示，避免 toast 一闪而过被忽略） -->
+    <div
+      v-if="assignErrors.length > 0"
+      class="rounded-md border border-destructive/50 bg-destructive/10 px-4 py-3 text-sm"
+      role="alert"
+    >
+      <div class="flex items-start gap-2">
+        <span class="text-destructive font-medium">分配失败：</span>
+        <ul class="list-disc pl-4 space-y-1 text-destructive/90">
+          <li v-for="(err, i) in assignErrors" :key="i">{{ err }}</li>
+        </ul>
+      </div>
+      <p class="mt-2 text-xs text-muted-foreground">
+        请到「概览」tab 配置组别-机房映射后再试。
+      </p>
+      <button
+        type="button"
+        class="mt-2 text-xs underline text-muted-foreground hover:text-foreground"
+        @click="assignErrors = []"
+      >
+        收起
+      </button>
+    </div>
+
     <!-- 操作行 -->
     <div class="flex flex-wrap items-center gap-3">
       <template v-if="canAssign">
