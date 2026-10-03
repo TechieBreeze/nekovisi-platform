@@ -93,7 +93,9 @@ async function handleAssign(force = false) {
       emit('updated', fresh)
     } catch {
       // n4 修复：catch 块不要 emit props.contest（旧数据）— 父级维持原状态
-      // 让用户从 toast 看到"分配成功但状态拉取失败"，手动刷新即可
+      // 但分配本身已成功，必须给用户反馈：否则用户完全感知不到这次 fetch 失败，
+      // 看到的还是旧数据，会以为"分配没生效"而重复点。
+      toast.warning('分配成功，但刷新比赛详情失败，请刷新页面查看最新座位')
     }
   } catch (err) {
     toast.error(`${force ? '重新分配' : '分配'}失败：${(err as Error).message}`)

@@ -125,6 +125,12 @@ public class ContestAccountPushController {
         boolean started = pushTaskService.startCleanupTask(contestId);
         PushTaskService.CleanupTaskStatus task = pushTaskService.getCleanupStatus(contestId);
         Map<String, Object> out = new LinkedHashMap<>();
+        // started 必须显式返回：status 字段单独看有歧义 ——
+        // 上一次 cleanup 已 completed 时，getCleanupStatus 拿到的仍是那个旧 task，
+        // 这次 startCleanupTask 返回 false（没启动新任务），但 status 依然显示
+        // 'completed'。调用方（含 E2E）无法区分"刚清理完"和"这次什么都没做"，
+        // 会把"没启动"误读成"已清理干净"。
+        out.put("started", started);
         out.put("status", task.getStatus());
         out.put("deleted", task.getDeleted());
         out.put("failed", task.getFailed());

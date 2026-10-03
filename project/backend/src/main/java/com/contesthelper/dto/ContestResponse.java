@@ -95,7 +95,7 @@ public class ContestResponse {
         r.exportFields = new ArrayList<>();
         if (contest.getExportFields() != null) {
             for (Object o : contest.getExportFields()) {
-                r.exportFields.add(o == null ? null : o.toString());
+                r.exportFields.add(exportFieldToString(o));
             }
         }
         r.medalConfig = contest.getMedalConfig();
@@ -108,5 +108,28 @@ public class ContestResponse {
         r.assignedCount = 0L;
         r.accountCount = 0L;
         return r;
+    }
+
+    /**
+     * exportFields 元素转字符串。
+     *
+     * <p>实体侧是 {@code List<Object>}（JSON 列），DTO 侧是 {@code List<String>}，前端
+     * 按 {@code string[]} 消费。原实现直接 {@code o.toString()}，对嵌套结构会拍平成
+     * {@code "{type=school}"} 这种 Java Map 语法 —— 不是合法 JSON、也不是前端能用的
+     * 字段名，下游导出只会拿到一个诡异字符串，而且**没有任何报错**。
+     *
+     * <p>所以这里对非标量（Map / Collection / 数组）显式抛异常：脏数据要炸在写入侧，
+     * 不能靠 toString 蒙混过关一路传到导出文件。标量（数字/布尔/字符串）行为不变。
+     */
+    private static String exportFieldToString(Object o) {
+        if (o == null) {
+            return null;
+        }
+        if (o instanceof Map || o instanceof Iterable || o.getClass().isArray()) {
+            throw new IllegalArgumentException(
+                    "exportFields 只接受字符串/数字/布尔等标量，收到嵌套结构："
+                            + o.getClass().getSimpleName() + " → " + o);
+        }
+        return o.toString();
     }
 }

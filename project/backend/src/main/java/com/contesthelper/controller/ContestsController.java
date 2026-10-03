@@ -180,6 +180,15 @@ public class ContestsController {
     // 同步 OJ 的远程 HTTP 必须在事务外（Round 4 B5）。
     public ContestResponse createContest(@Valid @RequestBody ContestCreate data) {
         // 校验 form 存在
+        // form_id 缺失（null）必须先挡掉：forms.existsById(null) 会让 Hibernate 抛
+        // "The given id must not be null"（InvalidDataAccessApiUsageException），
+        // 被 GlobalExceptionHandler 兜成 **HTTP 500**。实测：POST /api/contests
+        // 不传 form_id 稳定 500。
+        // 语义上这是客户端漏传字段，应回 400 + 可操作提示，不能算服务端错误
+        // （plan 第十二章 12.2「API 返回 500 但语义是客户端错误」= P0）。
+        if (data.getFormId() == null) {
+            throw ApiException.badRequest("form_id 不能为空：必须关联一张报名表");
+        }
         if (!forms.existsById(data.getFormId())) {
             throw ApiException.badRequest("关联的报名表不存在");
         }

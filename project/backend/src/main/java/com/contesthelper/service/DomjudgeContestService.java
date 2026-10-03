@@ -31,6 +31,13 @@ public class DomjudgeContestService {
 
     private static final DateTimeFormatter DJ_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
     private static final DateTimeFormatter WEB_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
+    /**
+     * 无时区输入的固定解释时区 —— 刻意不用 ZoneId.systemDefault()。
+     * 集训赛场景下前端传的就是 Asia/Shanghai 墙钟时间；若依赖 JVM 默认时区，
+     * 容器 TZ 一变（如迁到 UTC 机房），同一场比赛推给 DJ 的时间会整体偏移，
+     * 且没有任何报错。
+     */
+    private static final ZoneId SHANGHAI = ZoneId.of("Asia/Shanghai");
 
     private final DomjudgeClient domjudge;
     private final DomjudgeWebClientFactory webClientFactory;
@@ -74,14 +81,23 @@ public class DomjudgeContestService {
                 OffsetDateTime dt = OffsetDateTime.parse(s);
                 return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + dt.getOffset().getId();
             } catch (DateTimeParseException e1) {
-                // 无时区的本地时间 — 视为系统时区（Asia/Shanghai by default via -Duser.timezone）
+                // 无时区的本地时间。后端契约：前端传的时间就是 Asia/Shanghai 墙钟时间
+                // （东华集训赛场景），不以 JVM systemDefault 为准 —— 容器 TZ 一变，
+                // 同一场比赛推给 DJ 的时间就会整体偏移。
                 LocalDateTime dt = LocalDateTime.parse(s);
-                ZonedDateTime zdt = dt.atZone(ZoneId.systemDefault());
+                ZonedDateTime zdt = dt.atZone(SHANGHAI);
                 // Round 9 fix：DJ API 9.0 拒无 tz 的 start_time，必须带 +08:00
-                String tz = web ? " " + zdt.getZone().getId() : zdt.getOffset().getId();
+                String tz = web ? " " + SHANGHAI.getId() : zdt.getOffset().getId();
                 return (web ? WEB_TIME : DJ_TIME).format(zdt) + tz;
             }
+        } catch (DateTimeParseException e) {
+            // 输入根本不是 ISO 时间（如 "tomorrow 9am"）。原样返回会让 DJ 收下一个
+            // 假时间字符串并报 400，而调用方拿到的 error 完全指不出真因。
+            // 至少留痕：让"backend 知道但没报"变成"backend 知道且可查"。
+            log.warn("[DOMjudge] 时间格式无法解析，原样透传：input={}", isoStr);
+            return isoStr;
         } catch (Exception e) {
+            log.error("[DOMjudge] 时间格式化异常，原样透传：input={}", isoStr, e);
             return isoStr;
         }
     }
