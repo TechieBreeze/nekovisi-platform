@@ -126,12 +126,11 @@ async function run() {
     method: 'POST',
   })
   const genData = await genRes.json().catch(() => ({}))
-  log('generate-accounts', genRes.ok, `errors=${genData.errors?.length || 0} count=${genData.count || 0}`)
-  // 只断言 HTTP 200 会漏"报 success 但实际没生成账号"这类 bug（Round 8 BUG 家族）：
-  // 字段名 generated_count，contest+warmup 两类账号。
+  // 只断言 HTTP 200 会漏"报 success 但实际没生成账号"这类 bug（Round 8 BUG 家族）。
+  // 字段名是 generated_count（不是 count —— 旧断言读错字段，永远显示 0）。
   const genCount = genData.generated_count ?? 0
   log('generate-accounts 生成了账号', genRes.ok && genCount > 0,
-    `generated_count=${genCount}`)
+    `generated_count=${genCount} errors=${genData.errors?.length || 0}`)
 
   // 5. push-to-oj → 轮询 push-status 直到 completed
   // 旧版只读一次 push-status 就断言 'status' in psData —— 异步任务初始就是
@@ -146,16 +145,22 @@ async function run() {
     `status=${poll.status} success=${poll.success} failed=${poll.failed}`)
   log('push 无失败账号', poll.failed === 0 && Array.isArray(poll.errors) && poll.errors.length === 0,
     `success=${poll.success} failed=${poll.failed} errors=${JSON.stringify(poll.errors || [])}`)
-  log('push success+failed == total', (poll.success + poll.failed) === poll.total,
-    `${poll.success}+${poll.failed} vs total=${poll.total}`)
+  // 不能断言 success+failed==total：PushTaskService 就是 setTotal(success+failed)，
+  // 恒真，"什么都没推"(0/0/0) 也会通过。必须断 total>0 且 success===total。
+  log('push 全部成功且确有推送', poll.total > 0 && poll.success === poll.total,
+    `success=${poll.success} total=${poll.total}`)
 
   // 6. verify-push → 真调本地DJ GET
   const verRes = await authFetch(`${BASE}/api/contests/${contestId}/verify-push?account_type=contest`)
   const verData = await verRes.json()
-  log('verify-push returns issues array', verRes.ok && Array.isArray(verData.issues), `keys=${Object.keys(verData).join(',')}`)
-  // 防幻影推送：本地 success 必须等于 DJ 端实际 team 数（Round 8 D2 回归断言）
-  log('verify-push 无不一致账号', verRes.ok && (verData.issues || []).length === 0,
-    `consistent=${verData.consistent} issues=${(verData.issues || []).length}`)
+  // PushVerifyService 只查 push_status='pushed' 的账号；一个都没推时返回
+  // total_checked=0 / issues=[] —— "issues 为空" 恒真。必须先断 total_checked>0。
+  log('verify-push 检查了已推账号', verRes.ok && verData.total_checked > 0,
+    `total_checked=${verData.total_checked}`)
+  // 防幻影推送：DJ 端必须与本地一致（Round 8 D2 回归断言）
+  log('verify-push 全部一致', verRes.ok && verData.total_checked > 0
+      && verData.consistent === verData.total_checked && (verData.issues || []).length === 0,
+    `consistent=${verData.consistent}/${verData.total_checked} issues=${(verData.issues || []).length}`)
 
   // 7. archive (状态机：preparing → running → finished → archived)
   const step1 = await authFetch(`${BASE}/api/contests/${contestId}/status`, {
@@ -171,13 +176,24 @@ async function run() {
     body: JSON.stringify({ status: 'archived' }),
   })
   const step3Data = await step3.json().catch(() => ({}))
-  log('state machine: preparing→running→finished→archived', step1.ok && step2.ok && step3.ok && step3Data.status === 'archived', `final=${step3Data.status}`)
+  // 有 OJ 实体时 updateContestStatus 会置为中间态 archiving 并**自行启动** cleanup，
+  // 不会直接到 archived。所以不能只断 === 'archived'。
+  log('state machine: preparing→running→finished→(archiving|archived)',
+    step1.ok && step2.ok && step3.ok && ['archiving', 'archived'].includes(step3Data.status),
+    `after-archive=${step3Data.status}`)
 
-  // 8. cleanup → 真调 mock DJ DELETE
+  // 8. cleanup：归档若走 archiving 分支，cleanup 已由状态机启动，
+  // 这里再调会撞 startCleanupTask 的 "already running"。轮询等它自然结束。
+  const csPre = await waitForStatus(authFetch, `${BASE}/api/contests/${contestId}/cleanup-status`,
+    (d) => d && (d.status === 'completed' || d.status === 'failed'), 60)
+  log('归档触发的 cleanup 已完成', csPre && csPre.status === 'completed',
+    `status=${csPre && csPre.status} deleted=${csPre && csPre.deleted}`)
+
+  // 再显式调一次 cleanup 验证幂等（已清理过应 no-op，不报错）
   const cleanupRes = await authFetch(`${BASE}/api/contests/${contestId}/cleanup`, {
     method: 'POST',
   })
-  const cleanupData = await cleanupRes.json()
+  const cleanupData = await cleanupRes.json().catch(() => ({}))
   // m4 修复后字段：必须有 status/deleted/failed；不应有 ok/message。
   // 注意：不能只用 `'status' in cleanupData` —— cleanupContest 即使出错也会返回
   // 这些键（status=null），"键存在"不等于"清理真的启动了"。必须断值非空且非 idle。

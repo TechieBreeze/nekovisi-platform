@@ -20,12 +20,14 @@ import { URL } from 'node:url'
 const PORT = 18080
 
 const state = {
-  contests: new Map(),  // id -> {id, name, start_time, duration}
-  users: new Map(),     // id -> {id, username, password, role, contest_id}
-  teams: new Map(),     // id -> {id, name, contest_id, user_ids[]}
+  contests: new Map(),      // id -> {id, name, start_time, duration}
+  users: new Map(),         // id -> {id, username, password, role, contest_id}
+  teams: new Map(),         // id -> {id, name, contest_id, user_ids[]}
+  organizations: new Map(), // id -> {id, affilid, name}  （verify-push 会读）
   nextContestId: 1,
   nextUserId: 1,
   nextTeamId: 1,
+  nextOrgId: 1,
 }
 
 function jsonResponse(res, status, body) {
@@ -115,6 +117,21 @@ const server = http.createServer(async (req, res) => {
   if (teamMatch && method === 'DELETE') {
     state.teams.delete(teamMatch[1])
     return jsonResponse(res, 204, {})
+  }
+
+  // /api/v4/organizations
+  // PushVerifyService.verifyPushStatus 会同时 GET teams + users + organizations，
+  // 任一非 200 就走 errorResult() 返回带 1 条 issue 的结果 → E2E 断言 issues 为空必红。
+  // 该路由是 mock fallback 改 404 后必须补的（否则等于把 E2E 改坏）。
+  if (path === '/api/v4/organizations' && method === 'GET') {
+    return jsonResponse(res, 200, Array.from(state.organizations.values()))
+  }
+  if (path === '/api/v4/organizations' && method === 'POST') {
+    const body = await readBody(req)
+    const id = state.nextOrgId++
+    const org = { id: String(id), affilid: id, ...body }
+    state.organizations.set(String(id), org)
+    return jsonResponse(res, 200, org)
   }
 
   // Fallback：未注册的路径必须显式失败。
