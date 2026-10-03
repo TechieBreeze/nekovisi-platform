@@ -559,6 +559,12 @@ public class ContestsController {
         List<String> errors = new ArrayList<>();
         results.put("errors", errors);
 
+        // 本次同步是否真的拿到了新的 OJ id —— 用局部变量记录，
+        // 不能用 contest.getOjContestId() 判断：那是实体上的值，
+        // 同步全部失败时读到的仍是数据库里的旧值，会白白多发一次写库。
+        boolean syncedContest = false;
+        boolean syncedWarmup = false;
+
         if (contest.getStartTime() != null && contest.getDuration() != null) {
             Map<String, Object> contestData = domjudgeContestService.buildContestJson(contest, "contest");
             Map<String, Object> result = domjudgeContestService.createOrUpdateDomjudgeContest(ojConfig, contestData);
@@ -566,6 +572,7 @@ public class ContestsController {
                 contest.setOjContestId(String.valueOf(result.get("contest_id")));
                 results.put("contest", result.get("contest_id"));
                 applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                syncedContest = true;
             } else {
                 errors.add("正赛: " + result.get("error"));
             }
@@ -577,15 +584,19 @@ public class ContestsController {
                 contest.setOjWarmupId(String.valueOf(result.get("contest_id")));
                 results.put("warmup", result.get("contest_id"));
                 applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                syncedWarmup = true;
             } else {
                 errors.add("热身赛: " + result.get("error"));
             }
         }
-        // 短事务提交 oj_contest_id / oj_warmup_id —— 只包这一行写库
-        if (contest.getOjContestId() != null || contest.getOjWarmupId() != null) {
-            final Contest toSave = contest;
+        // 定向 UPDATE：只写 oj_contest_id / oj_warmup_id 两列。
+        // 不能用 contests.save(contest) —— Contest 无 @DynamicUpdate，merge 是全列
+        // UPDATE，会把远程 HTTP 期间（最长 30s）的并发修改（改名/改时间/改状态）
+        // 用旧快照覆盖回去。定向 UPDATE 无论快照多旧都只碰这两列。
+        if (syncedContest || syncedWarmup) {
             transactionTemplate.execute(tx -> {
-                contests.save(toSave);
+                contests.updateOjIds(contest.getId(), contest.getOjContestId(),
+                        contest.getOjWarmupId(), LocalDateTime.now());
                 return null;
             });
         }

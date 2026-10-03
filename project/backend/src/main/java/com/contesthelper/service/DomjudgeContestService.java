@@ -127,9 +127,20 @@ public class DomjudgeContestService {
                 log.warn("[DOMjudge] 创建比赛被拒绝 contestId={} {}", contestId, detail);
                 return Map.of("ok", false, "error", detail);
             }
-            String detail = "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200);
-            log.error("[DOMjudge] 创建比赛服务端异常 contestId={} {}", contestId, detail);
-            return Map.of("ok", false, "error", detail);
+            if (resp.statusCode() >= 500) {
+                // 5xx：完整响应体可能含 DJ 内部路径/堆栈/DB 片段，只进日志不外泄。
+                // 对外给通用文案 —— errors[] 会经 create-oj-contests 直接返回给前端。
+                log.error("[DOMjudge] 创建比赛服务端异常 contestId={} HTTP {} body={}",
+                        contestId, resp.statusCode(), truncate(resp.body(), 500));
+                return Map.of("ok", false, "error",
+                        "DOMjudge 服务端错误（HTTP " + resp.statusCode() + "），详见后端日志");
+            }
+            // 3xx / 其他非预期状态码：HttpClient 只自动跟随 301/302/303/307/308，
+            // 300/304/305/306 会落到这里，报"非预期状态码"比"服务端异常"准确。
+            log.warn("[DOMjudge] 创建比赛返回非预期状态码 contestId={} HTTP {}",
+                    contestId, resp.statusCode());
+            return Map.of("ok", false, "error",
+                    "DOMjudge 返回非预期状态码 HTTP " + resp.statusCode() + "，详见后端日志");
         } catch (java.net.http.HttpTimeoutException e) {
             // 超时是运维问题（DJ 慢/不可达），不重试但必须留痕，否则表现为"同步没反应"
             log.error("[DOMjudge] 创建比赛超时 contestId={} timeout=30s", contestId, e);
