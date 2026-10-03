@@ -6,39 +6,46 @@
 |---|---|---|
 | `e2e-seat-editor.mjs` | 机房座位编辑器（RoomsView）框选/拖拽/编号/删除 | ✅ 9/9 |
 | `e2e-seat-handle.mjs` | 座位编号把手填充 | ✅ 16/16 |
-| `e2e-contest-lifecycle.mjs` | 比赛全生命周期：建比赛 → 同步 DJ → 生成账号 → 推送 → 验证 → 归档 → 清理 | ✅ 10/10 |
-| `mock/mock-domjudge.mjs` | Mock DOMjudge HTTP server（绕开真实 DJ 401） | standalone |
+| `e2e-contest-lifecycle.mjs` | 比赛全生命周期：建比赛 → 同步 DJ → 生成账号 → 推送 → 验证 → 归档 → 清理（真 DJ 9.0） | ✅ 10/10 |
+| `mock/mock-domjudge.mjs` | Mock DOMjudge HTTP server（备用，已不需） | standalone |
 
 **总 E2E：35/35 通过**
 
 ## e2e-contest-lifecycle.mjs 设计
 
-### 为什么需要 mock DJ
+### OJ 配置
 
-真实 DOMjudge 容器 (`dj-domserver`) 在跑，但 **admin 密码未知**（生成时 `data/passwords/initial_admin_password.secret` 里是初始密码，admin 登录后必然已改过）。从 `localhost:12345/api/v4/` 任何账号都返回 401。
+- **OJ config id=4** "本地DOMjudge"，`base_url=http://172.18.0.1:12345`，`username=admin`，`password=TestAdmin2026`
+- 容器内 gateway `172.18.0.1:18080` → host → `dj-domserver:12345`
+- **真 DJ 9.0 API**（不是 mock）
 
-### 解决思路
+### Round 9 修复
 
-- 在 host 启 `mock/mock-domjudge.mjs`（HTTP server，监听 18080）
-- 创建专用 OJ config `mock-dj-for-e2e`，base_url 指向 `http://172.18.0.1:18080`（容器内 gateway）
-- 容器内 `nekovisi-backend` 通过 `172.18.0.1:18080` → host 18080 → mock DJ
-- Mock DJ 接受任意 username/password，内存存 contests/users/teams
+**Bug**：后端 `DomjudgeContestService.formatTimeForDj` 输入无时区字符串（如 `"2026-12-01 09:00:00"`）时输出 `2026-12-01T09:00:00` 无 tz 后缀，DJ API 9.0 报 400 `Can not parse start_time`。
+
+**Fix**：无时区时按系统时区（Asia/Shanghai）解析 + 追加 offset 后缀（`+08:00`）。
+
+**Test**：`DomjudgeContestServiceFormatTimeTest` 10 用例覆盖：
+- naive local time → 加 +08:00
+- ISO T 但无 tz → 加 +08:00
+- ISO Z → +00:00
+- 已有 +08:00 → 保留
+- 紧凑 +0800 → 加冒号 +08:00
+- null/blank → null
+- invalid → 原值 fallback
+- web 格式带 zone name
 
 ### 跑法
 
 ```bash
-# 终端 1
-cd docs/测试/2026-09-28-端测-比赛全生命周期E2E/mock
-node mock-domjudge.mjs
-
-# 终端 2
+# 不需要 mock DJ 了，直接跑
 cd ~/projects/nekovisi-platform
 node "docs/测试/2026-09-28-端测-比赛全生命周期E2E/e2e-contest-lifecycle.mjs"
 ```
 
 ### 端到端覆盖
 
-| 端点 | 真实调用 | Mock DJ 调用 |
+| 端点 | 真实调用 | DJ 调用 |
 |---|---|---|
 | `POST /api/contests/` | ✅ | — |
 | `POST /api/contests/{id}/create-oj-contests` | ✅ | ✅ `POST /api/v4/contests` |
@@ -60,11 +67,12 @@ node "docs/测试/2026-09-28-端测-比赛全生命周期E2E/e2e-contest-lifecyc
 
 ### 已知限制
 
-- Mock DJ 不会真正校验 OAuth / 角色权限 — 只测 push 链路完整性
-- 不验证 generate-accounts 的账号是否真的能在 DJ 端登录（那需要 DJ auth）
-- 不测 PushTaskService 后台异步（异步任务用轮询 push-status 覆盖）
+- Mock DJ 不需要了（已用真 DJ）
+- DJ admin 凭据需要手动设置（详见 docs/操作/2026-10-03-domjudge-admin-reset.md）
 
 ### 历史
 
-- 2026-10-03 Round 8 创建（基于用户提醒"oj的配置都没通你怎么做的e2e测试"）
+- 2026-10-03 Round 9：换成真 DJ 9.0，修复 start_time tz 格式 bug
+- 2026-10-03 Round 8 P2-4 创建（基于用户提醒"oj的配置都没通你怎么做的e2e测试"）
 - 修复：先误用 `accounts/generate` 路径，应为 `generate-accounts`；先误以为有 `push-to-oj` 端点，实际只有 `create-oj-contests`
+- 2026-10-03 Round 9 升级：mock → 真 DJ 9.0

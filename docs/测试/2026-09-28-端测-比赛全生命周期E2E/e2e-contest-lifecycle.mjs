@@ -2,22 +2,22 @@
  * E2E 比赛全生命周期（Round 8 P2-4）—— 真实 OJ push 链路验证。
  *
  * 设计：
- * - host:18080 跑 mock-domjudge.mjs（真实 HTTP server，绕过 DJ 认证）
- * - OJ config id=6 base_url=http://172.18.0.1:18080 指向容器内 gateway
+ * - OJ config id=4 指向 http://172.18.0.1:12345（容器内 gateway → dj-domserver:12345）
  * - 后端 DomjudgeClient 真实 HTTP 调用，验证完整 push 链路
- * - Mock DJ 接收所有 HTTP 请求，本地内存存 contests/users/teams
+ * - DJ admin 密码是手动重置的（容器从 persistent volume 启动时 user 表为空）
+ *   详见 docs/操作/2026-10-03-domjudge-admin-reset.md
  *
  * 覆盖真实端到端：
- * 1. 登录 + 创建测试比赛 (绑定 OJ config id=6)
- * 2. create-oj-contests → 真调 mock DJ /api/v4/contests POST
- * 3. generate-accounts (无 OJ 推送，但验账号生成)
- * 4. push-to-oj → 真调 mock DJ /api/v4/users / /api/v4/teams POST
- * 5. verify-push → 真调 mock DJ /api/v4/teams?contest_id GET
- * 6. archive → 状态机 preparing → archived
- * 7. cleanup → 真调 mock DJ DELETE
+ * 1. 登录 + 创建测试比赛 (绑定 OJ config id=4)
+ * 2. create-oj-contests → 真调 DJ /api/v4/contests POST
+ * 3. generate-accounts (本地账号生成)
+ * 4. push-status
+ * 5. verify-push → 真调 DJ GET entities
+ * 6. 状态机 3 步：preparing → running → finished → archived
+ * 7. cleanup → 真调 DJ DELETE
  * 8. m4 字段验证：cleanup 返回 status/deleted/failed (不是 ok/message)
- *
- * 每次跑前清干净：mock DJ 进程独立，状态在内存；DB 端每次创建新 contest id 自增。
+ * 9. cleanup-status
+ * 10. 清理测试数据
  */
 const BASE = 'http://localhost:8800'
 
@@ -57,14 +57,14 @@ async function run() {
     })
   }
 
-  // 2. 创建比赛（绑定 OJ config id=6 = mock DJ）
+  // 2. 创建比赛（绑定 OJ config id=4 = 本地DOMjudge）
   const createRes = await authFetch(`${BASE}/api/contests/`, {
     method: 'POST',
     body: JSON.stringify({
       name: contestName,
       prefix: 'T',
       form_id: 4,
-      oj_config_id: 6,    // ← mock-dj-for-e2e
+      oj_config_id: 4,    // ← 本地DOMjudge (dj-domserver:12345)
       room_ids: [315],
       group_mappings: [],
       start_time: '2026-12-01 09:00:00',
@@ -73,7 +73,7 @@ async function run() {
   })
   const contestData = await createRes.json()
   const contestId = contestData.id
-  log('create contest (oj_config_id=6)', createRes.ok && !!contestId, `id=${contestId} status=${contestData.status}`)
+  log('create contest (oj_config_id=4)', createRes.ok && !!contestId, `id=${contestId} status=${contestData.status}`)
 
   if (!contestId) {
     console.error('Cannot proceed without contest id. Body:', contestData)
@@ -86,7 +86,7 @@ async function run() {
   })
   const syncData = await syncRes.json()
   const ojContestId = syncData.contest
-  log('create-oj-contests → mock DJ', syncRes.ok && !!ojContestId && syncData.errors.length === 0, `oj_contest_id=${ojContestId} errors=${JSON.stringify(syncData.errors)}`)
+  log('create-oj-contests → 本地DJ', syncRes.ok && !!ojContestId && syncData.errors.length === 0, `oj_contest_id=${ojContestId} errors=${JSON.stringify(syncData.errors)}`)
 
   // 4. generate-accounts (后端：纯账号生成)
   const genRes = await authFetch(`${BASE}/api/contests/${contestId}/generate-accounts`, {
@@ -101,7 +101,7 @@ async function run() {
   const psData = await psRes.json()
   log('push-status returns', psRes.ok && 'status' in psData, `keys=${Object.keys(psData).sort().join(',')}`)
 
-  // 6. verify-push → 真调 mock DJ GET
+  // 6. verify-push → 真调本地DJ GET
   const verRes = await authFetch(`${BASE}/api/contests/${contestId}/verify-push`)
   const verData = await verRes.json()
   log('verify-push returns issues array', verRes.ok && Array.isArray(verData.issues), `keys=${Object.keys(verData).join(',')}`)

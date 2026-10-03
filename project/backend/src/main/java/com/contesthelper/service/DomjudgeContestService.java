@@ -70,9 +70,12 @@ public class DomjudgeContestService {
                 OffsetDateTime dt = OffsetDateTime.parse(s);
                 return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + dt.getOffset().getId();
             } catch (DateTimeParseException e1) {
-                // 无时区的本地时间
+                // 无时区的本地时间 — 视为系统时区（Asia/Shanghai by default via -Duser.timezone）
                 LocalDateTime dt = LocalDateTime.parse(s);
-                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt);
+                ZonedDateTime zdt = dt.atZone(ZoneId.systemDefault());
+                // Round 9 fix：DJ API 9.0 拒无 tz 的 start_time，必须带 +08:00
+                String tz = web ? " " + zdt.getZone().getId() : zdt.getOffset().getId();
+                return (web ? WEB_TIME : DJ_TIME).format(zdt) + tz;
             }
         } catch (Exception e) {
             return isoStr;
