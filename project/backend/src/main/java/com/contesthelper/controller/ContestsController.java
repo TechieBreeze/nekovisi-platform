@@ -199,6 +199,12 @@ public class ContestsController {
                 throw ApiException.badRequest("机房 ID " + missing + " 不存在");
             }
         }
+        // 校验 oj_config_id 存在：之前不校验，绑一个不存在的 id 建赛会 200 成功，
+        // 之后每次同步才发现「OJ 配置不存在」——错误被推迟到很后面才暴露。
+        // 实测：oj_config_id=999997 建赛返回 200（ADV14）。
+        if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
+            throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
+        }
         LocalDateTime now = LocalDateTime.now();
         Contest contest = new Contest();
         contest.setName(data.getName());
@@ -284,6 +290,10 @@ public class ContestsController {
                     || data.getOjConfigId() != null || data.getPasswordLength() != null) {
                 throw ApiException.badRequest("已结束/归档的比赛不允许修改基本信息");
             }
+        }
+        // 与 createContest 同样校验 oj_config_id 存在（ADV14 同源）
+        if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
+            throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
         }
         if (data.getName() != null) contest.setName(data.getName());
         if (data.getPrefix() != null) contest.setPrefix(data.getPrefix());
@@ -554,6 +564,16 @@ public class ContestsController {
     // 加事务会长时间持有连接。且它由 create-oj-contests / createContest 内部自调用，
     // 自调用本就绕过 Spring 代理，@Transactional 本就是空标注（Round 4 B5 复发点）。
     public Map<String, Object> syncContestToOj(Contest contest) {
+        // findById(null) 会抛 Hibernate 的 InvalidDataAccessApiUsageException → 500。
+        // 未关联 OJ 的比赛是正常业务状态（建比赛时可以不选 OJ），必须当"没有配置"
+        // 处理而不是让它炸在持久层。
+        if (contest.getOjConfigId() == null) {
+            Map<String, Object> noOj = new LinkedHashMap<>();
+            noOj.put("contest", null);
+            noOj.put("warmup", null);
+            noOj.put("skipped", "比赛未关联 OJ 实例，跳过同步");
+            return noOj;
+        }
         OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId()).orElse(null);
         if (ojConfig == null) {
             Map<String, Object> e = new LinkedHashMap<>();
@@ -1234,6 +1254,14 @@ public class ContestsController {
     @Transactional
     public Map<String, Object> fixPushInternal(Long contestId, String accountType) {
         Contest contest = requireContest(contestId);
+        // 必须先挡 ojConfigId == null：findById(null) 会让 Hibernate 抛
+        // InvalidDataAccessApiUsageException("The given id must not be null")，
+        // 被 GlobalExceptionHandler 兜成 500。
+        // 实测：未关联 OJ 的比赛调 fix-push 稳定 500（ADV40）。
+        // 同 mockGenerate 的做法：缺关联是客户端/业务状态问题，回 400。
+        if (contest.getOjConfigId() == null) {
+            throw ApiException.badRequest("比赛未关联 OJ 实例");
+        }
         OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId())
                 .orElseThrow(() -> ApiException.badRequest("OJ 配置不存在"));
 

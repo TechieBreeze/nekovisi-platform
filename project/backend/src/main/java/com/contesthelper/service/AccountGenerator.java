@@ -9,6 +9,7 @@ import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
 import java.security.SecureRandom;
+import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.List;
 
@@ -93,6 +94,13 @@ public class AccountGenerator {
             acc.setPassword(generatePassword(batch.getPasswordLength()));
             acc.setDisplayName(displayName);
             acc.setStatus("pending");
+            // created_at / updated_at 在 DB 里是 NOT NULL，必须显式赋值。
+            // 漏赋值时 Hibernate 不会报错，而是在 flush 时抛
+            // DataIntegrityViolationException("null value in column created_at ...
+            // violates not-null constraint") → 被兜成 HTTP 500。
+            // 实测：归档比赛调 generate-accounts 稳定 500（ADV37）。
+            acc.setCreatedAt(LocalDateTime.now());
+            acc.setUpdatedAt(LocalDateTime.now());
             generated.add(accounts.save(acc));
             i++;
         }
