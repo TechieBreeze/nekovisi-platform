@@ -3,6 +3,7 @@ package com.contesthelper.controller;
 import com.contesthelper.dto.*;
 import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.*;
+import com.contesthelper.service.RegistrationFormGuard;
 import com.contesthelper.repository.*;
 import com.contesthelper.service.AccountGenerator;
 import com.contesthelper.service.DomjudgeClient;
@@ -40,6 +41,7 @@ public class AccountsController {
     private final AccountGenerator accountGenerator;
     private final DomjudgeClient domjudge;
     private final DomjudgeWebClientFactory webClientFactory;
+    private final RegistrationFormGuard formGuard;
 
     public AccountsController(OjConfigRepository ojConfigs,
                               AccountBatchRepository batches,
@@ -47,7 +49,8 @@ public class AccountsController {
                               RegistrationFormRepository forms,
                               AccountGenerator accountGenerator,
                               DomjudgeClient domjudge,
-                              DomjudgeWebClientFactory webClientFactory) {
+                              DomjudgeWebClientFactory webClientFactory,
+                              RegistrationFormGuard formGuard) {
         this.ojConfigs = ojConfigs;
         this.batches = batches;
         this.accounts = accounts;
@@ -55,6 +58,7 @@ public class AccountsController {
         this.accountGenerator = accountGenerator;
         this.domjudge = domjudge;
         this.webClientFactory = webClientFactory;
+        this.formGuard = formGuard;
     }
 
     /**
@@ -252,21 +256,27 @@ public class AccountsController {
     @PostMapping("/accounts/generate")
     @Transactional
     public AccountBatchResponse generateAccounts(@Valid @RequestBody GenerateRequest data) {
-        // 存在性校验：formId 非空 ≠ 报名表存在。GenerateRequest 的 @NotNull 只挡 null，
-        // 指向一张已删除的报名表同样必须 400 —— 否则生成的 batch 关联不到任何报名数据，
-        // 运营拿到一个"成功"但永远为空的批次。
-        if (!forms.existsById(data.getFormId())) {
-            throw ApiException.badRequest("关联的报名表不存在: form_id=" + data.getFormId());
-        }
+        // 存在性 + 冻结双重校验。requireWritable 一并做两件事：
+        //   1. 表不存在 → 404（GenerateRequest 的 @NotNull 只挡 null，指向一张已删除的
+        //      报名表同样必须拒 —— 否则生成的 batch 关联不到任何报名数据，
+        //      运营拿到一个"成功"但永远为空的批次）
+        //   2. 表已冻结（随归档比赛冻结）→ 400
+        //
+        // 第 2 条是 E2E 阶段 5 ADV37 逼出来的：同一张冻结表上
+        // POST /api/registrations/forms/{id}/records 和 /import 都正确 400，
+        // 比赛级 generate-accounts 也正确 400（ContestAccountService:118-120），
+        // 只有这个按 formId 直连的入口漏了守卫 —— 绕过归档冻结批量造账号，
+        // 造完还能继续 push 到 OJ。
+        RegistrationForm form = formGuard.requireWritable(data.getFormId());
         AccountBatch batch = new AccountBatch();
-        batch.setFormId(data.getFormId());
+        batch.setFormId(form.getId());
         batch.setPrefix(data.getPrefix());
         batch.setPasswordLength(data.getPasswordLength());
         batch.setCreatedAt(LocalDateTime.now());
         batch.setUpdatedAt(LocalDateTime.now());
         batch = batches.save(batch);
 
-        List<Registration> regs = accountGenerator.getUnassignedRegistrations(data.getFormId(), batch.getId());
+        List<Registration> regs = accountGenerator.getUnassignedRegistrations(form.getId(), batch.getId());
         if (regs.isEmpty()) {
             return toBatchResponse(batch, List.of());
         }

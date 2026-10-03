@@ -8,7 +8,9 @@ import com.contesthelper.repository.AccountRepository;
 import com.contesthelper.repository.OjConfigRepository;
 import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.service.AccountGenerator;
+import com.contesthelper.model.RegistrationForm;
 import com.contesthelper.service.DomjudgeClient;
+import com.contesthelper.service.RegistrationFormGuard;
 import com.contesthelper.service.DomjudgeWebClientFactory;
 import org.junit.jupiter.api.DisplayName;
 import org.junit.jupiter.api.Test;
@@ -54,7 +56,9 @@ class AccountsControllerValidationAndLeakTest {
             OjConfigRepository ojConfigs,
             RegistrationFormRepository forms,
             DomjudgeClient domjudge,
-            AccountBatchRepository batches) {
+            AccountBatchRepository batches,
+            RegistrationFormGuard formGuard,
+            AccountGenerator generator) {
     }
 
     private static Harness harness() {
@@ -65,9 +69,17 @@ class AccountsControllerValidationAndLeakTest {
         AccountGenerator generator = mock(AccountGenerator.class);
         DomjudgeClient domjudge = mock(DomjudgeClient.class);
         DomjudgeWebClientFactory factory = mock(DomjudgeWebClientFactory.class);
+        // generate 入口现在经 RegistrationFormGuard 做存在性 + 冻结双重校验（ADV37 的修复），
+        // 这里给一个宽松 stub：默认表存在且未冻结，冻结行为由专门的测试类覆盖。
+        RegistrationFormGuard formGuard = mock(RegistrationFormGuard.class);
+        // 默认：表不存在（requireWritable 抛 notFound）。需要测「存在」路径的用例
+        // 自己覆盖这个 stub。这比「默认存在」更贴近真实调用顺序 ——
+        // 存在性校验现在由 guard 统一做，不再是独立的 forms.existsById。
+        when(formGuard.requireWritable(org.mockito.ArgumentMatchers.anyLong()))
+                .thenThrow(ApiException.notFound("报名表不存在"));
 
         AccountsController controller = new AccountsController(
-                ojConfigs, batches, accounts, forms, generator, domjudge, factory);
+                ojConfigs, batches, accounts, forms, generator, domjudge, factory, formGuard);
         // 必须显式挂 GlobalExceptionHandler：standaloneSetup 默认不注册任何 advice，
         // ApiException 会直接冒泡成 ServletException（测试里表现为 ERROR 而不是状态码）。
         // 显式给 validator，同理：@Valid 必须真的跑起来才能验证 V3。
@@ -79,7 +91,7 @@ class AccountsControllerValidationAndLeakTest {
                 // 测试就变成了"因为读错了字段名而红/绿"的假信号。
                 .setMessageConverters(snakeCaseJsonConverter())
                 .build();
-        return new Harness(mvc, ojConfigs, forms, domjudge, batches);
+        return new Harness(mvc, ojConfigs, forms, domjudge, batches, formGuard, generator);
     }
 
     private static org.springframework.http.converter.HttpMessageConverter<?> snakeCaseJsonConverter() {
@@ -140,15 +152,20 @@ class AccountsControllerValidationAndLeakTest {
     }
 
     @Test
-    @DisplayName("V3: form_id 指向不存在的报名表 → 400 而不是 500（存在性校验）")
-    void generate_nonExistentFormIs400() throws Exception {
+    @DisplayName("V3: form_id 指向不存在的报名表 → 404 而不是 500（存在性校验）")
+    void generate_nonExistentFormIs404() throws Exception {
+        // 期望码从 400 改为 404：存在性校验已收敛到 RegistrationFormGuard.requireWritable，
+        // 它对不存在的表抛 notFound。这与同批已接 guard 的端点一致 ——
+        // PUT /api/registrations/forms/{id}、POST .../records 等对不存在的表也返 404。
+        // 原来的 400 是「独立的 forms.existsById 分支」独有的行为，属于历史不一致；
+        // 统一到 404 后「表不存在」在整个 API 面上只有一个码，前端不必分支处理。
         Harness h = harness();
-        when(h.forms().existsById(999L)).thenReturn(false);
+        // 存在性校验现在由 RegistrationFormGuard 统一承担（requireWritable 抛 notFound）
 
         h.mockMvc().perform(post("/api/accounts/generate")
                         .contentType("application/json")
                         .content("{\"form_id\":999,\"prefix\":\"T\"}"))
-                .andExpect(status().isBadRequest())
+                .andExpect(status().isNotFound())
                 .andExpect(content().string(org.hamcrest.Matchers.containsString("报名表不存在")));
 
         verify(h.batches(), never()).save(any());
@@ -158,7 +175,6 @@ class AccountsControllerValidationAndLeakTest {
     @DisplayName("V3: 存在性校验必须发生在 save 之前 —— 否则 500（NOT NULL 违例）已经发生了")
     void generate_existsCheckRunsBeforeSave() throws Exception {
         Harness h = harness();
-        when(h.forms().existsById(5L)).thenReturn(false);
         // 若真的走到 save，会因为 formId 存在而把不该发生的写操作放行；这里确认顺序
         var req = new GenerateRequest();
         req.setFormId(5L);
@@ -167,7 +183,7 @@ class AccountsControllerValidationAndLeakTest {
         h.mockMvc().perform(post("/api/accounts/generate")
                         .contentType("application/json")
                         .content("{\"form_id\":5,\"prefix\":\"T\"}"))
-                .andExpect(status().isBadRequest());
+                .andExpect(status().isNotFound());
         verify(h.batches(), never()).save(any());
     }
 
@@ -175,7 +191,13 @@ class AccountsControllerValidationAndLeakTest {
     @DisplayName("V3: 报名表存在时正常放行（校验不能误杀正常路径）")
     void generate_existingFormProceeds() throws Exception {
         Harness h = harness();
-        when(h.forms().existsById(7L)).thenReturn(true);
+        // 必须用 doReturn().when() 而非 when(...).thenReturn(...)：后者会先真实调用
+        // 一次 requireWritable(7L)，而 harness() 里的默认 stub 是 thenThrow(notFound)，
+        // 于是异常在 when() 这一行就抛出去，测试以 ERROR 收场 —— 看起来像被测逻辑坏了，
+        // 实际是重打桩的写法问题。
+        RegistrationForm existing = new RegistrationForm();
+        existing.setId(7L);
+        org.mockito.Mockito.doReturn(existing).when(h.formGuard()).requireWritable(7L);
         // save 返回的 batch 由 toBatchResponse 读取，这里给个最小实体
         var batch = new com.contesthelper.model.AccountBatch();
         batch.setId(1L);
@@ -185,6 +207,9 @@ class AccountsControllerValidationAndLeakTest {
         batch.setCreatedAt(java.time.LocalDateTime.now());
         batch.setUpdatedAt(java.time.LocalDateTime.now());
         when(h.batches().save(any())).thenReturn(batch);
+        // 不 stub 会返回 null，controller 里的 regs.isEmpty() 直接 NPE
+        when(h.generator().getUnassignedRegistrations(org.mockito.ArgumentMatchers.anyLong(),
+                org.mockito.ArgumentMatchers.anyLong())).thenReturn(java.util.List.of());
 
         String resp = h.mockMvc().perform(post("/api/accounts/generate")
                         .contentType("application/json")
