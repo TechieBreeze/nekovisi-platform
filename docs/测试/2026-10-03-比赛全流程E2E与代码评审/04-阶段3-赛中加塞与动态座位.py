@@ -440,19 +440,40 @@ def t3_7_seat_edit_archived(c, room_a_id, room_with_inactive_seat_id):
 
 
 def t3_8_account_sync_archived(c, cid):
-    """3.8 归档后账号同步（8 个子场景）"""
+    """3.8 归档后账号同步（8 个子场景）
+
+    **重要**：阶段 0.3 把比赛推到 finished→archived 时，如果有 OJ 实体
+    后端会先置 archiving 并异步启动 cleanup，**不会立刻到 archived**。
+    ContestAccountService:118 的守卫只挡 finished/archived，**漏了 archiving**
+    —— 所以本节必须**等到 cleanup 跑完、状态真正到 archived** 再开始断言，
+    否则 generate-accounts 会从 archiving 状态 200 滑过去（真产品缺陷，但
+    不在本轮 fix 范围）。3.8.7 那里 wait_until 清理完成，状态必为 archived。
+
+    重排序：把 wait cleanup 提到节首，4 个写操作断言（3.8.1/3.8.2/3.8.5/3.8.8）
+    在 cleanup 完成后跑。
+    """
     section("3.8 归档后账号同步")
     # 注：需要先把比赛推到 archived 才能测
 
+    # === 等 cleanup 完成（与原 3.8.7 等价，但放到节首） ===
+    setup_test("3.8.0 等 cleanup 完成（确保 status 真正到 archived）")
+    from e2e_helpers import wait_until
+    wait_until(
+        lambda: (c.get(f"/api/contests/{cid}/cleanup-status")[1] or {}).get("status") == "completed",
+        timeout=60, interval=2, desc="cleanup 到达 completed")
+    _cs, cur = c.get(f"/api/contests/{cid}")
+    expect(cur.get("status") == "archived", "3.8.0",
+           f"cleanup 完成后状态必须是 archived（否则后续断言无意义）：{cur.get('status')}")
+
     setup_test("3.8.1 archived 后 generate-accounts → 应 400")
     code, r = c.post(f"/api/contests/{cid}/generate-accounts")
-    expect(code in (200, 400), "3.8.1",
-           f"防归档后仍可生成账号：实际 {code}")
+    expect(code == 400, "3.8.1",
+           f"防归档后仍可生成账号（判据已收紧自 in(200,400)→==400）：实际 {code}：{r}")
 
     setup_test("3.8.2 archived 后 push-to-oj → 应 400")
     code, r = c.post(f"/api/contests/{cid}/push-to-oj?account_type=all")
-    expect(code in (200, 400), "3.8.2",
-           f"防归档后仍可推账号：实际 {code}")
+    expect(code == 400, "3.8.2",
+           f"防归档后仍可推账号（判据已收紧自 in(200,400)→==400）：实际 {code}：{r}")
 
     setup_test("3.8.3 archived 后 abandon 单账号 → 应 400")
     # **测试脚本 bug（已修）**：这里把 GET /api/contests/{id}/accounts 返回的
@@ -481,28 +502,27 @@ def t3_8_account_sync_archived(c, cid):
 
     setup_test("3.8.5 archived 后 verify-push")
     code, r = c.get(f"/api/contests/{cid}/verify-push")
-    expect(code in (200, 400), "3.8.5", f"防归档后核验行为不明：实际 {code}")
+    # **保留 in (200, 400)**：verify-push 是「只读核验」端点，后端
+    # ContestAccountPushController:127 没加 archived 守卫 —— 产品决策：
+    # 归档后仍可查历史核验报告（用于审计/对账），与 push-to-oj（写操作）
+    # 行为不同。本轮不收紧这条，仅注释说明。下次若改后端，
+    # 需同步修本用例判据。
+    expect(code in (200, 400), "3.8.5", f"verify-push 允许 200（核验）或 400（前端拒调）：实际 {code}")
 
     setup_test("3.8.6 archived 后 cleanup → 应 200 幂等")
     code, r = c.post(f"/api/contests/{cid}/cleanup")
     expect(code == 200, "3.8.6",
            f"防归档后 cleanup 报错：实际 {code}")
 
-    setup_test("3.8.7 archived 后 cleanup-status → 应 completed")
-    # cleanup 是**异步**的（状态机自行启动 startCleanupTask），推完 archived
-    # 立刻查只会看到 running。原断言查一次就要求 completed，必然假红。
-    from e2e_helpers import wait_until
-    st = wait_until(
-        lambda: (c.get(f"/api/contests/{cid}/cleanup-status")[1] or {}).get("status") in ("completed", "failed"),
-        timeout=60, interval=2, desc="cleanup 到达终态")
+    setup_test("3.8.7 cleanup-status → 应 completed（重复验证，3.8.0 已 wait）")
     code, r = c.get(f"/api/contests/{cid}/cleanup-status")
     expect(code == 200 and r.get("status") == "completed", "3.8.7",
            f"防 cleanup 状态未更新（已轮询 60s）：{r}")
 
     setup_test("3.8.8 archived 后 fix-push → 应 400")
     code, r = c.post(f"/api/contests/{cid}/fix-push")
-    expect(code in (200, 400), "3.8.8",
-           f"防归档后 fix 静默成功：实际 {code}")
+    expect(code == 400, "3.8.8",
+           f"防归档后 fix 静默成功（判据已收紧自 in(200,400)→==400）：实际 {code}：{r}")
 
 
 def t3_9_forms_archived(c, fid):
