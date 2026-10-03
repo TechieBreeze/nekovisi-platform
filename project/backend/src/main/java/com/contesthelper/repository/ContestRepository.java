@@ -17,12 +17,37 @@ public interface ContestRepository extends JpaRepository<Contest, Long> {
     List<Contest> findByFormId(Long formId);
 
     /**
-     * 引用该报名表、且**尚未进入终态**的比赛。
+     * 引用该报名表、且**仍在占用**它的比赛。
      *
-     * <p>用于「一表一比赛」校验与冻结/解冻判定。终态（finished/archived）
-     * 不算占用：归档比赛会把源表冻结掉，源表随后可以被拿去建新比赛。
+     * <p>占用状态集合 = {preparing, running, finished, archiving}；只有 archived
+     * 释放表。**传进来的就是"算占用"的状态列表本身**，不是它的补集 ——
+     * 用 {@code StatusIn} 而不是 {@code StatusNotIn} 是刻意的：补集形式
+     * （"排除 finished/archived"）在语义翻转时极易把两个词搞混，
+     * 而正列表把"哪些状态算占用"直接写在调用处，读错一眼能看出来。
+     *
+     * <p>⚠️ 语义变更（2026-10-03）：原先的排除列表是 {@code List.of("finished","archived")}
+     * —— 即 finished 不算占用。后果：A(finished) 和 B(preparing) 能共用一张表，
+     * A 归档时冻结这张表会把 B 冻死（B 的报名/改表全被 400）。
+     *
+     * <p>测试里必须用 {@code eq(List.of("preparing","running","finished","archiving"))}
+     * 精确断言，别用 any()—— any() 会让"占用集合退化成全集或空集"的
+     * 生产 bug（=一表一比赛规则完全失效）在测试里全绿。
      */
-    List<Contest> findByFormIdAndStatusNotIn(Long formId, List<String> statuses);
+    List<Contest> findByFormIdAndStatusIn(Long formId, List<String> statuses);
+
+    /**
+     * 除 {@code excludeContestId} 之外、仍占用该报名表的其他比赛。
+     *
+     * <p>用于 freeze 前的守卫：归档 A 冻结它唯一的表时，如果还有别的**未归档**
+     * 比赛在用这张表，冻结会冻死对方 → 必须拒绝归档并指出是哪一场。
+     *
+     * <p>{@code excludeContestId} 可为 null（新建场景）。
+     */
+    @Query("select c from Contest c where c.formId = :formId and c.status <> 'archived' "
+            + "and (:excludeContestId is null or c.id <> :excludeContestId) order by c.id")
+    List<Contest> findOtherOccupyingContests(@Param("formId") Long formId,
+                                             @Param("excludeContestId") Long excludeContestId);
+
     Optional<Contest> findByPrefix(String prefix);
     List<Contest> findAllByOrderByIdDesc();
 

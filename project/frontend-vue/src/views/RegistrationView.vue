@@ -17,7 +17,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { deleteForm, getForm, isFormFrozen, listForms } from '@/api/registration'
+import { deleteForm, getForm, listForms } from '@/api/registration'
 import { createTemplate } from '@/api/templates'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -31,6 +31,7 @@ import {
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import {
   ConfirmDialog,
   EmptyState,
@@ -77,12 +78,40 @@ const deleteTarget = ref<RegistrationForm | null>(null)
 const deleteOpen = ref(false)
 const deleting = ref(false)
 
+/**
+ * 冻结时所有禁用按钮的 title。disabled 的按钮收不到 hover/focus 事件，
+ * 键盘和读屏用户拿不到任何解释 —— 顶部横幅只有视觉用户会看到。
+ */
+const FREEZE_HINT = '该报名表已被归档比赛冻结，无法修改。如需继续使用请复制该表新建一张'
+
 // 冻结态：表被归档比赛锁定，只能读/导出。用于禁用所有编辑入口。
+// 直接读 form.frozen —— 后端 FormResponse 一定带这个字段，listForms/getForm 也保证是最新值，
+// 不需要再兜底查模块级缓存（那是非响应式的，在模板渲染期读语义不可靠：谁把它挪进
+// computed 就会因为依赖不变化而「UI 不更新」，而且是静默的）。
 const isFrozen = computed(() => (form.value ? form.value.frozen === true : false))
-/** 列表卡片用的（无 formId 上下文时） */
-function cardFrozen(f: RegistrationForm | null | undefined): boolean {
-  return f?.frozen === true || (f ? isFormFrozen(f.id) : false)
-}
+
+/**
+ * 表在弹窗打开期间被冻结时，把已打开的编辑弹窗关掉。
+ *
+ * <p>为什么必须做（实测复现）：用户在未冻结时点「添加选手」打开弹窗，随后
+ * 服务端冻结了这张表、loadDetail() 刷新到 frozen=true。此时按钮虽然变成
+ * disabled，但**已经打开的弹窗不会自动关**，用户仍然能点提交 —— 走 api 层守卫
+ * 弹一次友好提示，组件 catch 又弹一次裸内部串「表单已冻结，无法添加报名」。
+ * 光迁移 catch 能消掉双 toast，但让用户「填了一半 → 点提交 → 才知道不能存」仍然很差。
+ *
+ * <p>所以从根上消除这个状态：冻结一开始就收起弹窗，用户填的内容丢失是可接受的
+ * （本来就存不进去），且页面顶部横幅已经解释了原因。
+ *
+ * <p>为什么不用 `:open="addOpen && !isFrozen"`：那样父组件的 addOpen 仍是 true，
+ * 弹窗只是被 reka 内部隐藏；下次表单解冻时（换表/取消冻结）addOpen 会意外地
+ * 重新「弹出」一个陈旧弹窗。显式把 ref 归零才是干净的状态收敛。
+ */
+watch(isFrozen, (frozen, wasFrozen) => {
+  if (!frozen || wasFrozen) return
+  addOpen.value = false
+  editFieldsOpen.value = false
+  importOpen.value = false
+})
 
 const templateName = ref('')
 const templateDialogOpen = ref(false)
@@ -148,7 +177,7 @@ async function handleDelete() {
     deleteTarget.value = null
     await loadList()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败，请重试')
+    toastErrorUnlessFrozen(err, '删除失败，请重试')
   } finally {
     deleting.value = false
   }
@@ -236,7 +265,8 @@ function formatTime(iso: string): string {
             size="icon"
             class="ml-auto size-8 text-destructive hover:text-destructive"
             aria-label="删除报名表"
-            :disabled="cardFrozen(f)"
+            :disabled="f.frozen"
+            :title="f.frozen ? FREEZE_HINT : undefined"
             @click="deleteTarget = f; deleteOpen = true"
           >
             <Trash2 class="size-3.5" />
@@ -306,11 +336,23 @@ function formatTime(iso: string): string {
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" :disabled="!form || isFrozen" @click="editFieldsOpen = true">
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="!form || isFrozen"
+            :title="isFrozen ? FREEZE_HINT : undefined"
+            @click="editFieldsOpen = true"
+          >
             <Pencil class="size-4" />
             编辑字段
           </Button>
-          <Button variant="outline" size="sm" :disabled="!form || isFrozen" @click="importOpen = true">
+          <Button
+            variant="outline"
+            size="sm"
+            :disabled="!form || isFrozen"
+            :title="isFrozen ? FREEZE_HINT : undefined"
+            @click="importOpen = true"
+          >
             <Upload class="size-4" />
             导入
           </Button>
@@ -321,7 +363,12 @@ function formatTime(iso: string): string {
             :fields="form.fields"
             :sources="form.sources"
           />
-          <Button size="sm" :disabled="!form || isFrozen" @click="addOpen = true">
+          <Button
+            size="sm"
+            :disabled="!form || isFrozen"
+            :title="isFrozen ? FREEZE_HINT : undefined"
+            @click="addOpen = true"
+          >
             <Plus class="size-4" />
             添加选手
           </Button>

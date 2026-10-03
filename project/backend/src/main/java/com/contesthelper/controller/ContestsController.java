@@ -7,11 +7,13 @@ import com.contesthelper.repository.*;
 import com.contesthelper.service.*;
 import com.contesthelper.util.*;
 import jakarta.servlet.http.HttpServletResponse;
+import com.contesthelper.dto.ExportFieldsUpdateRequest;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
@@ -209,8 +211,13 @@ public class ContestsController {
         if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
             throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
         }
-        // 一表一比赛：报名表不能同时被两场进行中的比赛用，否则改表会同时影响两边
-        registrationFormGuard.assertNotUsedByActiveContest(data.getFormId(), null);
+        // 一表一比赛：报名表不能同时被两场比赛用，否则改表会同时影响两边。
+        //
+        // ⚠️ 校验**必须落在写库事务内**（B6）。原先在校验与 transactionTemplate
+        // 之间没有边界：两个并发 POST 同 form_id 都能查到"无人占用"并双双通过，
+        // 然后各自建赛成功 —— 一表两比赛。应用层校验只能"大概率不并发"，
+        // 硬保证靠 V8 的 uq_contests_form_id 部分唯一索引；把校验放进同一事务
+        // 是为了让两个请求尽量共用同一个快照，让索引冲突而不是"双通过"成为结局。
         LocalDateTime now = LocalDateTime.now();
         Contest contest = new Contest();
         contest.setName(data.getName());
@@ -234,19 +241,31 @@ public class ContestsController {
         final Contest toSave = contest;
         // 短事务：只包本地写库（比赛 + 机房关联），立刻提交后释放连接。
         // 远程 HTTP 同步必须在此之外 —— 原先 @Transactional 覆盖整个方法，
-        // 导致同步期间一直持有 Hikari 连接（Round 4 B5 复发点）。
-        contest = transactionTemplate.execute(tx -> {
-            Contest saved = contests.save(toSave);
-            if (data.getRoomIds() != null) {
-                for (Long roomId : data.getRoomIds()) {
-                    ContestRoom cr = new ContestRoom();
-                    cr.setContestId(saved.getId());
-                    cr.setRoomId(roomId);
-                    contestRooms.save(cr);
+        // 导致同步期间一直持有 Hikari 连接（Round 4 B5）。
+        try {
+            contest = transactionTemplate.execute(tx -> {
+                // 占用校验放进事务：与 INSERT 同一事务，冲突由唯一索引兜底。
+                registrationFormGuard.assertNotUsedByOccupyingContest(data.getFormId(), null);
+                Contest saved = contests.save(toSave);
+                if (data.getRoomIds() != null) {
+                    for (Long roomId : data.getRoomIds()) {
+                        ContestRoom cr = new ContestRoom();
+                        cr.setContestId(saved.getId());
+                        cr.setRoomId(roomId);
+                        contestRooms.save(cr);
+                    }
                 }
-            }
-            return saved;
-        });
+                return saved;
+            });
+        } catch (DataIntegrityViolationException e) {
+            // 唯一索引 uq_contests_form_id 冲突：并发建赛，两个请求同时查到"无人占用"。
+            // 语义上是客户端业务冲突（这张表已被别人抢了），不是服务端错误 ——
+            // 不能落到 GlobalExceptionHandler 的 500 兜底里。
+            log.info("[Contests] 建赛唯一约束冲突 formId={} cause={}", data.getFormId(), e.getMessage());
+            throw ApiException.conflict(
+                    "该报名表正被另一场比赛使用（并发建赛冲突），一张报名表只能被一场比赛使用。"
+                            + "请刷新后查看已存在的比赛，或为本次比赛另建一张报名表");
+        }
         if (contest == null) {
             throw ApiException.badRequest("创建比赛失败：本地事务未返回结果");
         }
@@ -370,22 +389,26 @@ public class ContestsController {
             throw ApiException.badRequest("不允许从「" + contest.getStatus() + "」切换到「" + data.getStatus() + "」");
         }
         if ("archived".equals(data.getStatus())) {
-            // 冻结报名表：归档后这份报名数据就是历史快照，不能再被任何人改动
-            // （改名字/改字段/加删记录都会让归档比赛的历史失真）。
-            // 两个分支都要冻：走 archiving 的最终也会到 archived。
-            registrationFormGuard.freeze(contest.getFormId());
+            // 归档的唯一入口在 PushTaskService.doArchive（状态 archived + 冻结报名表
+            // 同一事务）。原先这里只做 freeze、状态改动散在两个方法里（B2），
+            // 于是 POST /{id}/cleanup 那条后门路径只改状态不冻结。
+            //
+            // 守卫（表被其他未归档比赛占用 → 409）也在入口内，抛异常时状态与
+            // 冻结一起回滚。注意 updateContestStatus 自身是 @Transactional，
+            // 走代理调 archiveContest 会加入当前事务（REQUIRED），行为一致。
             long ojEntityCount = ojEntities.countByContestId(contestId);
             if (ojEntityCount > 0 && contest.getOjConfigId() != null) {
+                // 有 OJ 实体要清：先置中间态 archiving 并启动异步 cleanup。
+                // 冻结由 cleanup 成功后经同一入口完成 —— 中间态期间**不冻结**，
+                // 否则清理失败回滚时要先解冻（这正是 B1 的成因）。
                 contest.setStatus("archiving");
                 contest.setUpdatedAt(LocalDateTime.now());
                 contests.save(contest);
                 pushTaskService.startCleanupTask(contestId);
                 return buildContestResponse(contest);
             } else {
-                contest.setStatus("archived");
-                contest.setUpdatedAt(LocalDateTime.now());
-                contests.save(contest);
-                return buildContestResponse(contest);
+                pushTaskService.archiveContest(contestId);
+                return buildContestResponse(requireContest(contestId));
             }
         }
         contest.setStatus(data.getStatus());
@@ -779,9 +802,11 @@ public class ContestsController {
 
     @PutMapping("/{contestId}/export-fields")
     @Transactional
-    public Map<String, Object> updateExportFields(@PathVariable Long contestId, @RequestBody List<String> fields) {
+    public Map<String, Object> updateExportFields(@PathVariable Long contestId,
+                                                 @Valid @RequestBody ExportFieldsUpdateRequest req) {
         Contest contest = requireContest(contestId);
-        contest.setExportFields(new ArrayList<Object>(fields));
+        // 走 DTO 的写入侧校验（双保险：Bean Validation 只在 MVC 层生效）
+        contest.setExportFields(req.toEntityFields());
         contest.setUpdatedAt(LocalDateTime.now());
         contests.save(contest);
         return Map.of("ok", true);
@@ -800,7 +825,7 @@ public class ContestsController {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
         } catch (Exception e) {
-            throw new ApiException(502, "OJ API 请求失败: " + e.getMessage());
+            throw ApiException.badGateway(e, log);
         }
     }
 
@@ -859,7 +884,7 @@ public class ContestsController {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
         } catch (Exception e) {
-            throw new ApiException(502, "OJ API 请求失败: " + e.getMessage());
+            throw ApiException.badGateway(e, log);
         }
     }
 
@@ -885,7 +910,7 @@ public class ContestsController {
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
         } catch (Exception e) {
-            throw new ApiException(502, "OJ API 请求失败: " + e.getMessage());
+            throw ApiException.badGateway(e, log);
         }
     }
 
@@ -897,7 +922,7 @@ public class ContestsController {
         try {
             scoreboardData = scoreboardService.buildScoreboardData(contestId);
         } catch (Exception e) {
-            throw new ApiException(502, "OJ API 请求失败: " + e.getMessage());
+            throw ApiException.badGateway(e, log);
         }
         Object medalCfg = (data != null && data.getMedalConfig() != null)
                 ? medalToMap(data.getMedalConfig()) : contest.getMedalConfig();
@@ -966,7 +991,7 @@ public class ContestsController {
             raw = adapter.fetchScoreboard(ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword(),
                     contest.getOjContestId(), false);
         } catch (Exception e) {
-            throw new ApiException(502, "OJ API 请求失败: " + e.getMessage());
+            throw ApiException.badGateway(e, log);
         }
         if (raw.teams().isEmpty()) {
             throw ApiException.badRequest("比赛无队伍数据");

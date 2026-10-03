@@ -2,6 +2,8 @@ package com.contesthelper.service;
 
 import com.contesthelper.model.Account;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 
 import java.io.ByteArrayOutputStream;
@@ -22,6 +24,7 @@ import java.util.Map;
 @Service
 public class DomjudgeClient {
 
+    private static final Logger log = LoggerFactory.getLogger(DomjudgeClient.class);
     private static final Duration TIMEOUT = Duration.ofSeconds(30);
     private final HttpClient client = HttpClient.newBuilder()
             .connectTimeout(TIMEOUT)
@@ -48,9 +51,9 @@ public class DomjudgeClient {
                 Map<String, Object> info = parseJson(resp.body());
                 return Map.of("ok", true, "version", String.valueOf(info.getOrDefault("version", "unknown")));
             }
-            return Map.of("ok", false, "error", "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200));
+            return Map.of("ok", false, "error", errorFor(resp.statusCode(), resp.body()));
         } catch (Exception e) {
-            return Map.of("ok", false, "error", "Connection error: " + e.getMessage());
+            return Map.of("ok", false, "error", errorFor(-1, e.getMessage()));
         }
     }
 
@@ -72,7 +75,7 @@ public class DomjudgeClient {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             if (teamResp.statusCode() < 200 || teamResp.statusCode() >= 300) {
-                return Map.of("ok", false, "error", "HTTP " + teamResp.statusCode() + ": " + truncate(teamResp.body(), 200));
+                return Map.of("ok", false, "error", errorFor(teamResp.statusCode(), teamResp.body()));
             }
             // Step 2: 创建用户
             Map<String, String> userData = new LinkedHashMap<>();
@@ -91,11 +94,11 @@ public class DomjudgeClient {
                             .build(),
                     HttpResponse.BodyHandlers.ofString());
             if (userResp.statusCode() < 200 || userResp.statusCode() >= 300) {
-                return Map.of("ok", false, "error", "HTTP " + userResp.statusCode() + ": " + truncate(userResp.body(), 200));
+                return Map.of("ok", false, "error", errorFor(userResp.statusCode(), userResp.body()));
             }
             return Map.of("ok", true);
         } catch (Exception e) {
-            return Map.of("ok", false, "error", "Connection error: " + e.getMessage());
+            return Map.of("ok", false, "error", errorFor(-1, e.getMessage()));
         }
     }
 
@@ -216,6 +219,42 @@ public class DomjudgeClient {
 
     private String urlEncode(String s) {
         return java.net.URLEncoder.encode(s, StandardCharsets.UTF_8);
+    }
+
+    /**
+     * 把 OJ 的错误响应转成给调用方看的文案（**分状态码**）。
+     *
+     * <p>原实现对 5xx 和 4xx 一视同仁：{@code "HTTP " + status + ": " + truncate(body, 200)}，
+     * body 直接进返回值。问题在于 DOMjudge 的 5xx 响应体（Symfony 的 HTML 异常页 / debug 页 /
+     * 含内部路径的 JSON）会随这段文案一路走到前端 —— 三个调用方
+     * （AccountsController 的 testConnection / pushBatch / pushSingle）都把结果原样返回。
+     *
+     * <p>分档策略：
+     * <ul>
+     *   <li><b>&gt;= 500</b>：OJ 侧故障，body 是服务端内部细节（栈、路径、SQL），
+     *       一律换成固定文案，完整 body 只进 {@code log.error}。这是信息泄露的主要来源。</li>
+     *   <li><b>&lt; 500</b>：4xx 是 DJ **明确告诉调用方要改什么**的业务错误
+     *       （"This value is already used"、"Unable to find team"），
+     *       藏起来等于让运营对着"未知错误"抓瞎，所以保留现状（截断 200 字符）。</li>
+     *   <li><b>status = -1</b>：根本没拿到 HTTP 响应（连不上 / 超时 / DNS 失败），
+     *       {@code e.getMessage()} 形如 {@code Connection refused: /127.0.0.1:8080}，
+     *       同样属于内网拓扑泄露，隐藏。</li>
+     * </ul>
+     *
+     * @param status HTTP 状态码；传 -1 表示无响应（异常路径）
+     * @param body   原始响应体或异常消息
+     */
+    private String errorFor(int status, String body) {
+        if (status < 0) {
+            log.warn("OJ 连接失败（无 HTTP 响应）: {}", body);
+            return "无法连接 OJ 服务，请检查网络与 OJ 配置后重试";
+        }
+        if (status >= 500) {
+            // 完整 body 只进日志；响应体里不出现任何来自 OJ 内部的片段。
+            log.error("OJ 服务端错误 HTTP {}，body={}", status, body);
+            return "OJ 服务端错误（HTTP " + status + "），详见后端日志";
+        }
+        return "HTTP " + status + ": " + truncate(body, 200);
     }
 
     private String truncate(String s, int max) {

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 // 来源明细视图（05 §3.2）：该来源记录表 + 内联新增行 + EditableCell 编辑 + 导出 + 批量删除
-import { onMounted, ref, watch } from 'vue'
+import { computed, onMounted, ref, watch } from 'vue'
 
 import { ArrowLeft, Download, Plus, Trash2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
@@ -16,6 +16,7 @@ import { ConfirmDialog, EmptyState } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import type { RegistrationForm, RegistrationRecord } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 
@@ -26,6 +27,9 @@ const props = defineProps<{
   formId: number
   source: string
 }>()
+
+/** 冻结表整页只读：单元格、行内新增、批量删除、添加按钮全部禁用 */
+const frozen = computed(() => props.form.frozen === true)
 
 const emit = defineEmits<{
   back: []
@@ -76,7 +80,7 @@ async function handleAddRow() {
     addingRow.value = false
     await load()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '添加失败，请重试')
+    toastErrorUnlessFrozen(err, '添加失败，请重试')
   }
 }
 
@@ -88,7 +92,7 @@ async function handleCellSave(record: RegistrationRecord, field: FieldDef, value
       data: { ...prev.data, [field.key]: value },
     })
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '保存失败，请重试')
+    toastErrorUnlessFrozen(err, '保存失败，请重试')
   }
 }
 
@@ -102,7 +106,7 @@ async function handleBulkDelete() {
     selectedIds.value = new Set()
     await load()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败，请重试')
+    toastErrorUnlessFrozen(err, '删除失败，请重试')
   } finally {
     deleting.value = false
   }
@@ -131,11 +135,24 @@ async function handleExport() {
         <span class="text-[13px] text-muted-foreground">({{ records.length }} 条记录)</span>
       </div>
       <div class="flex items-center gap-2">
-        <Button v-if="selectedIds.size > 0" variant="destructive" size="sm" @click="bulkDeleteOpen = true">
+        <Button
+          v-if="selectedIds.size > 0"
+          variant="destructive"
+          size="sm"
+          :disabled="frozen"
+          :title="frozen ? '该报名表已被归档比赛冻结' : undefined"
+          @click="bulkDeleteOpen = true"
+        >
           <Trash2 class="size-4" />
           删除 ({{ selectedIds.size }})
         </Button>
-        <Button variant="outline" size="sm" @click="addingRow = true">
+        <Button
+          variant="outline"
+          size="sm"
+          :disabled="frozen"
+          :title="frozen ? '该报名表已被归档比赛冻结' : undefined"
+          @click="addingRow = true"
+        >
           <Plus class="size-4" />
           添加
         </Button>
@@ -176,7 +193,7 @@ async function handleExport() {
         </thead>
         <tbody>
           <!-- 内联新增行 -->
-          <tr v-if="addingRow" class="border-t bg-primary-muted">
+          <tr v-if="addingRow && !frozen" class="border-t bg-primary-muted">
             <td class="px-2 py-1.5" />
             <td v-for="field in form.fields" :key="field.key" class="px-1 py-1.5">
               <Input
@@ -187,7 +204,7 @@ async function handleExport() {
               />
             </td>
           </tr>
-          <tr v-if="addingRow" class="bg-primary-muted">
+          <tr v-if="addingRow && !frozen" class="bg-primary-muted">
             <td :colspan="form.fields.length + 1" class="px-3 py-1.5">
               <div class="flex justify-end gap-2">
                 <Button size="sm" variant="ghost" @click="addingRow = false; newRowData = {}">取消</Button>
@@ -208,6 +225,7 @@ async function handleExport() {
               <EditableCell
                 :model-value="record.data[field.key]"
                 :field="field"
+                :readonly="frozen"
                 @save="handleCellSave(record, field, $event)"
               />
             </td>

@@ -3,6 +3,7 @@ package com.contesthelper.dto;
 import jakarta.validation.Valid;
 import jakarta.validation.constraints.Min;
 import jakarta.validation.constraints.NotEmpty;
+import jakarta.validation.constraints.NotNull;
 import lombok.Data;
 import java.util.ArrayList;
 import java.util.List;
@@ -20,9 +21,16 @@ import java.util.List;
  */
 @Data
 public class BatchUpsertSeatsRequest {
+    /**
+     * 元素级 @NotNull 不能省：Bean Validation 规范里**级联校验会跳过 null 元素**，
+     * 所以 {@code {"items":[null]}} 里的 null 不会触发任何约束，直接穿透到
+     * SeatsController:58 的 {@code it.getX()} → NPE → 500。
+     * 字段初始化器 {@code = new ArrayList<>()} 保留：漏传 items 应当等价于"没有变更"，
+     * 而 @NotEmpty 已经把空列表拒掉，两条路径都安全。
+     */
     @NotEmpty(message = "items 不能为空")
     @Valid
-    private List<Item> items = new ArrayList<>();
+    private List<@NotNull(message = "items 里不能有 null 元素") Item> items = new ArrayList<>();
 
     @Data
     public static class Item {

@@ -10,6 +10,7 @@
  *       与后端 DTO 字段名（SNAKE_CASE 后）一一核对。
  */
 import { describe, it, expect, vi, beforeAll, afterEach } from 'vitest'
+import * as contestsApi from '@/api/contests'
 import * as roomsApi from '@/api/rooms'
 
 // 全局 fetch mock
@@ -161,5 +162,56 @@ describe('API 契约 — 反向保护：当前必须用 snake_case', () => {
     await roomsApi.clearRoomSeats(1)
     // 后端是 POST 不是 GET
     expect(lastCall().init.method).not.toBe('GET')
+  })
+})
+
+/**
+ * export-fields 的 body 契约。
+ *
+ * <p>后端把 `PUT /api/contests/{id}/export-fields` 的入参从裸集合
+ * `@RequestBody List<String>` 换成了 `@Valid @RequestBody ExportFieldsUpdateRequest`，
+ * body 形状随之从 `["座位号","账号"]` 变成 `{"fields":["座位号","账号"]}`。
+ *
+ * <p>这个契约变更本身零测试覆盖（变异存活：把 `JSON.stringify({ fields })` 改回
+ * `JSON.stringify(fields)`，全部测试照样绿），而失败方式是后端 400 而不是编译错误，
+ * 所以必须在这里钉住。断言不能只断 `b.fields`（裸数组下 `b.fields` 是 undefined，
+ * `toEqual` 会红但错误信息难读）—— 同时断「不是数组」和「键名精确」，
+ * 保证任何一种改回裸数组的写法都会红。
+ */
+describe('API 契约 — export-fields 的 body 是 wrapper 而非裸数组', () => {
+  it('updateExportFields: body 是 { fields: [...] }', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await contestsApi.updateExportFields(7, ['座位号', '账号', '密码'])
+    const b = bodyOf()
+    expect(b).toEqual({ fields: ['座位号', '账号', '密码'] })
+  })
+
+  it('updateExportFields: body 顶层不是数组（后端 @RequestBody DTO 只收对象）', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await contestsApi.updateExportFields(7, ['座位号'])
+    const b = bodyOf()
+    // 裸数组形态 → 这里红。Jackson 侧会报 "Cannot deserialize value of type
+    // ExportFieldsUpdateRequest from Array value"
+    expect(Array.isArray(b)).toBe(false)
+    expect(b).toHaveProperty('fields')
+  })
+
+  it('updateExportFields: body 顶层只有 fields 一个键（防改成 {field: ...} 之类半吊子）', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await contestsApi.updateExportFields(7, ['座位号'])
+    expect(Object.keys(bodyOf())).toEqual(['fields'])
+  })
+
+  it('updateExportFields: 路由与 method 与后端一致', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await contestsApi.updateExportFields(42, ['座位号'])
+    expect(lastCall().url).toBe('/api/contests/42/export-fields')
+    expect(lastCall().init.method).toBe('PUT')
+  })
+
+  it('updateExportFields: 单个字段也要包一层（防止「只有一个就直接发数组」的优化）', async () => {
+    fetchMock.mockResolvedValue(new Response(JSON.stringify({ ok: true }), { status: 200 }))
+    await contestsApi.updateExportFields(7, ['姓名'])
+    expect(bodyOf()).toEqual({ fields: ['姓名'] })
   })
 })

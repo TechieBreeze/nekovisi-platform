@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 批量导入 Dialog（05 §3.2）：CSV/Excel 解析 + 字段映射预览（移植自 React ImportDialog）
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 import { CheckCircle2, Loader2, Upload, XCircle } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { importRecords } from '@/api/registration'
 import { buildImportData, parseFile } from '@/lib/import-parser'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import type { ColumnMatch, ParseResult } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 import { Button } from '@/components/ui/button'
@@ -56,6 +57,17 @@ function handleOpenChange(open: boolean) {
   if (!open) reset()
   emit('update:open', open)
 }
+
+/**
+ * open 变 false 而 reset 没被调用时（父组件把 frozen 表已打开的弹窗强制关掉），
+ * 也要清掉上一次的草稿/解析结果。见 AddRecordDialog 里的同名 watch。
+ */
+watch(
+  () => props.open,
+  (open, wasOpen) => {
+    if (!open && wasOpen) reset()
+  },
+)
 
 function preventDefaults(e: DragEvent) {
   e.preventDefault()
@@ -155,7 +167,7 @@ async function handleImport() {
       step.value = 'result'
     }
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '导入失败，请重试')
+    toastErrorUnlessFrozen(err, '导入失败，请重试')
     step.value = 'preview'
   } finally {
     importing.value = false

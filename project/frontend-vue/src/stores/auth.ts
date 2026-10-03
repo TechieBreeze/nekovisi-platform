@@ -2,6 +2,9 @@ import { defineStore } from 'pinia'
 import { computed, ref } from 'vue'
 
 import { apiLogin, apiLogout, apiMe, type LoginPayload } from '@/api/auth'
+// 只引冻结缓存这个零依赖小模块，而不是整个 api/registration（那会把
+// vue-sonner / http 拖进 store 依赖图，且极易与 api 层成环）
+import { clearFrozenForms } from '@/api/formFreezeStore'
 import { ApiError } from '@/api/http'
 import type { User } from '@/types/auth'
 
@@ -61,6 +64,9 @@ export const useAuthStore = defineStore('auth', () => {
   /** 清空本地会话状态（登录态以服务端 cookie 为准，无需通知后端） */
   function clearSession(): void {
     user.value = null
+    // 冻结状态缓存是模块级的，登出后不整页刷新 → 换账号登入会带着上一个会话的
+    // 冻结状态走（表 id 在不同账号下可能指向别人的表），误判成不可写。
+    clearFrozenForms()
   }
 
   return { user, isAuthenticated, fetchMe, login, logout, clearSession }

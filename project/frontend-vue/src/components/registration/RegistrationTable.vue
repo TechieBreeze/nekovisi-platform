@@ -9,6 +9,7 @@ import { toast } from 'vue-sonner'
 import { deleteRecords, listRecords, updateRecord } from '@/api/registration'
 import { ConfirmDialog, DataTable, EmptyState, type DataColumn } from '@/components/common'
 import { Button } from '@/components/ui/button'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import type { RegistrationForm, RegistrationRecord } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 
@@ -80,7 +81,7 @@ async function handleCellSave(record: RegistrationRecord, field: FieldDef, value
     // 回滚
     records.value = records.value.map((r) => (r.id === record.id ? prev : r))
     failedIds.value.add(record.id)
-    toast.error(err instanceof Error ? err.message : `保存失败（${field.label}）`)
+    toastErrorUnlessFrozen(err, `保存失败（${field.label}）`)
   }
 }
 
@@ -138,7 +139,7 @@ async function handleBulkDelete() {
     clearSelection()
     await load()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败，请重试')
+    toastErrorUnlessFrozen(err, '删除失败，请重试')
   } finally {
     deleting.value = false
   }
@@ -152,7 +153,7 @@ async function handleDedupeDelete(ids: number[]) {
     clearSelection()
     await load()
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败，请重试')
+    toastErrorUnlessFrozen(err, '删除失败，请重试')
   }
 }
 </script>
@@ -182,6 +183,8 @@ async function handleDedupeDelete(ids: number[]) {
             variant="outline"
             size="sm"
             class="h-9"
+            :disabled="props.form.frozen"
+            :title="props.form.frozen ? '该报名表已被归档比赛冻结' : undefined"
             @click="dedupeOpen = true"
           >
             <Copy class="size-4" />

@@ -152,7 +152,8 @@ export function getExportCheck(id: number): Promise<ExportCheckResult> {
 export function updateExportFields(id: number, fields: string[]): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/api/contests/${id}/export-fields`, {
     method: 'PUT',
-    body: JSON.stringify(fields),
+    // 后端改用 ExportFieldsUpdateRequest wrapper，body 形状从裸数组变成 { fields: [...] }
+    body: JSON.stringify({ fields }),
   })
 }
 

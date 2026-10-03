@@ -5,6 +5,7 @@ import { ref, watch } from 'vue'
 import { toast } from 'vue-sonner'
 
 import { updateForm } from '@/api/registration'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import { Button } from '@/components/ui/button'
 import {
   Dialog,
@@ -61,7 +62,7 @@ async function handleSave() {
     emit('saved')
     handleOpenChange(false)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '更新失败，请重试')
+    toastErrorUnlessFrozen(err, '更新失败，请重试')
   } finally {
     saving.value = false
   }

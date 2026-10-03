@@ -1,12 +1,13 @@
 <script setup lang="ts">
 // 添加选手 Dialog（05 §3.2）：单条添加 / CSV·Excel 批量导入 双模式（移植自 React AddRecordDialog）
-import { ref } from 'vue'
+import { ref, watch } from 'vue'
 
 import { Loader2, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { createRecord, importRecords } from '@/api/registration'
 import { buildImportData, matchColumns, parseFile } from '@/lib/import-parser'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import type { ColumnMatch, ParseResult } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 import { Button } from '@/components/ui/button'
@@ -65,6 +66,18 @@ function handleOpenChange(open: boolean) {
   emit('update:open', open)
 }
 
+/**
+ * open 变 false 而 reset 没被调用时（父组件把 frozen 表已打开的弹窗强制关掉），
+ * 也要清掉上一次的草稿。reka 的 Dialog 在关闭后仍留在 DOM 里，下次打开时若
+ * 状态没重置，用户会看到上一位（可能是上一张表）的残留输入。
+ */
+watch(
+  () => props.open,
+  (open, wasOpen) => {
+    if (!open && wasOpen) reset()
+  },
+)
+
 async function handleSingleSubmit() {
   if (!effectiveSource()) {
     toast.error('请选择或输入来源名称')
@@ -79,7 +92,7 @@ async function handleSingleSubmit() {
     emit('created')
     handleOpenChange(false)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '添加失败，请重试')
+    toastErrorUnlessFrozen(err, '添加失败，请重试')
   } finally {
     submitting.value = false
   }
@@ -130,7 +143,7 @@ async function handleCsvImport() {
     emit('created')
     handleOpenChange(false)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '导入失败，请重试')
+    toastErrorUnlessFrozen(err, '导入失败，请重试')
     csvStep.value = 'mapping'
   } finally {
     submitting.value = false

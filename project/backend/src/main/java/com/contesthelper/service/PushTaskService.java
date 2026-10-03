@@ -1,5 +1,6 @@
 package com.contesthelper.service;
 
+import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.Contest;
 import com.contesthelper.repository.ContestAccountRepository;
 import com.contesthelper.repository.ContestRepository;
@@ -7,6 +8,7 @@ import lombok.Getter;
 import lombok.Setter;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.PlatformTransactionManager;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.transaction.support.TransactionTemplate;
 
 import java.time.LocalDateTime;
@@ -28,6 +30,9 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 @Service
 public class PushTaskService {
+
+    private static final org.slf4j.Logger log =
+            org.slf4j.LoggerFactory.getLogger(PushTaskService.class);
 
     private static final DateTimeFormatter ISO_LOCAL = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss.SSSSSS");
 
@@ -66,15 +71,18 @@ public class PushTaskService {
     private final ContestPushService contestPushService;
     private final ContestRepository contests;
     private final ContestAccountRepository contestAccounts;
+    private final RegistrationFormGuard formGuard;
     private final TransactionTemplate transactionTemplate;
 
     public PushTaskService(ContestPushService contestPushService,
                            ContestRepository contests,
                            ContestAccountRepository contestAccounts,
+                           RegistrationFormGuard formGuard,
                            PlatformTransactionManager txManager) {
         this.contestPushService = contestPushService;
         this.contests = contests;
         this.contestAccounts = contestAccounts;
+        this.formGuard = formGuard;
         this.transactionTemplate = new TransactionTemplate(txManager);
     }
 
@@ -249,8 +257,36 @@ public class PushTaskService {
         });
     }
 
-    /** 启动后台归档清理任务。如果已在运行则返回 False — 对应 start_cleanup_task */
+    /**
+     * 启动后台归档清理任务。如果已在运行则返回 False — 对应 start_cleanup_task。
+     *
+     * <p>⚠️ 状态守卫（2026-10-03 补，B2）：原先**无条件**启动后台线程，
+     * 对 preparing/running/finished 的比赛也照跑。而 {@link #runCleanup} 会
+     * 无条件 setStatus("archived") —— 于是 {@code POST /api/contests/{id}/cleanup}
+     * 成为绕过状态机的后门：preparing 的比赛调一次 cleanup 就变 archived，
+     * 而且这条路径**不冻结报名表**（冻结原先只在 ContestsController.updateContestStatus
+     * 一处），归档比赛的历史数据照样能被改。cleanupContestEntities 遇到
+     * {@code ojConfigId == null} 时返回正常 map 不抛异常，所以这条路径 100% 可达。
+     *
+     * <p>现在只有 {@code archiving}（以及幂等的 archived）能启动。
+     *
+     * @return true 已启动；false 已在运行
+     * @throws ApiException 400 比赛不存在或状态不允许
+     */
     public boolean startCleanupTask(Long contestId) {
+        Contest contest = contests.findById(contestId)
+                .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        String status = contest.getStatus();
+        if ("archived".equals(status)) {
+            // 已归档：清理已由归档流程完成，重复调用无意义（幂等放行但不重跑）
+            log.info("[Cleanup] 比赛已归档，忽略重复 cleanup 启动 contestId={}", contestId);
+            return false;
+        }
+        if (!"archiving".equals(status)) {
+            throw ApiException.badRequest(
+                    "只能对正在归档（archiving）的比赛执行清理，当前状态是「" + status
+                            + "」。请先通过 PUT /api/contests/{id}/status 归档该比赛");
+        }
         synchronized (cleanupTasks) {
             CleanupTaskStatus existing = cleanupTasks.get(contestId);
             if (existing != null && "running".equals(existing.getStatus())) {
@@ -271,16 +307,22 @@ public class PushTaskService {
 
     /** 后台线程执行归档清理 — 对应 _run_cleanup */
     private void runCleanup(Long contestId) {
+        Long formId = null;
         try {
+            Contest contest = contests.findById(contestId).orElse(null);
+            formId = contest == null ? null : contest.getFormId();
             Map<String, Object> result = contestPushService.cleanupContestEntities(contestId);
 
-            // 清理完成，将比赛状态改为 archived
-            transactionTemplate.executeWithoutResult(status -> {
-                contests.findById(contestId).ifPresent(c -> {
-                    c.setStatus("archived");
-                    c.setUpdatedAt(LocalDateTime.now());
-                });
-            });
+            // 归档的唯一入口：状态 → archived 与冻结报名表必须原子完成。
+            // 原先只有 status→archived 在这里（B2，绕过了 ContestsController 的冻结），
+            // 冻结单独在 ContestsController:376 —— 两者分离 = 任何只走其中一条的
+            // 路径都会产生「已归档但表没冻」或「表冻了但没归档」的不一致状态。
+            //
+            // 这里用 transactionTemplate 而不是调本类的 @Transactional archiveContest：
+            // runCleanup 跑在裸 daemon 线程上，**自调用绕过 Spring 代理**，
+            // @Transactional 根本不生效（Round 4 B5 同一个坑）。守卫抛异常时
+            // 状态与冻结必须一起回滚，所以必须是真事务。
+            transactionTemplate.executeWithoutResult(tx -> doArchive(contestId));
 
             synchronized (cleanupTasks) {
                 CleanupTaskStatus task = cleanupTasks.get(contestId);
@@ -293,20 +335,82 @@ public class PushTaskService {
                 }
             }
         } catch (Exception e) {
-            // 清理失败，回退状态为 finished
-            try {
-                transactionTemplate.executeWithoutResult(status -> {
-                    contests.findById(contestId).ifPresent(c -> {
-                        if ("archiving".equals(c.getStatus())) {
-                            c.setStatus("finished");
-                            c.setUpdatedAt(LocalDateTime.now());
-                        }
-                    });
-                });
-            } catch (Exception ignore) {
-                // 回退失败忽略
-            }
+            // 清理失败：状态从 archiving 退回 finished，**并且必须解冻报名表**。
+            //
+            // B1：原先只回滚 status。0 场归档比赛 + 1 场 finished 比赛 +
+            // form.frozen=true 会永久成立 —— unfreezeIfUnreferenced 的全仓唯一
+            // 调用点是 deleteContest（要等用户手动删比赛），而 finished 比赛
+            // 通常不会被删，于是这张表被永久锁死：改不了、删不掉、没有恢复入口。
+            rollbackArchiving(contestId, formId);
             failCleanup(contestId, e.getMessage() == null ? e.toString() : e.getMessage());
+        }
+    }
+
+    /**
+     * 归档收敛点：状态置 archived + 冻结报名表，在同一事务内。
+     *
+     * <p>唯一入口。ContestsController.updateContestStatus（无 OJ 实体的即时归档）
+     * 与本类的 runCleanup（异步归档）都走它，冻结语义只有一处定义。
+     *
+     * <p>本方法**必须经 Spring 代理调用**（由 controller 调用）才有事务；
+     * runCleanup 走的是 {@link #doArchive}（同一个方法体，但由调用方显式开事务）。
+     */
+    @Transactional
+    public void archiveContest(Long contestId) {
+        doArchive(contestId);
+    }
+
+    /**
+     * 归档的实际逻辑（状态 + 冻结，B3 守卫）。调用方负责开事务。
+     *
+     * @throws com.contesthelper.exception.ApiException 比赛不存在（404）
+     * @throws com.contesthelper.exception.ApiException 表被其他未归档比赛占用（409）
+     */
+    private void doArchive(Long contestId) {
+        Contest contest = contests.findById(contestId)
+                .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        // B3 守卫：冻结前确认没有其他未归档比赛占用这张表。放在事务内，
+        // 抛异常时状态改动一起回滚（守卫在改状态**之前**）。
+        formGuard.assertNoOtherOccupyingContestBeforeFreeze(contest.getFormId(), contestId);
+        formGuard.freeze(contest.getFormId());
+        contest.setStatus("archived");
+        contest.setUpdatedAt(LocalDateTime.now());
+        contests.save(contest);
+        log.info("[Contest] 归档完成并冻结报名表 contestId={} formId={}",
+                contestId, contest.getFormId());
+    }
+
+    /**
+     * 归档失败回滚：archiving → finished，且**同步解冻报名表**（B1）。
+     *
+     * <p>两件事必须一起做。状态退回 finished 意味着"归档没发生"，
+     * 冻结也就没有存在理由；只退状态不解冻会留下永久锁死的表。
+     *
+     * <p>解冻用 {@link RegistrationFormGuard#unfreeze}（无条件）而不是
+     * {@code unfreezeIfUnreferenced}：这张表此刻可能正被**本场** finished 比赛
+     * 引用着，而 unfreezeIfUnreferenced 查"还有没有占用者"必然查到自己 →
+     * 拒绝解冻 → 表被两条路径都放弃，bug 原样复现。
+     */
+    private void rollbackArchiving(Long contestId, Long formId) {
+        try {
+            transactionTemplate.executeWithoutResult(status -> {
+                contests.findById(contestId).ifPresent(c -> {
+                    if ("archiving".equals(c.getStatus())) {
+                        c.setStatus("finished");
+                        c.setUpdatedAt(LocalDateTime.now());
+                    }
+                });
+            });
+        } catch (Exception rollbackEx) {
+            log.error("[Cleanup] 归档回滚状态失败 contestId={} cause={}", contestId, rollbackEx.getMessage());
+        }
+        // 解冻在**独立事务**里：状态回滚与解冻不能同生共死，
+        // 否则任一侧失败另一侧也被回滚，表还是锁死。
+        try {
+            formGuard.unfreeze(formId);
+        } catch (Exception unfreezeEx) {
+            log.error("[Cleanup] 归档回滚解冻报名表失败 contestId={} formId={} cause={}",
+                    contestId, formId, unfreezeEx.getMessage());
         }
     }
 

@@ -1,6 +1,8 @@
 package com.contesthelper.service;
 
 import com.contesthelper.exception.ApiException;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Component;
 
 import java.io.IOException;
@@ -18,6 +20,8 @@ import java.util.Map;
  */
 @Component
 public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapter {
+
+    private static final Logger log = LoggerFactory.getLogger(OjScoreboardDomjudge.class);
 
     private static final int TIMEOUT_SECONDS = 30;
 
@@ -144,7 +148,10 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            throw new ApiException(500, "拉取 DOMjudge 榜单失败: " + e.getMessage());
+            // 不回显 e.getMessage()：IOException 消息形如
+            // "Connection refused: /10.0.0.12:8080"，经 GlobalExceptionHandler
+            // 原样返回给客户端等于泄露内网地址与主机名。完整信息只进日志。
+            throw ApiException.badGateway(e, log);
         }
     }
 
@@ -203,7 +210,8 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
             if (e instanceof InterruptedException) {
                 Thread.currentThread().interrupt();
             }
-            throw new ApiException(500, "拉取 DOMjudge 提交记录失败: " + e.getMessage());
+            // 同 fetchScoreboard：异常消息属于内网细节，只进日志。
+            throw ApiException.badGateway(e, log);
         }
     }
 

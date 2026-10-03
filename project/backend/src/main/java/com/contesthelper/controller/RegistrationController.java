@@ -125,8 +125,15 @@ public class RegistrationController {
         r.setUpdatedAt(form.getUpdatedAt());
         r.setRecordCount(recordCount);
         r.setSources(sources == null ? new ArrayList<>() : sources);
-        // 冻结状态透出，前端据此禁用编辑入口
-        r.setFrozen(form.isFrozen());
+        // 冻结状态透出，前端据此禁用编辑入口。
+        //
+        // 必须走 findFrozenFlag 标量投影（DB 真值），**不能**用 form.isFrozen()：
+        // 定向 UPDATE（freezeIfNotFrozen）不刷新 Hibernate 一级缓存，
+        // 同一事务/同一 session 里先归档冻结再走本映射时，实体上的 frozen
+        // 仍是冻结前的 false → 已冻结的表被报成未冻结，前端不禁用编辑入口，
+        // 用户点进去才吃 400。守卫 requireWritable 早就改用标量投影了，
+        // 响应映射这里曾漏掉，是同一个坑的另一半。
+        r.setFrozen(Boolean.TRUE.equals(forms.findFrozenFlag(form.getId())));
         return r;
     }
 
@@ -265,18 +272,15 @@ public class RegistrationController {
     @DeleteMapping("/forms/{formId}")
     @Transactional
     public void deleteForm(@PathVariable Long formId) {
-        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作（含删除）
         RegistrationForm form = formGuard.requireWritable(formId);
-        // 删除前必须确认没有比赛在用这张表。原先直接删，
-        // 会把进行中比赛的报名数据一起带走（form_id 悬空 + registration_count 变 0）。
-        var activeUsers = contests.findByFormId(formId).stream()
-                .filter(c -> !"finished".equals(c.getStatus()) && !"archived".equals(c.getStatus()))
-                .toList();
-        if (!activeUsers.isEmpty()) {
-            String who = activeUsers.stream()
-                    .map(c -> c.getId() + "「" + c.getName() + "」")
-                    .reduce((a, b) -> a + "、" + b).orElse("");
-            throw ApiException.badRequest("该报名表正被比赛使用（" + who + "），不能删除");
+        // 删除前必须确认没有比赛在用这张表。原先的过滤条件把 finished 当成
+        // "不占用"，与现在的占用语义 {preparing,running,finished,archiving} 冲突：
+        // finished 比赛还在读这张表（报表/报名数），删掉等于让它的历史失真。
+        var users = formGuard.findOccupyingContests(formId);
+        if (!users.isEmpty()) {
+            throw ApiException.badRequest("该报名表正被比赛使用（" + formGuard.describe(users)
+                    + "），不能删除");
         }
         records.deleteByFormId(formId);
         forms.delete(form);
@@ -330,7 +334,7 @@ public class RegistrationController {
 
     @DeleteMapping("/forms/{formId}/records")
     @Transactional
-    public Map<String, Object> deleteRecords(@PathVariable Long formId, @RequestBody BulkDeleteRequest payload) {
+    public Map<String, Object> deleteRecords(@PathVariable Long formId, @Valid @RequestBody BulkDeleteRequest payload) {
         // 冻结守卫：原实现直接删 records，完全绕过 forms，冻结表也拦不住
         formGuard.requireWritable(formId);
         Map<String, Object> cleanup = cascadeCleanupRegistrations(formId, payload.getIds());

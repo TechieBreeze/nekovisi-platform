@@ -3,6 +3,7 @@
 import { computed, ref, watch } from 'vue'
 import { Download, GripVertical, Plus, X } from 'lucide-vue-next'
 import draggable from 'vuedraggable'
+import { toast } from 'vue-sonner'
 
 import { updateExportFields } from '@/api/contests'
 import { Button } from '@/components/ui/button'
@@ -32,6 +33,9 @@ const activeFields = ref<string[]>(
   props.savedFields.length > 0 ? props.savedFields : [...SYSTEM_FIELDS, ...props.formFields].map((f) => f.label),
 )
 
+/** 字段配置自动保存的防抖计时器 */
+let saveTimer: ReturnType<typeof setTimeout> | undefined
+
 watch(
   () => props.savedFields,
   (saved) => {
@@ -47,14 +51,26 @@ const allFields = computed(() => [
 const inactiveFields = computed(() => allFields.value.filter((f) => !activeFields.value.includes(f.label)))
 const roomsWithData = computed(() => props.rooms.filter((r) => r.hasAssignments))
 
-// 拖拽排序 / 增删后自动保存字段配置（防抖）
-let saveTimer: ReturnType<typeof setTimeout> | undefined
+/**
+ * 拖拽排序 / 增删后自动保存字段配置（防抖）。
+ *
+ * <p>空数组守卫：后端 `ExportFieldsUpdateRequest.fields` 带 `@NotEmpty`，
+ * PUT `{"fields": []}` 会被 400 拒。原实现没有下限，用户能把所有字段删光，
+ * 防抖 watcher 就会把一个必然失败的请求发出去。UI 上「请至少添加一个字段」
+ * 的空状态也说明这个状态本不该可达 —— 这里直接不删到空，与那段文案一致。
+ *
+ * <p>失败提示不能吞：原来 `.catch(() => {})` 让「保存导出字段配置失败」对用户
+ * 完全不可见（面板上的勾选状态与服务端实际值悄悄分叉），用户按下导出才发现列不对。
+ */
 watch(
   activeFields,
   () => {
     if (saveTimer) clearTimeout(saveTimer)
+    if (activeFields.value.length === 0) return
     saveTimer = setTimeout(() => {
-      void updateExportFields(props.contestId, activeFields.value).catch(() => {})
+      void updateExportFields(props.contestId, activeFields.value).catch((err: unknown) => {
+        toast.error(`导出列配置保存失败：${err instanceof Error ? err.message : '请稍后重试'}`)
+      })
     }, 400)
   },
   { deep: true },
@@ -64,9 +80,21 @@ function addField(label: string) {
   if (!activeFields.value.includes(label)) activeFields.value = [...activeFields.value, label]
 }
 
+/** 最后一个字段不能删 —— 删空后后端 @NotEmpty 会 400，且面板处于无法导出的死状态 */
 function removeField(label: string) {
+  if (activeFields.value.length <= 1) {
+    toast.error('至少保留一个导出列，否则无法导出')
+    return
+  }
   activeFields.value = activeFields.value.filter((f) => f !== label)
 }
+
+/**
+ * 暴露给测试：模板上的 :disabled 只是**表现层**的护栏，removeField 里的判断才是
+ * 真正的防线（拖拽移除、程序化调用等路径都不会经过按钮的 disabled）。
+ * 不暴露它的话，把 removeField 的守卫删掉，测试仍然全绿。
+ */
+defineExpose({ removeField, addField })
 
 function sourceOf(label: string): string {
   return allFields.value.find((f) => f.label === label)?.source ?? ''
@@ -140,7 +168,14 @@ function doExport(roomIds: number[] | null) {
                     {{ element }}
                     <span class="ml-2 text-xs text-muted-foreground">{{ sourceOf(element) }}</span>
                   </span>
-                  <button type="button" class="p-0.5 text-muted-foreground transition-colors hover:text-destructive" :aria-label="`移除 ${element}`" @click="removeField(element)">
+                  <button
+                    type="button"
+                    class="p-0.5 text-muted-foreground transition-colors hover:text-destructive disabled:cursor-not-allowed disabled:opacity-40"
+                    :disabled="activeFields.length <= 1"
+                    :title="activeFields.length <= 1 ? '至少保留一个导出列' : undefined"
+                    :aria-label="`移除 ${element}`"
+                    @click="removeField(element)"
+                  >
                     <X class="size-3.5" />
                   </button>
                 </div>

@@ -4,15 +4,16 @@ import { toast } from 'vue-sonner'
 import type { FieldDef } from '@/types/templates'
 import type { BulkImportResult, RegistrationForm, RegistrationRecord } from '@/types/registration'
 
+import { forgetForm, isFormFrozen, markFormFrozen } from './formFreezeStore'
+
 // ── 冻结守卫 ──────────────────────────────────────────────
+
+export { clearFrozenForms, forgetForm, isFormFrozen, markFormFrozen } from './formFreezeStore'
 
 /**
  * 已被归档比赛锁定的报名表：只能读 / 导出，任何写操作后端都会 400。
  *
- * <p>冻结状态缓存在模块级 Map：调用方不必为了调写接口先拉一遍表详情。
- * `markFormFrozen` 在读到表数据时调用，`isFormFrozen` 在写操作前查。
- *
- * <p>为什么放在 api 层而不是各个组件：写入口散落在 7 个组件里
+ * <p>为什么守卫放在 api 层而不是各个组件：写入口散落在 7 个组件里
  * （RegistrationView / RegistrationTable / EditFieldsDialog / AddRecordDialog /
  * SourceDetailView / SourcesTab / ImportDialog），逐个组件加判断容易漏，
  * 而且将来新增调用点同样会漏。api 层是唯一必经之路。
@@ -20,33 +21,49 @@ import type { BulkImportResult, RegistrationForm, RegistrationRecord } from '@/t
  * <p>这是**体验优化**，不是安全边界 —— 后端 RegistrationFormGuard 才是真正
  * 的拦截点。这里只是让用户点了按钮就得到明确提示，而不是发一个必然失败的
  * 请求再在别处弹一个不知所谓的 400。
+ *
+ * <p>冻结状态本身的存取在 formFreezeStore（登出时要能独立清理，见那里的说明）。
  */
-const frozenForms = new Map<number, boolean>()
 
-/** 记录表状态（从任何读到 RegistrationForm 的地方调用） */
-export function markFormFrozen(form: { id: number; frozen?: boolean } | null | undefined): void {
-  if (form && typeof form.id === 'number') {
-    frozenForms.set(form.id, form.frozen === true)
+/**
+ * 哨兵错误的 name。**判别一律用它，不用 instanceof**（见 lib/frozenError.ts）。
+ *
+ * <p>必须是字符串字面量常量：HMR 重新求值模块时 class 身份会变，但字符串值不变。
+ */
+export const FROZEN_ERROR_NAME = 'FrozenFormError'
+
+/**
+ * 写操作被冻结表拦截时 reject 的哨兵错误。
+ *
+ * <p>守卫已经弹过 toast 了，所以调用方的 catch **必须**识别它并跳过自己的
+ * toast.error —— 否则同一个操作弹两次，第二次还是一句裸的内部文案。
+ *
+ * <p>反过来，非哨兵错误（真正的网络错误 / 后端 400）继续走调用方的 catch，
+ * 正常展示后端返回的 detail 文本。
+ *
+ * <p>构造函数里显式写 `this.name = FROZEN_ERROR_NAME`：Error 的 name 默认来自
+ * 静态原型属性，压缩/转译/子类化都可能改变它的可见值，写死实例字段最稳。
+ */
+export class FrozenFormError extends Error {
+  constructor(action: string) {
+    super(`表单已冻结，无法${action}`)
+    this.name = FROZEN_ERROR_NAME
   }
 }
 
-export function isFormFrozen(formId: number): boolean {
-  return frozenForms.get(formId) === true
+/** 冻结拦截统一的 reject 出口：所有写函数共用，保证 error 一定是哨兵类型 */
+function rejectFrozen(action: string): Promise<never> {
+  return Promise.reject(new FrozenFormError(action))
 }
 
 /**
- * 写操作前的冻结检查。冻结则提示并返回 false，调用方应直接 return。
+ * 写操作前的冻结检查。冻结则弹一次 toast 并返回 false，调用方应直接 return。
  * @returns true = 可以继续发请求
  */
 export function assertFormWritable(formId: number, action: string): boolean {
   if (!isFormFrozen(formId)) return true
   toast.error(`该报名表已被归档比赛冻结，无法${action}。如需修改请复制该表新建一张`)
   return false
-}
-
-/** 清缓存（删除报名表后调用，避免 id 复用时状态残留） */
-export function forgetForm(formId: number): void {
-  frozenForms.delete(formId)
 }
 
 // ── 报名表 ────────────────────────────────────────────────
@@ -79,7 +96,7 @@ export function updateForm(
   formId: number,
   data: { name?: string; fields?: FieldDef[] },
 ): Promise<RegistrationForm> {
-  if (!assertFormWritable(formId, '修改表结构')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '修改表结构')) return rejectFrozen('修改表结构')
   return request<RegistrationForm>(`/api/registrations/forms/${formId}`, {
     method: 'PUT',
     body: JSON.stringify(data),
@@ -88,7 +105,7 @@ export function updateForm(
 
 /** DELETE /api/registrations/forms/{formId} */
 export function deleteForm(formId: number): Promise<void> {
-  if (!assertFormWritable(formId, '删除报名表')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '删除报名表')) return rejectFrozen('删除报名表')
   const p = request<void>(`/api/registrations/forms/${formId}`, { method: 'DELETE' })
   forgetForm(formId)
   return p
@@ -113,7 +130,7 @@ export function createRecord(
   formId: number,
   data: { data: Record<string, unknown>; source?: string },
 ): Promise<RegistrationRecord> {
-  if (!assertFormWritable(formId, '添加报名')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '添加报名')) return rejectFrozen('添加报名')
   return request<RegistrationRecord>(`/api/registrations/forms/${formId}/records`, {
     method: 'POST',
     body: JSON.stringify(data),
@@ -126,7 +143,7 @@ export function updateRecord(
   recordId: number,
   data: { data: Record<string, unknown> },
 ): Promise<RegistrationRecord> {
-  if (!assertFormWritable(formId, '修改报名')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '修改报名')) return rejectFrozen('修改报名')
   return request<RegistrationRecord>(`/api/registrations/forms/${formId}/records/${recordId}`, {
     method: 'PATCH',
     body: JSON.stringify(data),
@@ -135,7 +152,7 @@ export function updateRecord(
 
 /** DELETE /api/registrations/forms/{formId}/records（批量，body: { ids }） */
 export function deleteRecords(formId: number, ids: number[]): Promise<void> {
-  if (!assertFormWritable(formId, '删除报名')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '删除报名')) return rejectFrozen('删除报名')
   return request<void>(`/api/registrations/forms/${formId}/records`, {
     method: 'DELETE',
     body: JSON.stringify({ ids }),
@@ -146,7 +163,7 @@ export function deleteRecords(formId: number, ids: number[]): Promise<void> {
 
 /** DELETE /api/registrations/forms/{formId}/source/{source} */
 export function deleteBySource(formId: number, source: string): Promise<RegistrationForm> {
-  if (!assertFormWritable(formId, '删除来源数据')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '删除来源数据')) return rejectFrozen('删除来源数据')
   return request<RegistrationForm>(`/api/registrations/forms/${formId}/source/${encodeURIComponent(source)}`, {
     method: 'DELETE',
   })
@@ -154,7 +171,7 @@ export function deleteBySource(formId: number, source: string): Promise<Registra
 
 /** PUT /api/registrations/forms/{formId}/source-group */
 export function setSourceGroup(formId: number, data: { source: string; group: string }): Promise<RegistrationForm> {
-  if (!assertFormWritable(formId, '修改来源组别')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '修改来源组别')) return rejectFrozen('修改来源组别')
   return request<RegistrationForm>(`/api/registrations/forms/${formId}/source-group`, {
     method: 'PUT',
     body: JSON.stringify(data),
@@ -168,7 +185,7 @@ export function importRecords(
   formId: number,
   data: { source: string; records: Record<string, unknown>[] },
 ): Promise<BulkImportResult> {
-  if (!assertFormWritable(formId, '导入报名')) return Promise.reject(new Error('表单已冻结'))
+  if (!assertFormWritable(formId, '导入报名')) return rejectFrozen('导入报名')
   return request<BulkImportResult>(`/api/registrations/forms/${formId}/import`, {
     method: 'POST',
     body: JSON.stringify(data),

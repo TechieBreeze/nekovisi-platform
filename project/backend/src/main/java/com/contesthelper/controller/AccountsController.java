@@ -9,6 +9,8 @@ import com.contesthelper.service.DomjudgeClient;
 import com.contesthelper.service.DomjudgeWebClientFactory;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.ResponseEntity;
 import org.springframework.transaction.annotation.Transactional;
@@ -26,9 +28,15 @@ import java.util.*;
 @RequestMapping("/api")
 public class AccountsController {
 
+    private static final Logger log = LoggerFactory.getLogger(AccountsController.class);
+
+    /** 502 响应体里给客户端看的固定文案 —— 绝不回显 e.getMessage()（见 badGateway）。 */
+    private static final String OJ_UNAVAILABLE = "OJ 服务不可用，请检查网络与 OJ 配置后重试";
+
     private final OjConfigRepository ojConfigs;
     private final AccountBatchRepository batches;
     private final AccountRepository accounts;
+    private final RegistrationFormRepository forms;
     private final AccountGenerator accountGenerator;
     private final DomjudgeClient domjudge;
     private final DomjudgeWebClientFactory webClientFactory;
@@ -36,15 +44,37 @@ public class AccountsController {
     public AccountsController(OjConfigRepository ojConfigs,
                               AccountBatchRepository batches,
                               AccountRepository accounts,
+                              RegistrationFormRepository forms,
                               AccountGenerator accountGenerator,
                               DomjudgeClient domjudge,
                               DomjudgeWebClientFactory webClientFactory) {
         this.ojConfigs = ojConfigs;
         this.batches = batches;
         this.accounts = accounts;
+        this.forms = forms;
         this.accountGenerator = accountGenerator;
         this.domjudge = domjudge;
         this.webClientFactory = webClientFactory;
+    }
+
+    /**
+     * 把远程调用异常翻成 502，且**不回显 e.getMessage()**。
+     *
+     * <p>为什么：catch 的是宽泛 Exception，里面混着 IOException / ConnectException /
+     * HttpTimeoutException，它们的 getMessage() 形如
+     * {@code Connection refused: /127.0.0.1:8080} 或
+     * {@code HTTP 401 from https://internal-judge.corp:12345/api/users}。
+     * 原实现直接塞进响应体，经 GlobalExceptionHandler:39-40 原样返回客户端 ——
+     * 这等于把内网拓扑、OJ 内部主机名、端口全部暴露出去（SSRF 信息泄露）。
+     *
+     * <p>对照：同方法里的 HttpStatusException 分支只回 truncate(e.body, 300)，
+     * 是 DJ 自己的业务报错（可控内容 + 有长度上限），不需要像这里这样藏。
+     *
+     * <p>完整异常（含堆栈）只进后端日志。
+     */
+    private static ApiException badGateway(Exception e) {
+        log.warn("OJ 远程调用失败，转 502: {}", e.toString(), e);
+        return new ApiException(502, OJ_UNAVAILABLE);
     }
 
     // ==================== OJ 配置 CRUD ====================
@@ -222,6 +252,12 @@ public class AccountsController {
     @PostMapping("/accounts/generate")
     @Transactional
     public AccountBatchResponse generateAccounts(@Valid @RequestBody GenerateRequest data) {
+        // 存在性校验：formId 非空 ≠ 报名表存在。GenerateRequest 的 @NotNull 只挡 null，
+        // 指向一张已删除的报名表同样必须 400 —— 否则生成的 batch 关联不到任何报名数据，
+        // 运营拿到一个"成功"但永远为空的批次。
+        if (!forms.existsById(data.getFormId())) {
+            throw ApiException.badRequest("关联的报名表不存在: form_id=" + data.getFormId());
+        }
         AccountBatch batch = new AccountBatch();
         batch.setFormId(data.getFormId());
         batch.setPrefix(data.getPrefix());
@@ -367,7 +403,7 @@ public class AccountsController {
         } catch (DomjudgeClient.HttpStatusException e) {
             throw new ApiException(e.statusCode, truncate(e.body, 300));
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
     }
 
@@ -393,7 +429,7 @@ public class AccountsController {
                 userid = String.valueOf(m.get("userid"));
             }
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
         var client = webClientFactory.get(configId, c.getBaseUrl(), c.getUsername(), c.getPassword());
         int uid;
@@ -420,7 +456,7 @@ public class AccountsController {
                 teamid = String.valueOf(m.get("teamid"));
             }
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
         var client = webClientFactory.get(configId, c.getBaseUrl(), c.getUsername(), c.getPassword());
         int teamidInt;
@@ -445,7 +481,7 @@ public class AccountsController {
         } catch (DomjudgeClient.HttpStatusException e) {
             throw new ApiException(e.statusCode, truncate(e.body, 300));
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
     }
 
@@ -458,7 +494,7 @@ public class AccountsController {
         } catch (DomjudgeClient.HttpStatusException e) {
             throw new ApiException(e.statusCode, truncate(e.body, 300));
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
     }
 
@@ -492,7 +528,7 @@ public class AccountsController {
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
     }
 
@@ -519,7 +555,7 @@ public class AccountsController {
         } catch (ApiException e) {
             throw e;
         } catch (Exception e) {
-            throw new ApiException(502, e.getMessage());
+            throw badGateway(e);
         }
     }
 

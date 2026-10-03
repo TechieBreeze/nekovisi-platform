@@ -1,5 +1,6 @@
 package com.contesthelper.controller;
 
+import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.ContestAccount;
 import com.contesthelper.repository.ContestAccountRepository;
 import com.contesthelper.service.AccountAssembler;
@@ -70,9 +71,37 @@ public class ContestAccountPushController {
                                                 @RequestBody(required = false) Map<String, Object> body) {
         Integer pwdLen = null;
         if (body != null && body.get("password_length") != null) {
-            pwdLen = Integer.parseInt(String.valueOf(body.get("password_length")));
+            pwdLen = parsePasswordLength(body.get("password_length"));
         }
         return contestAccountService.generateContestAccounts(contestId, pwdLen);
+    }
+
+    /**
+     * 解析 password_length，非数字 → 400 而不是 500。
+     *
+     * <p>原先直接 {@code Integer.parseInt(String.valueOf(...))} 无任何保护：
+     * body 传 {@code {"password_length": "abc"}} 或 {@code {"password_length": {}}}
+     * 会抛 NumberFormatException 落到 GlobalExceptionHandler 的兜底 handler
+     * → HTTP 500。语义上这是客户端传参错误，必须 400 + 可操作提示。
+     *
+     * <p>注意 JSON 里数字可能被反序列化成 Integer/Long/Double，统一走
+     * {@code String.valueOf} 再 parse：Double 会得到 "10.0" 也被拒（不是整数），
+     * 语义正确。
+     */
+    private Integer parsePasswordLength(Object raw) {
+        if (raw instanceof Number n) {
+            return n.intValue();
+        }
+        String s = String.valueOf(raw).trim();
+        if (s.isEmpty()) {
+            return null;
+        }
+        try {
+            return Integer.parseInt(s);
+        } catch (NumberFormatException e) {
+            throw ApiException.badRequest(
+                    "password_length 必须是整数，收到的是「" + s + "」。省略该字段则使用比赛配置的默认长度");
+        }
     }
 
     // ─── 推送状态 ──────────────────────────────────────────
@@ -117,7 +146,16 @@ public class ContestAccountPushController {
         return out;
     }
 
-    /** POST /api/contests/{contestId}/cleanup */
+    /**
+     * POST /api/contests/{contestId}/cleanup
+     *
+     * <p>状态守卫在 {@link PushTaskService#startCleanupTask} 内（B2）：只有
+     * {@code archiving} 的比赛能启动清理，{@code archived} 幂等返回 started=false，
+     * 其余状态一律 400 —— 明确指出当前状态并给出正确操作路径。
+     *
+     * <p>原先这里无校验，且后台线程无条件 setStatus("archived")，于是这个端点
+     * 成为绕过状态机 + 绕过报名表冻结的后门。
+     */
     @PostMapping("/cleanup")
     public Map<String, Object> cleanupContest(@PathVariable Long contestId) {
         // Round 7 m4: 返回字段与 getCleanupStatus 对齐（status/deleted/failed/...），

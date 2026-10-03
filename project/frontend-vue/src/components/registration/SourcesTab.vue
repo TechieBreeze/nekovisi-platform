@@ -10,6 +10,7 @@ import { ConfirmDialog, EmptyState } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
+import { toastErrorUnlessFrozen } from '@/lib/frozenError'
 import type { RegistrationForm } from '@/types/registration'
 
 import SourceDetailView from './SourceDetailView.vue'
@@ -57,7 +58,7 @@ async function saveGroup(source: string) {
     // 本地接管后端返回的最新 form（避免父级异步 fetch 期间 UI 显示旧值）
     emit('updated', updated)
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '组别更新失败')
+    toastErrorUnlessFrozen(err, '组别更新失败')
   }
 }
 
@@ -107,7 +108,7 @@ async function confirmDelete() {
     }
     deleteTarget.value = null
   } catch (err) {
-    toast.error(err instanceof Error ? err.message : '删除失败，请重试')
+    toastErrorUnlessFrozen(err, '删除失败，请重试')
   } finally {
     deleting.value = false
   }
