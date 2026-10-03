@@ -436,7 +436,7 @@ def cleanup_room(c, rid):
 # ───────── 跑前检查（章节 十.11.0） ─────────
 
 
-def preflight_check(c):
+def preflight_check(c, clean=True):
     """跑前检查：后端 8800 + DJ 12345 + OJ config。
 
     失败用 expect_or_fatal 中断（不能继续测下去）。包括：
@@ -519,10 +519,18 @@ def preflight_check(c):
     )
 
     # 5. 上一轮残留清理（幂等）。只清本套件自己的前缀，不碰你已有的业务数据。
-    try:
-        cleanup_previous_round(c, prefix="E2E_")
-    except Exception as e:
-        print(f"  [preflight] 清理上一轮残留异常（不中断）：{e}")
+    #
+    #    clean=False 用于**依赖上游 fixture 的阶段**（阶段 3/4 消费阶段 2 落盘的
+    #    .e2e_fixture.json）。它们若也调清理，会把阶段 2 刚建的报名表/机房删掉，
+    #    自己的 fixture 随即失效 —— 实测 stage2 跑完 cid=66/fid=64 可用，
+    #    stage3 一进 preflight 就把 form 64 删了，随后 3.1.1 报「报名表无记录」。
+    if clean:
+        try:
+            cleanup_previous_round(c, prefix="E2E_")
+        except Exception as e:
+            print(f"  [preflight] 清理上一轮残留异常（不中断）：{e}")
+    else:
+        print("  [preflight] 跳过残留清理（clean=False，保留上游 fixture）")
 
     print(f"  ✅ [preflight OK] 后端 + DJ + OJ config + DJ 端点健康 全部就绪")
 

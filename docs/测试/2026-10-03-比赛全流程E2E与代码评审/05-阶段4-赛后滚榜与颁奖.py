@@ -170,7 +170,7 @@ def t4_6_restore_last_good(c, cid):
     expect(code == 200, "4.6.2", f"防 restore 报错：{r}")
 
     setup_test("4.6.3 重建后 cache == last-good")
-    code, cache = c.get(f"/api/contests/{cid}/scoreboard/cache").json()
+    code, cache = c.get(f"/api/contests/{cid}/scoreboard/cache")
     expect(code == 200, "4.6.3", "")
     # 校验重建内容一致
     expect(len(cache.get("rows", [])) > 0, "4.6.3 rows",

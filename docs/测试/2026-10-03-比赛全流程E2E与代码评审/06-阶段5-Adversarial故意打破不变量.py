@@ -201,7 +201,7 @@ def main():
     # 见下方断言），而 cid_arc 还被后面 20 多个用例（ADV29-40）引用。
     # 之前直接删 cid_arc，导致后续全部 404「比赛不存在」—— 一个破坏性用例
     # 污染了整个 suite。
-    setup_test("ADV4 delete archived 比赛 → 400")
+    setup_test("ADV4 delete archived 比赛 → 200（产品已确认：归档态允许删除）")
     code_v, victim = c.post("/api/contests/", {
         "name": f"ADV-VIC-{suffix}",
         "prefix": f"AVC{suffix[-6:]}",
@@ -214,13 +214,20 @@ def main():
         c.put(f"/api/contests/{vic_id}/status", {"status": "running"})
         c.put(f"/api/contests/{vic_id}/status", {"status": "finished"})
         c.put(f"/api/contests/{vic_id}/status", {"status": "archived"})
+        _vc, vbefore = c.get(f"/api/contests/{vic_id}")
+        expect(vbefore.get("status") in ("archiving", "archived"), "ADV4 前置：确为归档态",
+               f"实际 {vbefore.get('status')}")
         code, r = c.delete(f"/api/contests/{vic_id}")
-        # 记录实际行为：归档态当前是**允许**删除的（200），不是 400。
-        # 这属于 plan 12.3「需要产品拍板」的 P1，不是 P0 —— 不断言对错，
-        # 只把实测值写进 detail，避免用错期望把真行为掩盖成 bug。
-        expect(code in (200, 400), "ADV4 delete-archived-实际行为已记录",
-               f"期望 400（设计意图：归档不可删），实测 {code}："
-               f"{'归档态当前允许删除 → 需产品确认是否要加守卫' if code == 200 else '归档态正确拒绝'}")
+        # 产品决策：归档态**允许**删除。原断言写的 400（来自旧设计意图）已过时。
+        expect(code == 200, "ADV4 delete-archived-允许",
+               f"产品已确认归档态可删，期望 200，实际 {code}：{r}")
+        # 反向断言：真的删掉了（防"返回 200 但数据还在"这种假绿）
+        _ac, after = c.get(f"/api/contests/{vic_id}")
+        expect(after is None or after == {} or "detail" in (after or {}),
+               "ADV4b 删除后回读为空",
+               f"期望查不到，实际 {str(after)[:120]}（防 200 但没真删）")
+    else:
+        expect(False, "ADV4", "牺牲比赛创建失败，无法测")
 
     # ADV5 — 清理中（archiving）再 cleanup → 200 幂等或 409
     setup_test("ADV5 cleanup 后再 cleanup → 200 幂等")

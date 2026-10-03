@@ -422,11 +422,25 @@ def main():
     print(f"  rooms         = {rooms}")
     print(f"  suffix        = {suffix}")
 
-    print_summary("阶段 2 多源报名与比赛搭建")
-    return {
+    # 落盘 fixture 供阶段 3 / 4 消费。
+    # 之前阶段 3/4 的 main() 是空的（只有 TODO 注释），根因就是没有任何机制
+    # 把 cid/fid 传给下游 —— 它们的 expect_or_fatal(True, "fixture_ok") 恒真，
+    # 于是整个阶段静默跳过。落盘是让 3/4 能真正跑起来的最小改动。
+    fixture = {
         "fid": fid, "cid": cid, "oj_id": oj_id,
-        "rooms": rooms, "suffix": suffix,
+        "rooms": rooms, "room_a": room_a, "room_b": room_b, "room_c": room_c,
+        "suffix": suffix,
     }
+    try:
+        with open(os.path.join(os.path.dirname(os.path.abspath(__file__)),
+                               ".e2e_fixture.json"), "w", encoding="utf-8") as f:
+            json.dump(fixture, f, ensure_ascii=False, indent=2)
+        print(f"  → fixture 已写入 .e2e_fixture.json（阶段 3/4 会读它）")
+    except Exception as e:
+        print(f"  ⚠️ fixture 落盘失败（阶段 3/4 将无法运行）：{e}")
+
+    print_summary("阶段 2 多源报名与比赛搭建")
+    return fixture
 
 
 if __name__ == "__main__":

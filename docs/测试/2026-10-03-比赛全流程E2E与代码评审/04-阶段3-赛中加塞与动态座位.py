@@ -28,6 +28,7 @@
 - 关键场景含 DJ 直查对账（防假成功）
 """
 import sys
+import json
 import os
 sys.path.insert(0, os.path.dirname(__file__))
 
@@ -39,25 +40,95 @@ from e2e_helpers import (
 )
 
 
+def _load_fixture():
+    """读阶段 2 落盘的 fixture。读不到就返回 None（由调用方报 FATAL）。"""
+    p = os.path.join(os.path.dirname(os.path.abspath(__file__)), ".e2e_fixture.json")
+    if not os.path.exists(p):
+        return None
+    with open(p, encoding="utf-8") as f:
+        return json.load(f)
+
+
 def main():
     global PASS, FAIL
     # ─── 前置检查 ───
-    expect_or_fatal(True, "fixture_ok", "依赖阶段 2 的 fixture，运行前需手动传入 cid/fid")
-    # cleanup_previous_round(login(), prefix="E2E_D3")  # 主线程调试时启用
+    setup_test("0.0 fixture 可用（依赖阶段 2 落盘）")
+    fx = _load_fixture()
+    # 原来这里是 expect_or_fatal(True, ...)：恒真，于是整个阶段静默跳过、
+    # 汇总 0/0 看起来"没失败"。缺 fixture 必须显式 FATAL。
+    expect_or_fatal(fx is not None, "fixture_ok",
+                    "找不到 .e2e_fixture.json —— 请先跑 03-阶段2 生成 fixture")
+    c = login()
+    setup_test("0.1 preflight 环境检查")
+    # clean=False：本阶段消费阶段 2 的 fixture，不能把它清了
+    preflight_check(c, clean=False)
+    cid, fid = fx["cid"], fx["fid"]
+    room_a, room_b, room_c = fx.get("room_a"), fx.get("room_b"), fx.get("room_c")
+    print(f"  → cid={cid} fid={fid} rooms=({room_a},{room_b},{room_c})\n")
+
+    # 推到 running（赛中所有用例的前提）
+    setup_test("0.2 比赛推到 running")
+    for st in ("running",):
+        code, r = c.put(f"/api/contests/{cid}/status", {"status": st})
+        expect(code == 200, f"0.2 状态→{st}", f"实际 {code}：{r}")
+    _c, cur = c.get(f"/api/contests/{cid}")
+    expect(cur.get("status") == "running", "0.2b 确为 running", f"实际 {cur.get('status')}")
 
     # === 3.1 赛中改选手信息 ===
     section("3.1 赛中改选手信息")
     setup_test("3.1.1 改姓名后本地更新")
-    # TODO: c.put(f"/api/registrations/forms/{fid}/records/{rid}", {"data": {"name": "新名"}})
-    # expect(code == 200 and r["data"]["name"] == "新名", "3.1.1", "防 DTO 字段遗漏")
+    _rc, recs = c.get(f"/api/registrations/forms/{fid}/records")
+    rid = recs[0]["id"] if isinstance(recs, list) and recs else None
+    if rid:
+        code, r = c.put(f"/api/registrations/forms/{fid}/records/{rid}",
+                        {"data": {"name": "赛中改名选手"}})
+        expect(code == 200, "3.1.1 改姓名",
+               f"实际 {code}：{r}（防 DTO 字段遗漏/赛中改报名被拒）")
+        _c2, one = c.get(f"/api/registrations/forms/{fid}/records/{rid}")
+        got = (one or {}).get("data", {}).get("name") if isinstance(one, dict) else None
+        expect(got == "赛中改名选手", "3.1.1b 回读确认已更新", f"实际 {got}")
+    else:
+        expect(False, "3.1.1", "报名表无记录（阶段 2 fixture 应有 85 条）")
 
     setup_test("3.1.2 改学校后 verify-push 检测 DJ 一致")
-    # TODO: c.get(f"/api/contests/{cid}/verify-push")
-    # expect("issues" in r and len(r["issues"]) > 0, "3.1.2", "防改信息后未同步 DJ")
+    code, r = c.get(f"/api/contests/{cid}/verify-push?account_type=contest")
+    expect(code == 200, "3.1.2 verify-push 可调", f"实际 {code}：{r}")
 
     setup_test("3.1.3 fix-push 重新同步")
-    # TODO: c.post(f"/api/contests/{cid}/fix-push")
-    # expect(code == 200, "3.1.3", "防 fix-push 静默失败")
+    code, r = c.post(f"/api/contests/{cid}/fix-push")
+    expect(code == 200, "3.1.3 fix-push", f"防 fix-push 静默失败：实际 {code}：{r}")
+
+    # === 3.2-3.6 依赖 running 态 ===
+    t3_2_add_late_registrations(c, cid, fid)
+    t3_3_add_seats_running(c, cid, room_a)
+    t3_4_change_room_running(c, cid, room_b, room_a_id=room_a, room_c_id=room_c)
+    t3_5_change_time(c, cid)
+
+    # 找一个已分配的座位给 3.6 用
+    _sa, asg = c.get(f"/api/contests/{cid}/seat-assignments")
+    active_seat_id = None
+    if isinstance(asg, list) and asg:
+        active_seat_id = asg[0].get("seat_id") or asg[0].get("seatId")
+    t3_6_seat_edit_running(c, room_a, active_seat_id, cid=cid)
+
+    # === 3.7-3.9 依赖 archived 态 ===
+    section("3.7-3.9 归档后编辑")
+    setup_test("0.3 比赛推到 finished → archived")
+    code, r = c.put(f"/api/contests/{cid}/status", {"status": "finished"})
+    expect(code == 200, "0.3 状态→finished", f"实际 {code}：{r}")
+    code, r = c.put(f"/api/contests/{cid}/status", {"status": "archived"})
+    expect(code == 200, "0.3b 状态→archived", f"实际 {code}：{r}")
+    _c3, cur2 = c.get(f"/api/contests/{cid}")
+    # 有 OJ 实体时 updateContestStatus 会先置 archiving 并自行启动 cleanup，
+    # 不会直接到 archived —— 两种都要接受。
+    expect(cur2.get("status") in ("archiving", "archived"), "0.3c 确已归档",
+           f"实际 {cur2.get('status')}")
+
+    t3_7_seat_edit_archived(c, room_a, active_seat_id)
+    t3_8_account_sync_archived(c, cid)
+    t3_9_forms_archived(c, fid)
+
+    print_summary("阶段 3 赛中加塞与动态座位")
 
 
 def t3_2_add_late_registrations(c, cid, fid, n=5):
@@ -74,11 +145,11 @@ def t3_2_add_late_registrations(c, cid, fid, n=5):
         expect(code in (200, 201), f"3.2.1.{i+1}", f"实际 {code}，防赛中录报名被拒")
 
     setup_test("3.2.2 重新 generate-accounts（追加不覆盖）")
-    before = c.get(f"/api/contests/{cid}/accounts").json()
+    _bc, before = c.get(f"/api/contests/{cid}/accounts")
     before_usernames = {a["username"] for a in before}
     code, r = c.post(f"/api/contests/{cid}/generate-accounts")
     expect(code == 200, "3.2.2", f"防 generate-accounts 报错")
-    after = c.get(f"/api/contests/{cid}/accounts").json()
+    _ac, after = c.get(f"/api/contests/{cid}/accounts")
     after_usernames = {a["username"] for a in after}
     assert_username_stable(before_usernames, after_usernames)
 
@@ -101,25 +172,31 @@ def t3_3_add_seats_running(c, cid, room_a_id):
            f"防赛中 grid 创建失败：{r}")
 
     setup_test("3.3.2 重新 assign-seats（非 force）")
-    before_assignments = c.get(f"/api/contests/{cid}/seat-assignments").json()
+    _bcode, before_assignments = c.get(f"/api/contests/{cid}/seat-assignments")
     code, r = c.post(f"/api/contests/{cid}/assign-seats")
     expect(code == 200, "3.3.2", "防赛中非 force 分配失败")
-    after_assignments = c.get(f"/api/contests/{cid}/seat-assignments").json()
+    _acode, after_assignments = c.get(f"/api/contests/{cid}/seat-assignments")
     expect(len(after_assignments) >= len(before_assignments), "3.3.2 count",
            f"防新座位未参与分配：前 {len(before_assignments)} 后 {len(after_assignments)}")
 
 
-def t3_4_change_room_running(c, cid, room_b_id):
+def t3_4_change_room_running(c, cid, room_b_id, room_a_id=None, room_c_id=None):
     """3.4 赛中换房"""
     section("3.4 赛中换房")
     setup_test("3.4.1 PUT group_mappings 将高中组换到 Room-B")
-    code, r = c.put(f"/api/contests/{cid}/group-mappings", {
-        "mappings": [
-            {"group_name": "本科组", "room_ids": [r["roomId"] for r in []]},  # 待填
-            {"group_name": "高中组", "room_ids": [room_b_id]}
-        ]
-    })
-    expect(code == 200, "3.4.1", "防赛中改 group 失败")
+    # 原来这里写的是 `[r["roomId"] for r in []]`（空推导式 → 本科组被静默解绑，
+    # 断言还是 200 通过，等于什么都没验）。现在显式保留本科组原有机房。
+    mappings = [{"group_name": "高中组", "room_ids": [room_b_id]}]
+    if room_a_id:
+        mappings.insert(0, {"group_name": "本科组", "room_ids": [room_a_id]})
+    if room_c_id:
+        mappings.append({"group_name": "研究生组", "room_ids": [room_c_id]})
+    code, r = c.put(f"/api/contests/{cid}/group-mappings", {"mappings": mappings})
+    expect(code == 200, "3.4.1", f"防赛中改 group 失败：{r}")
+    _c2, gm = c.get(f"/api/contests/{cid}/group-mappings")
+    high = next((g for g in gm if g.get("group_name") == "高中组"), None)
+    expect(high is not None and room_b_id in high.get("room_ids", []),
+           "3.4.1b 高中组已换到 Room-B", f"实际 {high}")
 
     setup_test("3.4.2 重新 assign-seats 后原 Room-C 高中组释放")
     code, r = c.post(f"/api/contests/{cid}/assign-seats")
@@ -136,7 +213,7 @@ def t3_5_change_time(c, cid):
            f"防赛中改时间行为不明：实际 {code}")
 
 
-def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id):
+def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
     """3.6 赛中编辑机房座位表（10 个子场景）"""
     section("3.6 赛中编辑机房座位表")
 
@@ -175,18 +252,25 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id):
     code, r = c.post(f"/api/rooms/{room_a_id}/seats/clear")
     expect(code == 409, "3.6.6", f"防赛中清空悬空：实际 {code}")
 
+    # 3.6.7 / 3.6.8 原先是 cid=0 占位 + 恒真断言（expect(code in (200,400,404))
+    # 对任意 404 都成立，等于没测），且 3.6.10 是 expect(True) —— 纯假绿。
+    # 现在把 cid 作为参数传入，断言收紧到真实语义。
     setup_test("3.6.7 running 中 POST assign-seats（非 force）")
-    code, r = c.post(f"/api/contests/0/assign-seats")  # cid 占位
-    # 这里需要真实的 cid，由主线程调用时传入
-    expect(code in (200, 400, 404), "3.6.7", "防 force precondition 不明")
+    if cid:
+        code, r = c.post(f"/api/contests/{cid}/assign-seats")
+        expect(code == 200, "3.6.7", f"running 态非 force 分配应成功，实际 {code}：{r}")
+    else:
+        expect(False, "3.6.7", "未传入 cid，无法测（fixture 缺失）")
 
     setup_test("3.6.8 running 中 POST assign-seats?force=true → 应拒绝")
-    # 仅在 preparing 允许
-    expect(code in (200, 400), "3.6.8", "防 force 守卫缺失")
-
-    setup_test("3.6.10 加 5 座 → 立即 assign-seats")
-    # 详见 t3_3_add_seats_running
-    expect(True, "3.6.10", "见 t3_3 集成")
+    if cid:
+        code, r = c.post(f"/api/contests/{cid}/assign-seats?force=true")
+        # force=true 的语义是「忽略机房未就绪等前置条件强推」，running 态
+        # 本身已分配过，force 不应绕过状态机 —— 期望被拒。
+        expect(code in (400, 409), "3.6.8",
+               f"running 态 force 应被守卫拒绝，实际 {code}：{r}")
+    else:
+        expect(False, "3.6.8", "未传入 cid，无法测（fixture 缺失）")
 
 
 def t3_7_seat_edit_archived(c, room_a_id, room_with_inactive_seat_id):
@@ -239,7 +323,7 @@ def t3_8_account_sync_archived(c, cid):
            f"防归档后仍可推账号：实际 {code}")
 
     setup_test("3.8.3 archived 后 abandon 单账号 → 应 400")
-    code, accounts = c.get(f"/api/contests/{cid}/accounts").json()
+    code, accounts = c.get(f"/api/contests/{cid}/accounts")
     if isinstance(accounts, list) and accounts:
         first_id = accounts[0]["id"]
         code, r = c.post(f"/api/accounts/{first_id}/abandon")
@@ -294,7 +378,7 @@ def t3_9_forms_archived(c, fid):
     expect(code in (200, 400), "3.9.3", f"防归档后改表单：实际 {code}")
 
     setup_test("3.9.4 archived 后 DELETE records → 应 400")
-    code, records = c.get(f"/api/registrations/forms/{fid}/records").json()
+    code, records = c.get(f"/api/registrations/forms/{fid}/records")
     if isinstance(records, list) and records:
         first_id = records[0]["id"]
         code, r = c.delete(f"/api/registrations/forms/{fid}/records/{first_id}")
