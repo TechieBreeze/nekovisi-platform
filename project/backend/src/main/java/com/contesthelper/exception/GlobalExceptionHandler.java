@@ -119,7 +119,7 @@ public class GlobalExceptionHandler {
      * <ul>
      *   <li>{@code ContestResponse.exportFieldToString} —— 读取侧的脏数据守卫；</li>
      *   <li>{@code ResolverService} / {@code EventFeedService} 的"比赛不存在/OJ 未关联"等 4 处；</li>
-     *   <li>{@code RoomsController} 的"结束编号不能小于起始编号"等。</li>
+     *   <li>{@code RoomsController} 的"结束编号不能小于起始编号"等。
      * </ul>
      * 其中 ContestResponse 那条最要命：{@code contests.export_fields} 是 NOT NULL 列，
      * 03af604 之前用 Map 结构写入的存量脏数据会让**每一次读取该比赛的 GET 都 500**。
@@ -128,12 +128,29 @@ public class GlobalExceptionHandler {
      * {@code catch (IllegalArgumentException e) -> badRequest}，本 handler 不影响它们；
      * 而 {@link DomjudgeClient.HttpStatusException} 继承 RuntimeException 不是
      * IllegalArgumentException，proxy 链路的 4xx 状态码透传也不受影响。
+     *
+     * <p>R11-C-008 防御：本 handler 的输入 e.getMessage() 来自业务文案（RoomsController
+     * / EventFeedService / ContestResponse 均经人工 review），不暴露数据库列名/路径。
+     * 但 IAE 也可来自 Spring 框架内部（罕见）。这里做长度限制与多行收敛：
+     * 仅取**首行**且 ≤ 200 字符，避免任何调用方把异常栈链透传到前端。
      */
     @ExceptionHandler(IllegalArgumentException.class)
     public ResponseEntity<Map<String, String>> handleIllegalArgument(IllegalArgumentException e) {
-        String msg = e.getMessage();
+        String msg = sanitize(e.getMessage());
         return ResponseEntity.status(HttpStatus.BAD_REQUEST)
-                .body(Map.of("detail", msg == null || msg.isBlank() ? "请求参数不合法" : msg));
+                .body(Map.of("detail", msg));
+    }
+
+    /** R11-C-008 防御：截到首行且 ≤ 200 字符 */
+    private static String sanitize(String raw) {
+        if (raw == null || raw.isBlank()) {
+            return "请求参数不合法";
+        }
+        String firstLine = raw.split("\\r?\\n", 2)[0];
+        if (firstLine.length() > 200) {
+            firstLine = firstLine.substring(0, 200) + "...";
+        }
+        return firstLine;
     }
 
     /**

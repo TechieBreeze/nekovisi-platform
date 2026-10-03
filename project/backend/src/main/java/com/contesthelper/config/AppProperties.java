@@ -52,4 +52,29 @@ public class AppProperties {
     public Path bundleDir() {
         return dataDirPath().getParent().resolve("frontend").resolve("dist");
     }
+
+    /**
+     * 生产模式 CORS 允许的 Origin 列表 — R11-C-005 修复。
+     *
+     * <p>配置项：{@code contesthelper.cors-allowed-origins}，环境变量 {@code CONTESTHELPER_CORS_ALLOWED_ORIGINS}。
+     * 多个 origin 用逗号分隔（如 {@code "https://contest.example.com,https://admin.example.com"}）。
+     *
+     * <p>语义：
+     * - dev 模式：忽略此选项，始终允许 {@code http://localhost:5173}（CorsConfig 行为不变）。
+     * - prod 模式：默认空列表 → 不注册 CORS 映射 → 浏览器跨源请求一律被拒（同源或反代场景）。
+     *   配置非空则 → 仅这些 origin 允许跨源。
+     *
+     * <p>为什么默认 deny：项目默认前端与后端同源部署（Spring Boot 托管 bundleDir，
+     * 前端访问相对 URL），跨源需求应通过反代解决。误开 CORS 会让任意站点在用户
+     * 已登录后可用 CSRF 调内部 API。
+     */
+    private java.util.List<String> corsAllowedOrigins = new java.util.ArrayList<>();
+
+    public java.util.List<String> getCorsAllowedOrigins() {
+        return corsAllowedOrigins;
+    }
+
+    public void setCorsAllowedOrigins(java.util.List<String> corsAllowedOrigins) {
+        this.corsAllowedOrigins = corsAllowedOrigins == null ? new java.util.ArrayList<>() : corsAllowedOrigins;
+    }
 }

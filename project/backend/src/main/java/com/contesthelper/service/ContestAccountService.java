@@ -154,15 +154,18 @@ public class ContestAccountService {
         List<Registration> ungeneratedContest =
                 getUngeneratedRegistrations(contestId, contest.getFormId(), "contest");
 
+        // R11-B-08 + R11-B-30 修复：构造好全部 ContestAccount 后 saveAll() 一次入库。
+        // 配合 application.yml 的 hibernate.jdbc.batch_size=50，PG 把这些 INSERT
+        // 合并为 ~N/50 批 JDBC 操作，避免单条循环触发 N 次 INSERT 与连接池占用。
         int counter = contestMax + 1;
+        List<ContestAccount> contestBatch = new ArrayList<>();
         for (Registration registration : ungeneratedContest) {
             String displayName = buildDisplayName(registration.getData() == null ? new HashMap<>() : registration.getData(), formFields);
             String username = String.format("%s%03d", contestPrefix, counter);
 
-            // 关联座位分配（如果有）
             SeatAssignment seatAssignment = seatMap.get(registration.getId());
 
-            ContestAccount acc = ContestAccount.builder()
+            contestBatch.add(ContestAccount.builder()
                     .contestId(contestId)
                     .registrationId(registration.getId())
                     .seatAssignmentId(seatAssignment == null ? null : seatAssignment.getId())
@@ -172,10 +175,12 @@ public class ContestAccountService {
                     .displayName(displayName)
                     .pushStatus("pending")
                     .createdAt(LocalDateTime.now())
-                    .build();
-            contestAccounts.save(acc);
-            totalGenerated++;
+                    .build());
             counter++;
+        }
+        if (!contestBatch.isEmpty()) {
+            contestAccounts.saveAll(contestBatch);
+            totalGenerated += contestBatch.size();
         }
 
         // --- 生成热身赛账号 ---
@@ -185,13 +190,14 @@ public class ContestAccountService {
                 getUngeneratedRegistrations(contestId, contest.getFormId(), "warmup");
 
         counter = warmupMax + 1;
+        List<ContestAccount> warmupBatch = new ArrayList<>();
         for (Registration registration : ungeneratedWarmup) {
             String displayName = buildDisplayName(registration.getData() == null ? new HashMap<>() : registration.getData(), formFields);
             String username = String.format("%s%03d", warmupPrefix, counter);
 
             SeatAssignment seatAssignment = seatMap.get(registration.getId());
 
-            ContestAccount acc = ContestAccount.builder()
+            warmupBatch.add(ContestAccount.builder()
                     .contestId(contestId)
                     .registrationId(registration.getId())
                     .seatAssignmentId(seatAssignment == null ? null : seatAssignment.getId())
@@ -201,10 +207,12 @@ public class ContestAccountService {
                     .displayName(displayName)
                     .pushStatus("pending")
                     .createdAt(LocalDateTime.now())
-                    .build();
-            contestAccounts.save(acc);
-            totalGenerated++;
+                    .build());
             counter++;
+        }
+        if (!warmupBatch.isEmpty()) {
+            contestAccounts.saveAll(warmupBatch);
+            totalGenerated += warmupBatch.size();
         }
 
         return result(totalGenerated, errors);

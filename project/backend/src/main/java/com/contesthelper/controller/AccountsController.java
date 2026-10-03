@@ -195,7 +195,9 @@ public class AccountsController {
     @Transactional
     public Map<String, Object> activateOjConfig(@PathVariable Long configId) {
         OjConfig c = requireConfig(configId);
-        List<OjConfig> all = ojConfigs.findAll();
+        // R11-A-014 修复：findAllForUpdate 加 PESSIMISTIC_WRITE 锁，
+        // 防止并发激活导致多个 active 配置同时存在
+        List<OjConfig> all = ojConfigs.findAllForUpdate();
         for (OjConfig oc : all) {
             if (Boolean.TRUE.equals(oc.getIsActive())) {
                 oc.setIsActive(false);

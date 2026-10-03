@@ -219,26 +219,43 @@ public class ContestPushService {
         List<ContestAccount> accounts = contestAccountRepository.findByContestIdAndAccountType(contest.getId(), accountType);
         Map<String, Map<String, String>> teams = new LinkedHashMap<>();
         String schoolKey = findSchoolKey(formFields);
+
+        // R11-B-04 修复：N+1 → 1 次批量 IN 查询。
+        // 先收集所有 account 关联的 distinct registrationId，一次 findAllByIds 加载。
+        // 100 个 account 原来 101 次查询（1 次查 accounts + 100 次 findById），
+        // 现在 2 次（accounts + IN 查询）。
+        java.util.Set<Long> regIds = new java.util.HashSet<>();
+        for (ContestAccount account : accounts) {
+            if (account.getRegistrationId() != null) {
+                regIds.add(account.getRegistrationId());
+            }
+        }
+        Map<Long, Registration> regMap = new java.util.HashMap<>();
+        if (!regIds.isEmpty()) {
+            for (Registration r : registrationRepository.findAllByIds(regIds)) {
+                regMap.put(r.getId(), r);
+            }
+        }
+
         for (ContestAccount account : accounts) {
             String orgId = "";
             String groupId = contest.getPrefix() + "__default__";
-            if (account.getRegistrationId() != null) {
-                Registration reg = registrationRepository.findById(account.getRegistrationId()).orElse(null);
-                if (reg != null) {
-                    // org
-                    if (reg.getData() != null && schoolKey != null) {
-                        Object sv = reg.getData().get(schoolKey);
-                        String school = sv == null ? "" : String.valueOf(sv);
-                        if (!school.isEmpty()) {
-                            orgId = contest.getPrefix() + slugify(school);
-                        }
+            Registration reg = account.getRegistrationId() == null ? null
+                    : regMap.get(account.getRegistrationId());
+            if (reg != null) {
+                // org
+                if (reg.getData() != null && schoolKey != null) {
+                    Object sv = reg.getData().get(schoolKey);
+                    String school = sv == null ? "" : String.valueOf(sv);
+                    if (!school.isEmpty()) {
+                        orgId = contest.getPrefix() + slugify(school);
                     }
-                    // group
-                    Object gv = sourceGroups.get(reg.getSource());
-                    String groupValue = gv == null ? "" : String.valueOf(gv);
-                    if (!groupValue.isEmpty()) {
-                        groupId = contest.getPrefix() + slugify(groupValue);
-                    }
+                }
+                // group
+                Object gv = sourceGroups.get(reg.getSource());
+                String groupValue = gv == null ? "" : String.valueOf(gv);
+                if (!groupValue.isEmpty()) {
+                    groupId = contest.getPrefix() + slugify(groupValue);
                 }
             }
             Map<String, String> team = new LinkedHashMap<>();

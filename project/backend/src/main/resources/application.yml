@@ -32,6 +32,13 @@ spring:
       hibernate:
         jdbc:
           time_zone: UTC
+          # R11-B-08 + R11-B-30 修复：开启 INSERT 批处理。
+          # 配合 service 内 saveAll() 把 N 条 INSERT 合并为一批 JDBC 操作，
+          # 减少数据库往返与连接池占用。order_inserts=true 让同批 INSERT
+          # 按主键排序以便 PG 能复用预编译语句。
+          batch_size: 50
+          order_inserts: true
+          order_updates: true
   jackson:
     time-zone: UTC
     property-naming-strategy: SNAKE_CASE

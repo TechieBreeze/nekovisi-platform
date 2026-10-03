@@ -85,37 +85,83 @@ public class ContestExportService {
         RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
         List<Map<String, Object>> formFields = castFieldList(form == null ? null : form.getFields());
 
+        // R11-B-24 修复：N+1 → 4 次批量加载。
+        // 原来每个 account 走 seatAssignments.findById + seats.findById + rooms.findById + registrations.findById
+        // 4 次 round trip。100 account = 401 次 SQL。现在：
+        // 1 次查 seatAssignments（按 contestId）+ 1 次查 seats + 1 次查 rooms + 1 次查 registrations。
+        Map<Long, SeatAssignment> seatAssMap = new HashMap<>();
+        for (SeatAssignment sa : seatAssignments.findByContestId(contestId)) {
+            seatAssMap.put(sa.getId(), sa);
+        }
+        // 收集所有 distinct seat_id
+        Set<Long> seatIds = new HashSet<>();
+        for (SeatAssignment sa : seatAssMap.values()) {
+            if (sa.getSeatId() != null) {
+                seatIds.add(sa.getSeatId());
+            }
+        }
+        Map<Long, Seat> seatMap = new HashMap<>();
+        if (!seatIds.isEmpty()) {
+            for (Seat s : seats.findAllById(seatIds)) {
+                seatMap.put(s.getId(), s);
+            }
+        }
+        // 收集所有 distinct room_id（从 seats 反查）
+        Set<Long> roomIdsSet = new HashSet<>();
+        for (Seat s : seatMap.values()) {
+            if (s.getRoomId() != null) {
+                roomIdsSet.add(s.getRoomId());
+            }
+        }
+        Map<Long, Room> roomMapById = new HashMap<>();
+        if (!roomIdsSet.isEmpty()) {
+            for (Room r : rooms.findAllById(roomIdsSet)) {
+                roomMapById.put(r.getId(), r);
+            }
+        }
+        // 收集所有 distinct registration_id（从 accounts 反查）
+        Set<Long> regIds = new HashSet<>();
+        for (ContestAccount acc : accounts) {
+            if (acc.getRegistrationId() != null) {
+                regIds.add(acc.getRegistrationId());
+            }
+        }
+        Map<Long, Registration> regMap = new HashMap<>();
+        if (!regIds.isEmpty()) {
+            for (Registration r : registrations.findAllByIds(regIds)) {
+                regMap.put(r.getId(), r);
+            }
+        }
+
         // 按机房分组: room_id -> {"room_name", "assignments"}
         Map<Long, Map<String, Object>> roomMap = new LinkedHashMap<>();
 
         for (ContestAccount acc : accounts) {
-            // 获取座位信息
+            // 获取座位信息（4 次 findById → 4 次 Map lookup）
             String seatLabel = "";
             Long roomId = null;
             String roomName = "未分配";
 
-            if (acc.getSeatAssignmentId() != null) {
-                SeatAssignment assignment = seatAssignments.findById(acc.getSeatAssignmentId()).orElse(null);
-                if (assignment != null && assignment.getSeatId() != null) {
-                    Seat seat = seats.findById(assignment.getSeatId()).orElse(null);
-                    if (seat != null) {
-                        seatLabel = seat.getLabel();
-                        Room room = rooms.findById(seat.getRoomId()).orElse(null);
-                        if (room != null) {
-                            roomId = room.getId();
-                            roomName = room.getName();
-                        }
+            SeatAssignment assignment = acc.getSeatAssignmentId() == null ? null
+                    : seatAssMap.get(acc.getSeatAssignmentId());
+            if (assignment != null && assignment.getSeatId() != null) {
+                Seat seat = seatMap.get(assignment.getSeatId());
+                if (seat != null) {
+                    seatLabel = seat.getLabel();
+                    Room room = roomMapById.get(seat.getRoomId());
+                    if (room != null) {
+                        roomId = room.getId();
+                        roomName = room.getName();
                     }
                 }
             }
 
-            // 获取报名数据
+            // 获取报名数据（1 次 findById → 1 次 Map lookup）
             Map<String, Object> regData = new HashMap<>();
-            if (acc.getRegistrationId() != null) {
-                Registration reg = registrations.findById(acc.getRegistrationId()).orElse(null);
-                if (reg != null && reg.getData() != null) {
-                    regData = reg.getData();
-                }
+            Registration reg = acc.getRegistrationId() == null ? null
+                    : regMap.get(acc.getRegistrationId());
+            if (reg != null && reg.getData() != null) {
+                regData = reg.getData();
             }
 
             // 将 field_key -> value 映射为 field_label -> value

@@ -18,6 +18,17 @@ public interface RegistrationRepository extends JpaRepository<Registration, Long
     List<Registration> findByFormIdOrderByIdAsc(Long formId);
     List<Registration> findByFormIdAndSourceOrderByIdAsc(Long formId, String source);
     long countByFormId(Long formId);
+
+    /**
+     * R11-B-04 修复：批量按 ID 加载报名（IN 查询）。
+     *
+     * <p>替代 {@code findAllById(idCollection)}：同样行为但语义化为「用于解决
+     * ContestPushService.computeExpectedTeams / showXxx 内的 N+1」，
+     * 现有 findAllById 仍保留作为通用入口。
+     */
+    @org.springframework.data.jpa.repository.Query(
+        "SELECT r FROM Registration r WHERE r.id IN :ids")
+    java.util.List<Registration> findAllByIds(@org.springframework.data.repository.query.Param("ids") java.util.Collection<Long> ids);
     /**
      * 批量取每个 form_id 的报名数（IN 查询）— 避免 listContests N+1
      * 返回 Map<formId, count>

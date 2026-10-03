@@ -39,7 +39,13 @@ public class ApiKeyFilter extends OncePerRequestFilter {
         if (!path.startsWith("/api/")) {
             return true;
         }
-        if ("/api/health".equals(path)) {
+        // R11-C-002 修复：login 必须在白名单——否则客户端没 X-API-Key
+        // 也无法登录拿到登录态去确认身份（session-cookie 鉴权依赖登录
+        // 端点不被 ApiKey 拦截）。me 与 logout 不在本白名单：me 可走
+        // session-cookie 鉴权（未配置 apiKey 时全放行；配置后必须带 key
+        // 才能查 me，与「密钥保护」的语义一致）。
+        if ("/api/health".equals(path)
+                || path.startsWith("/api/auth/login")) {
             return true;
         }
         return "OPTIONS".equalsIgnoreCase(request.getMethod());

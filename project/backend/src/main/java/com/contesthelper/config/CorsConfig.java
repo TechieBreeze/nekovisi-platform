@@ -19,11 +19,23 @@ public class CorsConfig implements WebMvcConfigurer {
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         if (props.isDev()) {
+            // dev 模式：硬编码 Vite 默认端口
             registry.addMapping("/**")
                     .allowedOrigins("http://localhost:5173")
                     .allowedMethods("*")
                     .allowedHeaders("*")
                     .allowCredentials(true);
+            return;
         }
+        // prod 模式（R11-C-005 修复）：仅当管理员显式配置时启用 CORS
+        java.util.List<String> origins = props.getCorsAllowedOrigins();
+        if (origins == null || origins.isEmpty()) {
+            return; // 默认 deny：同源部署或反代场景，不注册任何 CORS 映射
+        }
+        registry.addMapping("/**")
+                .allowedOrigins(origins.toArray(new String[0]))
+                .allowedMethods("GET", "POST", "PUT", "PATCH", "DELETE", "OPTIONS")
+                .allowedHeaders("Content-Type", "Authorization", "X-API-Key")
+                .allowCredentials(true);
     }
 }

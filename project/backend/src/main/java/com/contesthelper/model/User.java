@@ -1,5 +1,6 @@
 package com.contesthelper.model;
 
+import com.fasterxml.jackson.annotation.JsonIgnore;
 import jakarta.persistence.*;
 import lombok.*;
 
@@ -27,6 +28,7 @@ public class User {
     private String username;
 
     /** BCrypt 哈希（60 字符），非明文 */
+    @JsonIgnore // R11-C-011：一旦任何 controller 直返 User 实体，hash 不能泄露
     @Column(name = "password", length = 100, nullable = false)
     private String password;
 
