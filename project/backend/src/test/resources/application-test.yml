@@ -1,0 +1,21 @@
+# 仅测试 classpath 生效（src/test/resources 优先于 src/main/resources）。
+#
+# 这个文件里**不配置数据源**：本项目的集成测试连的是真实 PostgreSQL，
+# 直接吃 src/main/resources/application.yml 的默认值
+# jdbc:postgresql://localhost:5432/contesthelper。数据源一旦在这里被覆盖，
+# 会静默改变整套测试连的库 —— 需要验证时用临时探针，别把配置写死在这里。
+#
+# 兜底清理开关：TestFixtureCleaner 在每个测试类跑完后删掉测试前缀的 fixture。
+# 生产 jar 里没有这个文件，所以生产进程永远拿不到 true。
+#
+# ⚠️ allowed-db-ports 校验的是 **spring.datasource.url 里的端口**，
+#    不是 inet_server_port()：容器端口映射之后，连 5433 和连 5432 查
+#    inet_server_port() 拿到的都是 5432，靠它区分不开两个库。
+contesthelper:
+  test:
+    fixture-cleanup: true
+    # 允许执行清理的库名/端口。TestFixtureCleaner 会先校验
+    # current_database() 与数据源 URL 的端口，对不上就抛异常拒绝删任何数据。
+    # 线上服务库是容器 nekovisi-db 映射出来的 5433，所以 5433 不在白名单里。
+    allowed-databases: contesthelper
+    allowed-db-ports: 5432

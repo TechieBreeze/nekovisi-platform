@@ -31,12 +31,21 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
  * 真落库无关。而全列 merge 撤销冻结（B4）恰恰发生在 **DB 往返层**：
  * 陈旧快照 save 回去的那一下，内存断言天然看不见。
  *
- * <p>本类全部用 {@code @Commit} 级别的真实提交 + JDBC 回读，
+ * <p>本类全部走**真实提交**（每个 service/repository 调用自带
+ * {@code @Transactional}，方法级事务独立提交）+ JDBC 回读，
  * 断的是 {@code frozen} 列的**实际值**。
  *
- * <p>数据隔离：每个用例自建报名表/比赛，名字带 {@code nanoTime} 后缀，
- * 用完删除；类不标 {@code @Transactional}，避免读到未提交数据或
- * 定向 UPDATE 撞一级缓存。
+ * <p><b>数据隔离（重要）</b>：类**故意不标** {@code @Transactional} ——
+ * 冻结语义要靠"另一个事务"的效果才能断，套一层外层事务会与
+ * {@code setRollbackOnly} 那套手法打架。所以 Spring 不会替我们回滚，
+ * 每个用例必须在 {@code finally} 里调 {@link #drop} 显式清理它造的
+ * 报名表/比赛。<b>清理写成方法最后一行是不够的</b>：断言红的那一刻就
+ * 会被跳过，fixture 会永久留在库里（历史上就这么积出几百行垃圾）。
+ *
+ * <p>留下的数据：无（{@code finally} 保证）。若曾出现残留，可用名字前缀
+ * 定位：报名表 {@code stale-/resave-/idem-/unfreeze-/still-used-/unref-/
+ * shared-/self-/uniq-/occupy-}，OJ 配置 {@code oj-}，机房
+ * {@code 集成测试机房-}。
  */
 @SpringBootTest
 @ActiveProfiles("test")
@@ -81,6 +90,33 @@ class RegistrationFormFreezeIntegrationTest {
         });
     }
 
+    /**
+     * 无条件清理本用例造出来的 fixture —— 必须在 {@code finally} 里调用。
+     *
+     * <p>本类**不标 @Transactional**：冻结语义要靠"另一事务"的效果才能断，
+     * 外层事务会与之打架（见 {@link #冻结守卫_有其他未归档占用者时409} 里
+     * setRollbackOnly 的用法）。没有外层事务 = Spring 不会替我们回滚，
+     * 所以清理写成方法最后一行就等于"测试红了就往库里留垃圾"。
+     *
+     * <p>清理失败只打印不抛：否则 cleanup 的异常会盖掉真正的断言失败，
+     * 让人把红读成绿（或反之）。
+     */
+    private void drop(Long formId, Long... contestIds) {
+        try {
+            guard.unfreeze(formId);
+            contests.findByFormId(formId).forEach(contests::delete);
+            for (Long id : contestIds) {
+                if (id != null) {
+                    contests.deleteById(id);
+                }
+            }
+            forms.deleteById(formId);
+        } catch (RuntimeException e) {
+            System.err.println("[cleanup-failed] formId=" + formId + " contests="
+                    + java.util.Arrays.toString(contestIds) + " -> " + e);
+        }
+    }
+
     // ── B4：全列 merge 撤销冻结 ────────────────────────────
 
     /**
@@ -98,47 +134,51 @@ class RegistrationFormFreezeIntegrationTest {
     @Test
     void 陈旧快照save不能撤销冻结() {
         Long formId = newForm("stale-" + System.nanoTime());
+        try {
+            // 1. A 读表
+            RegistrationForm stale = forms.findById(formId).orElseThrow();
+            assertThat(stale.isFrozen()).isFalse();
 
-        // 1. A 读表
-        RegistrationForm stale = forms.findById(formId).orElseThrow();
-        assertThat(stale.isFrozen()).isFalse();
+            // 2. B 归档冻结
+            guard.freeze(formId);
+            assertThat(forms.findById(formId).orElseThrow().isFrozen())
+                    .as("冻结必须真的落库").isTrue();
 
-        // 2. B 归档冻结
-        guard.freeze(formId);
-        assertThat(forms.findById(formId).orElseThrow().isFrozen())
-                .as("冻结必须真的落库").isTrue();
+            // 3. A 把陈旧对象 save 回去（名字也一起改，模拟真实的 updateForm）
+            stale.setName("被改名-" + System.nanoTime());
+            stale.setUpdatedAt(LocalDateTime.now());
+            forms.save(stale);
 
-        // 3. A 把陈旧对象 save 回去（名字也一起改，模拟真实的 updateForm）
-        stale.setName("被改名-" + System.nanoTime());
-        stale.setUpdatedAt(LocalDateTime.now());
-        forms.save(stale);
-
-        RegistrationForm after = forms.findById(formId).orElseThrow();
-        assertThat(after.isFrozen())
-                .as("A 的全列 save 不得把 B 写入的 frozen 覆盖回 false").isTrue();
-        assertThat(after.getFrozenAt())
-                .as("frozen_at 同样不可被陈旧 save 抹掉").isNotNull();
-        assertThat(after.getName())
-                .as("非冻结列仍要正常更新（否则就是把功能改坏了而不是修好了）")
-                .startsWith("被改名");
-
-        forms.deleteById(formId);
+            RegistrationForm after = forms.findById(formId).orElseThrow();
+            assertThat(after.isFrozen())
+                    .as("A 的全列 save 不得把 B 写入的 frozen 覆盖回 false").isTrue();
+            assertThat(after.getFrozenAt())
+                    .as("frozen_at 同样不可被陈旧 save 抹掉").isNotNull();
+            assertThat(after.getName())
+                    .as("非冻结列仍要正常更新（否则就是把功能改坏了而不是修好了）")
+                    .startsWith("被改名");
+        } finally {
+            drop(formId);
+        }
     }
 
     /** 同一个 frozen 实体反复 save（含改 name/fields）也不能自己把 frozen 改掉。 */
     @Test
     void 反复保存同一实体不能自行解冻() {
         Long formId = newForm("resave-" + System.nanoTime());
-        guard.freeze(formId);
+        try {
+            guard.freeze(formId);
 
-        RegistrationForm managed = forms.findById(formId).orElseThrow();
-        managed.setName("改名1");
-        forms.save(managed);
-        managed.setName("改名2");
-        forms.save(managed);
+            RegistrationForm managed = forms.findById(formId).orElseThrow();
+            managed.setName("改名1");
+            forms.save(managed);
+            managed.setName("改名2");
+            forms.save(managed);
 
-        assertThat(forms.findById(formId).orElseThrow().isFrozen()).isTrue();
-        forms.deleteById(formId);
+            assertThat(forms.findById(formId).orElseThrow().isFrozen()).isTrue();
+        } finally {
+            drop(formId);
+        }
     }
 
     // ── 冻结 / 解冻真的落库 ────────────────────────────────
@@ -146,57 +186,66 @@ class RegistrationFormFreezeIntegrationTest {
     @Test
     void freeze_幂等_两次调用结果相同() {
         Long formId = newForm("idem-" + System.nanoTime());
+        try {
+            guard.freeze(formId);
+            LocalDateTime first = forms.findById(formId).orElseThrow().getFrozenAt();
+            guard.freeze(formId);
+            LocalDateTime second = forms.findById(formId).orElseThrow().getFrozenAt();
 
-        guard.freeze(formId);
-        LocalDateTime first = forms.findById(formId).orElseThrow().getFrozenAt();
-        guard.freeze(formId);
-        LocalDateTime second = forms.findById(formId).orElseThrow().getFrozenAt();
-
-        assertThat(forms.findById(formId).orElseThrow().isFrozen()).isTrue();
-        assertThat(second).isEqualTo(first);
-        forms.deleteById(formId);
+            assertThat(forms.findById(formId).orElseThrow().isFrozen()).isTrue();
+            assertThat(second).isEqualTo(first);
+        } finally {
+            drop(formId);
+        }
     }
 
     @Test
     void 强制解冻_清空frozenAt() {
         Long formId = newForm("unfreeze-" + System.nanoTime());
-        guard.freeze(formId);
-        assertThat(forms.findById(formId).orElseThrow().getFrozenAt()).isNotNull();
+        try {
+            guard.freeze(formId);
+            assertThat(forms.findById(formId).orElseThrow().getFrozenAt()).isNotNull();
 
-        guard.unfreeze(formId);
+            guard.unfreeze(formId);
 
-        RegistrationForm after = forms.findById(formId).orElseThrow();
-        assertThat(after.isFrozen()).isFalse();
-        assertThat(after.getFrozenAt()).as("解冻必须清掉 frozen_at，否则是半解冻状态").isNull();
-        forms.deleteById(formId);
+            RegistrationForm after = forms.findById(formId).orElseThrow();
+            assertThat(after.isFrozen()).isFalse();
+            assertThat(after.getFrozenAt()).as("解冻必须清掉 frozen_at，否则是半解冻状态").isNull();
+        } finally {
+            drop(formId);
+        }
     }
 
     @Test
     void 仍被占用时不解冻() {
         Long formId = newForm("still-used-" + System.nanoTime());
-        Contest c = newContest("占用者", "P" + (System.nanoTime() % 100000), formId, "finished");
-        guard.freeze(formId);
+        try {
+            newContest("占用者", "P" + (System.nanoTime() % 100000), formId, "finished");
+            guard.freeze(formId);
 
-        guard.unfreezeIfUnreferenced(formId);
+            guard.unfreezeIfUnreferenced(formId);
 
-        assertThat(forms.findById(formId).orElseThrow().isFrozen())
-                .as("finished 比赛仍在占用这张表，不能解冻").isTrue();
-        contests.deleteById(c.getId());
-        forms.deleteById(formId);
+            assertThat(forms.findById(formId).orElseThrow().isFrozen())
+                    .as("finished 比赛仍在占用这张表，不能解冻").isTrue();
+        } finally {
+            drop(formId);   // 按 formId 清所有引用比赛，contest id 不必传
+        }
     }
 
     @Test
     void 归档后无占用者则解冻成功() {
         Long formId = newForm("unref-" + System.nanoTime());
-        Contest c = newContest("已归档", "P" + (System.nanoTime() % 100000), formId, "archived");
-        guard.freeze(formId);
+        try {
+            newContest("已归档", "P" + (System.nanoTime() % 100000), formId, "archived");
+            guard.freeze(formId);
 
-        guard.unfreezeIfUnreferenced(formId);
+            guard.unfreezeIfUnreferenced(formId);
 
-        assertThat(forms.findById(formId).orElseThrow().isFrozen())
-                .as("唯一引用者已 archived（不占用）→ 可以解冻").isFalse();
-        contests.deleteById(c.getId());
-        forms.deleteById(formId);
+            assertThat(forms.findById(formId).orElseThrow().isFrozen())
+                    .as("唯一引用者已 archived（不占用）→ 可以解冻").isFalse();
+        } finally {
+            drop(formId);
+        }
     }
 
     // ── B3：冻结守卫读的是真实占用集合 ──────────────────────
@@ -252,12 +301,13 @@ class RegistrationFormFreezeIntegrationTest {
     @Test
     void 冻结守卫_排除自身后放行() {
         Long formId = newForm("self-" + System.nanoTime());
-        Contest a = newContest("A", "P" + (System.nanoTime() % 100000), formId, "archiving");
+        try {
+            Contest a = newContest("A", "P" + (System.nanoTime() % 100000), formId, "archiving");
 
-        guard.assertNoOtherOccupyingContestBeforeFreeze(formId, a.getId());
-
-        contests.deleteById(a.getId());
-        forms.deleteById(formId);
+            guard.assertNoOtherOccupyingContestBeforeFreeze(formId, a.getId());
+        } finally {
+            drop(formId);
+        }
     }
 
     // ── B6：唯一索引真的存在且生效 ──────────────────────────
@@ -266,15 +316,16 @@ class RegistrationFormFreezeIntegrationTest {
     void uq_contests_form_id_唯一索引存在() {
         // 绕过应用层直接插第二场同 form_id 的比赛：必须被 DB 拒绝
         Long formId = newForm("uniq-" + System.nanoTime());
-        String prefix = "P" + (System.nanoTime() % 100000);
-        Contest a = newContest("A", prefix, formId, "preparing");
+        try {
+            String prefix = "P" + (System.nanoTime() % 100000);
+            newContest("A", prefix, formId, "preparing");
 
-        assertThatThrownBy(() -> newContest("B", prefix + "b", formId, "preparing"))
-                .isInstanceOf(DataIntegrityViolationException.class)
-                .as("V8 的 uq_contests_form_id 必须拦住同 form_id 的第二场比赛");
-
-        contests.deleteById(a.getId());
-        forms.deleteById(formId);
+            assertThatThrownBy(() -> newContest("B", prefix + "b", formId, "preparing"))
+                    .isInstanceOf(DataIntegrityViolationException.class)
+                    .as("V8 的 uq_contests_form_id 必须拦住同 form_id 的第二场比赛");
+        } finally {
+            drop(formId);
+        }
     }
 
     // ── 占用集合在真实 SQL 上生效 ──────────────────────────
@@ -282,19 +333,21 @@ class RegistrationFormFreezeIntegrationTest {
     @Test
     void 占用集合_四种状态都算占用() {
         Long formId = newForm("occupy-" + System.nanoTime());
-        String prefix = "P" + (System.nanoTime() % 100000);
-        for (String status : List.of("preparing", "running", "finished", "archiving")) {
-            Contest c = newContest("C-" + status, prefix + status.charAt(0), formId, status);
-            List<Contest> occupying = contests.findByFormIdAndStatusIn(
-                    formId, RegistrationFormGuard.OCCUPYING_STATUSES);
-            assertThat(occupying).extracting(Contest::getStatus).contains(status);
-            contests.deleteById(c.getId());
+        try {
+            String prefix = "P" + (System.nanoTime() % 100000);
+            for (String status : List.of("preparing", "running", "finished", "archiving")) {
+                newContest("C-" + status, prefix + status.charAt(0), formId, status);
+                List<Contest> occupying = contests.findByFormIdAndStatusIn(
+                        formId, RegistrationFormGuard.OCCUPYING_STATUSES);
+                assertThat(occupying).extracting(Contest::getStatus).contains(status);
+                contests.findByFormId(formId).forEach(contests::delete);
+            }
+            // archived 不占用
+            newContest("C-arch", prefix + "x", formId, "archived");
+            assertThat(contests.findByFormIdAndStatusIn(formId, RegistrationFormGuard.OCCUPYING_STATUSES))
+                    .isEmpty();
+        } finally {
+            drop(formId);
         }
-        // archived 不占用
-        Contest arch = newContest("C-arch", prefix + "x", formId, "archived");
-        assertThat(contests.findByFormIdAndStatusIn(formId, RegistrationFormGuard.OCCUPYING_STATUSES))
-                .isEmpty();
-        contests.deleteById(arch.getId());
-        forms.deleteById(formId);
     }
 }

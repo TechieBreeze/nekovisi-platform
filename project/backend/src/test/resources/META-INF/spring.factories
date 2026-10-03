@@ -1,0 +1,7 @@
+# 注册测试专用的 TestExecutionListener（只存在于测试 classpath）。
+# TestFixtureCleaner 在每个测试类跑完后，按"名字前缀 + nanoTime 数字后缀"
+# 删掉测试造的 fixture —— 兜住那些"用例红了就跳过清理"的情况。
+# 它自己带三重安全闸（库名白名单 + 端口白名单 + 仅测试可见的开关），
+# 校验不通过就抛异常、拒绝执行任何 DELETE。
+org.springframework.test.context.TestExecutionListener=\
+com.contesthelper.support.TestFixtureCleaner

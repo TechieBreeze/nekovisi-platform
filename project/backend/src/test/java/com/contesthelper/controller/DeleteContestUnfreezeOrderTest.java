@@ -90,6 +90,32 @@ class DeleteContestUnfreezeOrderTest {
     }
 
     /**
+     * 无条件清理本用例造出来的 fixture —— 必须在 {@code finally} 里调用。
+     *
+     * <p>本类**不标 @Transactional**（守卫要用原生 SQL 造"另一事务"的效果，
+     * 外层事务会与之打架），所以 Spring 不会替我们回滚。清理一旦写成方法最后一行，
+     * 断言红的那一刻就跳过它 —— fixture 永久留在库里。所以固定走 try/finally。
+     */
+    private void drop(Long formId, Long... contestIds) {
+        try {
+            tx.executeWithoutResult(t -> {
+                contests.findByFormId(formId).forEach(contests::delete);
+                for (Long id : contestIds) {
+                    if (id != null) {
+                        contests.deleteById(id);
+                    }
+                }
+                guard.unfreeze(formId);
+                forms.deleteById(formId);
+            });
+        } catch (RuntimeException e) {
+            // 清理失败不能盖掉真正的断言失败（否则红/绿都读不出来）
+            System.err.println("[cleanup-failed] formId=" + formId + " contests="
+                    + java.util.Arrays.toString(contestIds) + " -> " + e);
+        }
+    }
+
+    /**
      * ① 归档后删除比赛 → 表必须解冻（B1 的终态）。
      *
      * <p>这条同时锁住「archived **不**算占用」这个语义：若把 archived 塞进
@@ -101,20 +127,23 @@ class DeleteContestUnfreezeOrderTest {
     void 删除已归档比赛_报名表被解冻() {
         Long formId = newForm("del-" + System.nanoTime());
         Contest c = newContest("待删", pfx("D"), formId, "archived");
-        guard.freeze(formId);
-        assertThat(forms.findFrozenFlag(formId))
-                .as("前置：表确实冻上了（用标量投影读，见下一条说明）").isEqualTo(Boolean.TRUE);
+        try {
+            guard.freeze(formId);
+            assertThat(forms.findFrozenFlag(formId))
+                    .as("前置：表确实冻上了（用标量投影读，见下一条说明）").isEqualTo(Boolean.TRUE);
 
-        controller.deleteContest(c.getId());
+            controller.deleteContest(c.getId());
 
-        assertThat(contests.findById(c.getId()))
-                .as("比赛必须真被删了").isEmpty();
-        assertThat(forms.findFrozenFlag(formId))
-                .as("删掉归档比赛后表必须解冻，否则这张表被永久锁死（archived 不算占用）")
-                .isEqualTo(Boolean.FALSE);
-        assertThat(findFrozenAt(formId))
-                .as("解冻必须同时清 frozen_at，否则是半解冻状态").isNull();
-        forms.deleteById(formId);
+            assertThat(contests.findById(c.getId()))
+                    .as("比赛必须真被删了").isEmpty();
+            assertThat(forms.findFrozenFlag(formId))
+                    .as("删掉归档比赛后表必须解冻，否则这张表被永久锁死（archived 不算占用）")
+                    .isEqualTo(Boolean.FALSE);
+            assertThat(findFrozenAt(formId))
+                    .as("解冻必须同时清 frozen_at，否则是半解冻状态").isNull();
+        } finally {
+            drop(formId, c.getId());
+        }
     }
 
     /**
@@ -128,25 +157,28 @@ class DeleteContestUnfreezeOrderTest {
     void 删除中途异常_比赛回滚且表保持冻结() {
         Long formId = newForm("rollback-" + System.nanoTime());
         Contest c = newContest("回滚", pfx("R"), formId, "archived");
-        guard.freeze(formId);
-        assertThat(forms.findFrozenFlag(formId)).isEqualTo(Boolean.TRUE);
+        try {
+            guard.freeze(formId);
+            assertThat(forms.findFrozenFlag(formId)).isEqualTo(Boolean.TRUE);
 
-        doThrow(new IllegalStateException("模拟 delete+flush 之后、解冻过程中炸掉"))
-                .when(guard).unfreezeIfUnreferenced(formId);
+            doThrow(new IllegalStateException("模拟 delete+flush 之后、解冻过程中炸掉"))
+                    .when(guard).unfreezeIfUnreferenced(formId);
 
-        assertThatThrownBy(() -> controller.deleteContest(c.getId()))
-                .isInstanceOf(IllegalStateException.class)
-                .hasMessageContaining("模拟");
+            assertThatThrownBy(() -> controller.deleteContest(c.getId()))
+                    .isInstanceOf(IllegalStateException.class)
+                    .hasMessageContaining("模拟");
 
-        assertThat(contests.findById(c.getId()))
-                .as("删除已落库但事务回滚 → 比赛必须还在，不能出现'比赛没了表却解冻了'的半吊子状态")
-                .isPresent();
-        assertThat(forms.findFrozenFlag(formId))
-                .as("回滚后表必须仍是冻结的（解冻是失败方，不该单独生效）").isEqualTo(Boolean.TRUE);
-        assertThat(findFrozenAt(formId)).isNotNull();
-
-        contests.deleteById(c.getId());
-        forms.deleteById(formId);
+            assertThat(contests.findById(c.getId()))
+                    .as("删除已落库但事务回滚 → 比赛必须还在，不能出现'比赛没了表却解冻了'的半吊子状态")
+                    .isPresent();
+            assertThat(forms.findFrozenFlag(formId))
+                    .as("回滚后表必须仍是冻结的（解冻是失败方，不该单独生效）").isEqualTo(Boolean.TRUE);
+            assertThat(findFrozenAt(formId)).isNotNull();
+        } finally {
+            // 恢复 spy，否则 doThrow 会漏给后续用例
+            org.mockito.Mockito.reset(guard);
+            drop(formId, c.getId());
+        }
     }
 
     /**
@@ -159,15 +191,16 @@ class DeleteContestUnfreezeOrderTest {
     void archiving中的比赛不能删_防半吊子() {
         Long formId = newForm("archiving-" + System.nanoTime());
         Contest c = newContest("清理中", pfx("A"), formId, "archiving");
+        try {
+            assertThatThrownBy(() -> controller.deleteContest(c.getId()))
+                    .isInstanceOf(ApiException.class)
+                    .hasMessageContaining("归档");
 
-        assertThatThrownBy(() -> controller.deleteContest(c.getId()))
-                .isInstanceOf(ApiException.class)
-                .hasMessageContaining("归档");
-
-        assertThat(contests.findById(c.getId()))
-                .as("拒删后比赛必须还在").isPresent();
-        contests.deleteById(c.getId());
-        forms.deleteById(formId);
+            assertThat(contests.findById(c.getId()))
+                    .as("拒删后比赛必须还在").isPresent();
+        } finally {
+            drop(formId, c.getId());
+        }
     }
 
     /**
@@ -210,8 +243,15 @@ class DeleteContestUnfreezeOrderTest {
                 t.setRollbackOnly();
             });
         } finally {
-            // 表在回滚事务外建的，要显式清理，否则污染开发库
-            forms.deleteById(formId);
+            // 表在回滚事务外建的，必须在这里显式删除，否则测试残留污染开发库。
+            // 整段是 try/finally：断言红时也必须删（守卫已 throw 时 formId 仍有效）。
+            try {
+                guard.unfreeze(formId);
+                contests.findByFormId(formId).forEach(contests::delete);
+                forms.deleteById(formId);
+            } catch (RuntimeException e) {
+                System.err.println("[cleanup-failed] formId=" + formId + " -> " + e);
+            }
         }
     }
 

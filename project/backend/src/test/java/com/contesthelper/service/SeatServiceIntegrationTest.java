@@ -8,7 +8,6 @@ import com.contesthelper.repository.SeatRepository;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
-import org.springframework.test.annotation.Commit;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -22,8 +21,17 @@ import static org.junit.jupiter.api.Assertions.*;
  * 目的：防止 Bug-1 类问题（Service 调用 Repository 时参数顺序错位）再次逃过单测。
  * 单测 mock Repository 不走 SQL，会错过参数错位。
  * 集成测试用真实 DB 触发 SQL，参数错位立刻表现为返回空/异常。
+ *
+ * <p><b>数据隔离</b>：全类标 {@code @Transactional}（且<b>不标</b> {@code @Commit}），
+ * 每个用例造出来的机房（名字 {@code 集成测试机房-<8位UUID>}）与座位随事务回滚丢弃。
+ * 曾有一个用例带 {@code @Commit}，把回滚反转成提交，每跑一次往 5432 库里永久写
+ * 一个机房（历史累积 91 个）—— 已删除该注解：断言只依赖本事务内可见的状态，
+ * 不需要落库之后回读，删掉后测试仍全绿即证明提交是多余的。
+ *
+ * <p>留下的数据：无。
  */
 @SpringBootTest(classes = ContestHelperApplication.class)
+@ActiveProfiles("test")
 class SeatServiceIntegrationTest {
 
     @Autowired
@@ -45,7 +53,6 @@ class SeatServiceIntegrationTest {
 
     @Test
     @Transactional
-    @Commit
     void assignNumberRange_shouldProcessAllSeatsInRect() {
         // 创建 5x5 网格
         Room room = createTestRoom();
