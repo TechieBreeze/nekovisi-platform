@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from e2e_helpers import (
     Client, expect, section, setup_test, login, unique,
-    dj_get, dj_delete, print_summary, preflight_check,
+    dj_get, dj_delete, print_summary, preflight_check, skip,
 )
 
 
@@ -636,7 +636,7 @@ def main():
             expect(code in (200, 400), "DJ-ADV7 unfinalized-fetch",
                    f"期望 200/400，实际 {code}：{r}")
         else:
-            expect(True, "DJ-ADV7 未同步跳过", "无 oj_contest_id")
+            skip("DJ-ADV7 未同步", "无 oj_contest_id，无法测（不计入 pass）")
 
     setup_test("DJ-ADV8 DJ finalized 后 → fetch 正常")
     # 没有手工 finalize 端点 → 用 wait_until 实际不一定成功，记录为待跟踪
@@ -649,7 +649,7 @@ def main():
             expect(code in (200, 400), "DJ-ADV8 finalized-fetch",
                    f"期望 200/400，实际 {code}：{r}")
         else:
-            expect(True, "DJ-ADV8 未同步跳过", "无 oj_contest_id")
+            skip("DJ-ADV8 未同步", "无 oj_contest_id，无法测（不计入 pass）")
 
     setup_test("DJ-ADV9 xcpcio 导出 + DJ 未 finalize → rows 缺 finalized")
     if cid_prep and oj_id:
@@ -660,7 +660,7 @@ def main():
             expect(code in (200, 400), "DJ-ADV9 xcpcio-unfinalized",
                    f"期望 200/400，实际 {code}：{r}")
         else:
-            expect(True, "DJ-ADV9 未同步跳过", "无 oj_contest_id")
+            skip("DJ-ADV9 未同步", "无 oj_contest_id，无法测（不计入 pass）")
 
     setup_test("DJ-ADV10 归档流程不调 finalize → 归档后 DJ 比赛仍 unfinalized")
     # 行为记录：归档流程未包含 finalize 步骤（P1 业务漏洞）
@@ -710,7 +710,7 @@ def main():
             expect(False, "ADV39 setup", "无账号")
     else:
         # 无账号可测，记录
-        expect(True, "ADV39 无账号", "归档比赛无账号，跳过实操")
+        skip("ADV39 abandon 单账号", "归档比赛无账号，fixture 缺失")
 
     # ADV40 — archived 后 fix-push → 400
     setup_test("ADV40 archived 后 fix-push → 400")
@@ -770,7 +770,7 @@ def main():
         else:
             expect(False, "ADV44 setup", "无记录")
     else:
-        expect(True, "ADV44 无记录", "归档比赛无 records，跳过实操")
+        skip("ADV44 归档后改报名", "归档比赛无 records，fixture 缺失")
 
     # ADV45 — archived 后 DELETE form → 400
     setup_test("ADV45 archived 后 DELETE form → 400")

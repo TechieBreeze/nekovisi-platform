@@ -40,6 +40,7 @@ DJ_PASS = "TestAdmin2026"
 
 PASS = 0
 FAIL = 0
+SKIP = [0]   # 未实现/不适用的用例数（见 skip()）
 CURRENT_TEST = [None]
 
 
@@ -78,6 +79,18 @@ def expect_or_fatal(cond, name, detail=""):
         print(f"  ❌ FATAL [{name}]  {detail}")
         raise E2EFatalError(f"❌ [{name}] {detail}")
     print(f"  ✅ [{name}]  {detail}")
+
+
+def skip(name, reason=""):
+    """显式标记「未实现/不适用」—— 不计入 PASS 也不计入 FAIL。
+
+    为什么不复用 expect(True, ...)：那会**计入 PASS**，让 11 个只有 TODO 注释
+    的用例在汇总里显示为通过，正是我们要消灭的假绿。跳过项单独计数，
+    汇报时一眼能看出「多少是真跑过、多少是没实现的」。
+    """
+    global SKIP
+    SKIP[0] += 1
+    print(f"  ⏭️ [SKIP] [{name}]  {reason}")
 
 
 def setup_test(name):
@@ -137,6 +150,24 @@ class Client:
     def get(self, path, **kw):
         return self._request("GET", path, **kw)
 
+    def get_binary(self, path, **kw):
+        """GET 二进制响应（xlsx / xcpcio 导出等），返回 (status, bytes)。
+
+        为什么需要单独方法：_request 走 `resp.read().decode()` + json.loads，
+        遇到 .xlsx（PK\x03\x04 开头）会抛
+        `'utf-8' codec can't decode byte 0xb5 in position 49`，
+        表现为「export 报错」—— 但其实是**测试客户端不支持二进制**，
+        不是后端 bug。（我一度误判成 DomjudgeClient 的编码问题，
+        改完发现 DJ 返回的是合法 UTF-8，才定位到这里。）
+        """
+        url = self.base + path
+        req = urllib.request.Request(url, method="GET")
+        try:
+            resp = self.opener.open(req, timeout=kw.get("timeout", 60))
+            return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
+
     def post(self, path, body=None, **kw):
         return self._request("POST", path, body=body, **kw)
 
@@ -145,6 +176,18 @@ class Client:
 
     def patch(self, path, body=None, **kw):
         return self._request("PATCH", path, body=body, **kw)
+
+    def post_binary(self, path, body=None, **kw):
+        """POST 并按二进制读取响应（scoreboard/export 返回 .xlsx）。"""
+        url = self.base + path
+        data = json.dumps(body).encode() if body is not None else None
+        req = urllib.request.Request(url, data=data, method="POST",
+                                     headers={"Content-Type": "application/json"} if data else {})
+        try:
+            resp = self.opener.open(req, timeout=kw.get("timeout", 60))
+            return resp.status, resp.read()
+        except urllib.error.HTTPError as e:
+            return e.code, e.read()
 
     def delete(self, path, **kw):
         return self._request("DELETE", path, **kw)
@@ -545,5 +588,8 @@ def print_summary(stage_name=None):
     """
     global PASS, FAIL
     label = stage_name or "汇总"
-    print(f"\n===== {label} 结果: pass={PASS} fail={FAIL} =====")
+    skipped = f" skip={SKIP[0]}" if SKIP[0] else ""
+    print(f"\n===== {label} 结果: pass={PASS} fail={FAIL}{skipped} =====")
+    if SKIP[0]:
+        print(f"  （{SKIP[0]} 项标记为未实现/不适用，未计入 pass）")
     return FAIL
