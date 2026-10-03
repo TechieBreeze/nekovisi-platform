@@ -397,8 +397,45 @@ public class ContestsController {
             // 冻结一起回滚。注意 updateContestStatus 自身是 @Transactional，
             // 走代理调 archiveContest 会加入当前事务（REQUIRED），行为一致。
             long ojEntityCount = ojEntities.countByContestId(contestId);
-            if (ojEntityCount > 0 && contest.getOjConfigId() != null) {
-                // 有 OJ 实体要清：先置中间态 archiving 并启动异步 cleanup。
+            // 判据是「**或**」而不是单看 entities。
+            //
+            // 单看 ojEntityCount > 0 会漏掉两类真实存在的脏数据：手写/导入的比赛、
+            // 以及同步静默失败的比赛 —— 它们 contest_oj_entities 是空的，但
+            // oj_contest_id 仍留在库里。此时走 else 直接 archiveContest，
+            // 结果是「库里声称同步过、DOMjudge 上的比赛与队伍永远不会被删」，
+            // 而且 deleteContest 又因为 ojContestId != null 永久拒绝删除
+            // （VALID_TRANSITIONS 里 archived → 空，状态也回不去）—— 死局。
+            //
+            // 反过来单看 ojContestId 也不够：entities 表才是"到底要删哪些
+            // user/team"的唯一清单，历史上 entities 有行而 id 已被清掉的比赛
+            // 仍需要走清理才能删掉账号。两个条件任一满足就走清理路径，
+            // 由 cleanupContestEntities 自己判断远端到底可不可达。
+            boolean claimsOj = contest.getOjContestId() != null
+                    || contest.getOjWarmupId() != null
+                    || ojEntityCount > 0;
+            if (claimsOj) {
+                // 边界：声称同步过、但 OJ 配置已被删（DELETE /api/oj-configs/{id}
+                // 不检查是否有比赛在用它，且 contests.oj_config_id 上没有外键，
+                // 所以这个状态是真实可达的）。此时**拒绝归档**而不是静默归档。
+                //
+                // 理由：cleanupContestEntities 在 ojConfigId 缺失/配置行不存在时
+                // 返回 {"deleted":0,"failed":0,"errors":["OJ 配置不存在"]} 且**不抛异常**，
+                // runCleanup 于是照常把比赛置 archived —— 而它的清库副作用
+                // （清 entities、清 oj_contest_id）全在那个提前 return 之后，
+                // 一次都没执行。结果是「archived + oj_contest_id 还在」，
+                // 既没清掉 OJ 数据，又因为 deleteContest 见到 ojContestId != null
+                // 永久拒绝删除（VALID_TRANSITIONS 里 archived → 空，状态也回不去）
+                // —— 正是本次修复要消灭的死局，换个入口复活而已。
+                //
+                // 拒绝归档让用户仍停在 finished（可重试、可改配置），报错里直接给出
+                // 恢复动作：重建该 OJ 配置后重新归档；确实不需要了就手动清空
+                // oj_contest_id 再归档。与 deleteContest 的「先归档清 OJ 再删」
+                // 是同一套"不制造半吊子状态"的约定。
+                String missingOjConfig = describeUnreachableOjConfig(contest.getOjConfigId());
+                if (missingOjConfig != null) {
+                    throw ApiException.badRequest(missingOjConfig);
+                }
+                // 有 OJ 数据要清：先置中间态 archiving 并启动异步 cleanup。
                 // 冻结由 cleanup 成功后经同一入口完成 —— 中间态期间**不冻结**，
                 // 否则清理失败回滚时要先解冻（这正是 B1 的成因）。
                 contest.setStatus("archiving");
@@ -415,6 +452,26 @@ public class ContestsController {
         contest.setUpdatedAt(LocalDateTime.now());
         contests.save(contest);
         return buildContestResponse(contest);
+    }
+
+    /**
+     * 「声称同步过 OJ、但配置已不可达」的可执行报错；配置可用时返回 null。
+     *
+     * <p>与 {@code syncContestToOj} 里那个纯兜底的 {@code "OJ 配置不存在"} 分开：
+     * 那个只是防止 findById(null) 炸在持久层；这里是在**写状态之前**拦住一次
+     * 注定失败的归档，所以文案必须给恢复动作。
+     */
+    private String describeUnreachableOjConfig(Long ojConfigId) {
+        if (ojConfigId != null && ojConfigs.existsById(ojConfigId)) {
+            return null;
+        }
+        String reason = ojConfigId == null
+                ? "该比赛记录了 OJ 比赛 ID，但未关联 OJ 实例（OJ 配置已被删除或解绑）"
+                : "该比赛记录了 OJ 比赛 ID，但它关联的 OJ 配置（id=" + ojConfigId + "）已不存在";
+        return "无法归档：" + reason
+                + "，OJ 数据无法清理（归档会留下 oj_contest_id 脏数据且比赛再也删不掉）。"
+                + "请先在「账号 → OJ 配置」中重建该 OJ 配置后重新归档；"
+                + "若确认 OJ 侧已无残留，请在比赛概览中手动清空 oj_contest_id / oj_warmup_id 后再归档。";
     }
 
     // ==================== Room Association ====================
@@ -653,7 +710,34 @@ public class ContestsController {
         boolean syncedContest = false;
         boolean syncedWarmup = false;
 
-        if (contest.getStartTime() != null && contest.getDuration() != null) {
+        // 判定「时间配全了没」统一走 isSet：不是只查 != null。
+        // updateContest 会把 "" 归一成 null，但 createContest 是原样透传
+        // （ContestCreate.startTime 无规范化），所以库里确实可能存着 ""。
+        // 拿 "" 去 formatTimeForDj 会生成一个非法的 start_time 发给 DOMjudge，
+        // 报出来的是 DJ 侧的 400，跟「用户根本没配时间」完全是两回事。
+        boolean contestTimeReady = isSet(contest.getStartTime()) && isSet(contest.getDuration());
+        boolean warmupTimeReady = isSet(contest.getWarmupStartTime()) && isSet(contest.getWarmupDuration());
+
+        // 时间没配全的分支**必须在这里就把缺什么说清楚**。原先是两个 if 静默跳过：
+        // 比赛没配时间时两个 if 都不进、不写库，直接返回 200 + errors:[]，
+        // 调用方完全看不出同步根本没发生（oj_contest_id 仍是 NULL，
+        // DOMjudge 上什么都没有），而 create-oj-contests 的全部价值就是这一步。
+        // 抛 400 不行 —— syncContestToOj 也被 createContest 内部调用
+        // （建赛时给 oj_config_id 但还没定时间是正常用法），抛异常会打断建赛；
+        // errors 才是本方法既有的、下游已经在读的失败通道。
+        String missingContestTime = describeMissingTimeFields("正赛", contest.getStartTime(), contest.getDuration(),
+                "start_time", "duration", true);
+        if (missingContestTime != null) {
+            errors.add(missingContestTime);
+        }
+        String missingWarmupTime = describeMissingTimeFields("热身赛",
+                contest.getWarmupStartTime(), contest.getWarmupDuration(),
+                "warmup_start_time", "warmup_duration", false);
+        if (missingWarmupTime != null) {
+            errors.add(missingWarmupTime);
+        }
+
+        if (contestTimeReady) {
             Map<String, Object> contestData = domjudgeContestService.buildContestJson(contest, "contest");
             Map<String, Object> result = domjudgeContestService.createOrUpdateDomjudgeContest(ojConfig, contestData);
             if (Boolean.TRUE.equals(result.get("ok"))) {
@@ -665,7 +749,7 @@ public class ContestsController {
                 errors.add("正赛: " + result.get("error"));
             }
         }
-        if (contest.getWarmupStartTime() != null && contest.getWarmupDuration() != null) {
+        if (warmupTimeReady) {
             Map<String, Object> warmupData = domjudgeContestService.buildContestJson(contest, "warmup");
             Map<String, Object> result = domjudgeContestService.createOrUpdateDomjudgeContest(ojConfig, warmupData);
             if (Boolean.TRUE.equals(result.get("ok"))) {
@@ -689,6 +773,55 @@ public class ContestsController {
             });
         }
         return results;
+    }
+
+    /**
+     * 字段是否「有值」：null 与空白串都算没值。
+     *
+     * <p>只查 {@code != null} 是不够的：ContestUpdate 会把 "" 归一成 null，
+     * 但 ContestCreate 是原样透传的（无规范化），所以库里真可能存着 ""。
+     */
+    private boolean isSet(String value) {
+        return value != null && !value.isBlank();
+    }
+
+    /**
+     * 描述「同步时间没配全」这件事，缺哪个字段要一个一个点名。
+     *
+     * <p>{@code required} 区分「必配」与「选配」：正赛时间必配（不配就同步不出
+     * 正赛比赛），热身赛时间选配（很多比赛就没有热身赛）。
+     * **选配项两个字段都为空时必须沉默** —— 报了就是噪音：用户什么都没做错，
+     * 却在"同步到 DOMjudge"后收到一条"缺 warmup_start_time"的告警，
+     * 而他并不需要热身赛。只有选配项**配了一半**（说明用户本来就想同步它）
+     * 才提示"没配全"，否则那次同步是坏的、但没人知道。
+     *
+     * @return 缺字段时的可执行提示（去比赛概览的哪个字段补什么）；
+     *         配齐、或选配项整体未启用时返回 null
+     */
+    private String describeMissingTimeFields(String label, String startTime, String duration,
+                                             String startFieldName, String durationFieldName,
+                                             boolean required) {
+        boolean startMissing = !isSet(startTime);
+        boolean durationMissing = !isSet(duration);
+        if (!startMissing && !durationMissing) {
+            return null;
+        }
+        if (!required && startMissing && durationMissing) {
+            return null;   // 选配项整体没启用 = 不打算同步它，沉默
+        }
+        String missing;
+        if (startMissing && durationMissing) {
+            missing = startFieldName + " 与 " + durationFieldName;
+        } else if (startMissing) {
+            missing = startFieldName;
+        } else {
+            missing = durationFieldName;
+        }
+        // 文案要点明：① 缺什么字段（用 API 字段名，前端表单能对上）
+        //        ② 这个比赛本来就没被同步（所以 DOMjudge 上什么都没有）
+        //        ③ 去哪配。
+        return label + ": 未同步到 OJ —— 缺少比赛时间配置（缺 " + missing
+                + "）。请在比赛概览的时间配置中补齐后重新点击「同步到 DOMjudge」。";
     }
 
     /** 创建比赛后通过 Web 界面设置 — 对应 _apply_contest_web_settings */
