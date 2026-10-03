@@ -91,7 +91,10 @@ def main():
     setup_test("0.0 preflight 环境检查")
     # 必须在「创建 OJ 配置」之前：preflight 要验「存在 active 的 domjudge 配置」，
     # 而这一段正是要创建它的。顺序反了会永远 FATAL。
-    preflight_check(c)
+    # 显式 clean=True：阶段 2 生成 fixture 给阶段 3/4/5 消费，开跑前清掉上一轮
+    # 残留是对的（否则报名表/机房会跨轮累积，srcC 取不到数）。依赖默认值的话，
+    # 默认已改为 clean=False，这里就会**漏清**。
+    preflight_check(c, clean=True)
 
     setup_test("0.1 创建 OJ 配置（兜底 id=4）")
     # 注：DOMjudge 容器内 base_url = http://172.18.0.1:12345（容器视角）
@@ -153,6 +156,25 @@ def main():
         code, r = c.post(f"/api/rooms/{rid}/seats/grid",
                          {"x1": 1, "y1": 1, "x2": 2, "y2": 2})
         expect(code == 200, f"0.5 grid room={rid}", f"实际 {code}：{r}")
+
+    # **fixture 关键：座位必须编号，否则整个下游分配链是死的。**
+    # SeatAvailabilityCalculator.compute 对「有座位但 seat_no 全空」的机房
+    # 返回 assignable_issue=no_numbers，SeatAssignmentService.java:240-255 会把
+    # 整个机房从可用列表里剔除 → assign-seats 的 assigned_count 恒为 0。
+    # 实测：编号后 assign-seats 立刻从 assigned_count=0 变成 2；
+    # 不编号则恒 0，阶段 3 的 3.6 组（DELETE/PATCH 已分配座位、整房 clear 409）
+    # 全部因为「没有已分配座位」而无法成立 —— 那是 fixture 缺陷，不是产品缺陷。
+    setup_test("0.5b 给 3 个房间的座位编号（assign-seats 的硬前提）")
+    for rid in rooms:
+        code, r = c.post("/api/seats/assign-number-range", {
+            "room_id": rid, "x1": 1, "y1": 1, "x2": 2, "y2": 2,
+            "direction": "row-major", "start_no": 1, "asc": True,
+        })
+        assigned_n = len(r.get("assigned", [])) if isinstance(r, dict) else 0
+        expect(code == 200 and assigned_n > 0,
+               f"0.5b 编号 room={rid}",
+               f"实际 {code}：{str(r)[:120]}"
+               f"（未编号机房的 assignable_issue=no_numbers，会被分配逻辑整体剔除）")
 
     # ───────────── 3. 创建报名表 ────
     setup_test("1.1 创建报名表 FT-FORM-{suffix}")

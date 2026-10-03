@@ -146,7 +146,11 @@ def main():
     # ───────────── 0. 跑前检查（plan 章节 十.11.0） ─────────────
     section("0. 跑前检查 + 清理上一轮 fixture")
     setup_test("0.1 preflight")
-    preflight_check(c)
+    # 显式 clean=True：阶段 1 不消费任何上游 fixture（自带 unique 后缀），
+    # 开跑前把上一轮 E2E_ 残留清干净是对的。写成显式参数而不是依赖默认值 ——
+    # preflight_check 的默认已改为 clean=False（删除必须 opt-in），
+    # 这里要的就是删。
+    preflight_check(c, clean=True)
 
     setup_test("0.2 cleanup_previous_round")
     cleanup_previous_round(c, prefix="E2E_B")

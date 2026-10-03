@@ -50,7 +50,6 @@ def _load_fixture():
 
 
 def main():
-    global PASS, FAIL
     # ─── 前置检查 ───
     setup_test("0.0 fixture 可用且仍有效")
     fx = _load_fixture()
@@ -123,27 +122,62 @@ def main():
     t3_5_change_time(c, cid)
 
     # 找一个已分配的座位给 3.6 用。
-    # 原来写成 `if isinstance(asg, list)` —— 但该端点返回的是
-    # {"rooms": [...], "unassigned_count": N}（对象），不是 list，
-    # 所以 active_seat_id **恒为 None**，3.6.2/3.6.4/3.6.5 全拿 None 去
-    # PATCH/DELETE /api/seats/None → 422，整组白红（看起来像产品拒绝，
-    # 实际是 fixture 取值方式错了）。要从 rooms[*].seats[*] 里逐层取。
+    #
+    # **测试脚本 bug（已修）**：这里原来读 `rooms[*].seats[*]`，
+    # 但 GET /api/contests/{id}/seat-assignments 实际返回的键是
+    # **assignments**（实测：
+    #   {"rooms":[{"room_id":..,"total_seats":4,"assigned_count":2,
+    #              "assignments":[{"id":12,"seat_id":9134,...}]}],
+    #    "unassigned_count":0}
+    # —— 没有 "seats" 键）。于是 `_rm.get("seats") or []` 恒为 []，
+    # active_seat_id 恒为 None，0.4 必红，且把 3.6 整组拖成 skip。
+    # 判据不能改成「有就过」——键名错了就是错了，必须读对键。
+    #
+    # **第二个 bug（一起修）**：3.6.6 要 clear 的是 room_a，但座位分配
+    # 是按 **source_groups**（报名表 source→组别的映射）分组走的，
+    # 不是按记录里的 group 字段（SeatAssignmentService.java:177-193）。
+    # 阶段 2 的 fixture 只把 srcC 映射到「研究生组」，其余 89 条
+    # 报「数据源未配置组别」→ 所有分配都落到 room_c。
+    # 于是 room_a 里**一条分配都没有**，clear(room_a) 拿 200 完全正确，
+    # 但断言写死 room_a 就必然假红。
+    # 修法：seat 和它所在的机房**一起**取出来，clear 那个机房 ——
+    # 让「被 clear 的机房」与「持有分配的机房」严格一致。
+    #
+    # 另一个前提：0.4 成立与否取决于**阶段 2 的座位是否编号**。
+    # 未编号的机房被判 assignable_issue=no_numbers 并整体剔除
+    # （SeatAssignmentService.java:240-255），assigned_count 恒 0。
+    # 若拿不到座位，必须把真实原因（哪个机房、什么 issue）打出来，
+    # 否则「fixture 没搭好」和「产品不分配」在日志里长得一模一样。
     active_seat_id = None
+    active_seat_room = None
     _sa, asg = c.get(f"/api/contests/{cid}/seat-assignments")
+    issues = []
     if isinstance(asg, dict):
         for _rm in asg.get("rooms") or []:
-            for _s in (_rm.get("seats") or []):
-                sid = _s.get("seat_id") or _s.get("id")
+            if _rm.get("assignable_issue"):
+                issues.append(f"{_rm.get('room_name')}={_rm.get('assignable_issue')}")
+            if active_seat_id:
+                continue
+            for _s in (_rm.get("assignments") or []):
+                sid = _s.get("seat_id")
                 if sid:
                     active_seat_id = sid
+                    active_seat_room = _rm.get("room_id")
                     break
-            if active_seat_id:
-                break
+    print(f"  📝 [0.4 观察] 持有分配的机房={active_seat_room}（room_a={room_a}，"
+          f"room_b={room_b}，room_c={room_c}），seat={active_seat_id}，"
+          f"机房可用性={issues or 'N/A'}")
     expect(active_seat_id is not None, "0.4 找到已分配座位（3.6 组前提）",
-            f"seat-assignments 结构已按 {{rooms:[{{seats:[...]}}]}} 解析；"
-            f"unassigned={asg.get('unassigned_count') if isinstance(asg, dict) else 'N/A'}"
-            f"（若为 None，说明确实没人被分配——3.6 组将 skip）")
-    t3_6_seat_edit_running(c, room_a, active_seat_id, cid=cid)
+            f"seat-assignments 按 {{rooms:[{{assignments:[{{seat_id:..}}]}}]}} 解析；"
+            f"unassigned={(asg or {}).get('unassigned_count') if isinstance(asg, dict) else 'N/A'}，"
+            f"机房可用性={issues or 'N/A'}。"
+            f"若为 None 且 issues 含 no_numbers/empty，说明阶段 2 没给座位编号 —— "
+            f"assign-seats 会把该机房整体剔除，3.6 组将 skip（属 fixture 问题，非产品缺陷）")
+    # 3.6 的 clear / DELETE 全部针对「真正持有这个座位的机房」，
+    # 不用写死的 room_a —— 见上面第二个 bug 的说明。
+    seat_room = active_seat_room or room_a
+    t3_6_seat_edit_running(c, seat_room, active_seat_id, cid=cid,
+                           room_a_id_for_grid=room_a)
 
     # === 3.7-3.9 依赖 archived 态 ===
     section("3.7-3.9 归档后编辑")
@@ -162,7 +196,9 @@ def main():
     t3_8_account_sync_archived(c, cid)
     t3_9_forms_archived(c, fid)
 
-    print_summary("阶段 3 赛中加塞与动态座位")
+    # 退出码：print_summary 返回 FAIL 数。有 FAIL 必须非零退出 ——
+    # 否则 CI 里「满屏 ❌」照样是绿灯，与本套件消灭假绿的目标直接冲突。
+    sys.exit(1 if print_summary("阶段 3 赛中加塞与动态座位") else 0)
 
 
 def t3_2_add_late_registrations(c, cid, fid, n=5):
@@ -190,9 +226,14 @@ def t3_2_add_late_registrations(c, cid, fid, n=5):
     setup_test("3.2.3 push-to-oj?account_type=contest（增量推送）")
     code, r = c.post(f"/api/contests/{cid}/push-to-oj?account_type=contest")
     expect(code == 200, "3.2.3", "防 push 启动失败")
-    status = wait_for_push_complete(c, cid, timeout=60)
-    expect(status["status"] == "completed", "3.2.3 status",
-           f"防 push 卡住：{status}")
+    # **修法（真 bug，非环境问题）**：上面用 `?account_type=contest` 发起推送，
+    # 但 wait_for_push_complete 的 account_type 默认是 **"all"** —— 推的是一个
+    # task key，查的是另一个 key。PushTaskService.taskKey = contestId+":"+accountType，
+    # 所以查 "all" 拿到的是 computeIfAbsent 新建的空任务 → status 恒为 idle。
+    # 这就是 3.2.3 假红的根因（不是 push 坏了）。account_type 必须与发起时一致。
+    status = wait_for_push_complete(c, cid, account_type="contest", timeout=60)
+    expect(status.get("status") == "completed", "3.2.3 status",
+           f"防 push 卡住（account_type 与发起时一致=contest）：{status}")
     assert_no_phantom_push(c, cid, account_type="contest")
 
 
@@ -247,12 +288,21 @@ def t3_5_change_time(c, cid):
            f"防赛中改时间行为不明：实际 {code}")
 
 
-def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
-    """3.6 赛中编辑机房座位表（10 个子场景）"""
+def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None,
+                           room_a_id_for_grid=None):
+    """3.6 赛中编辑机房座位表（10 个子场景）
+
+    room_a_id              —— **持有活跃分配的那个机房**（3.6.6 要 clear 它）
+    room_a_id_for_grid     —— 纯加座位/孤儿座位用的机房（默认与 room_a_id 同）
+    """
     section("3.6 赛中编辑机房座位表")
+    grid_room = room_a_id_for_grid or room_a_id
 
     setup_test("3.6.1 running 中加座位（grid + single）")
-    code, r = c.post(f"/api/rooms/{room_a_id}/seats/grid",
+    # 加座位用 grid_room（默认 room_a），**不要动持有活跃分配的机房**：
+    # 3.6.6 依赖那个机房里仍存在活跃分配，
+    # 提前往里面塞座位会让 clear 的前提变得难以判断。
+    code, r = c.post(f"/api/rooms/{grid_room}/seats/grid",
                      {"x1": 1, "y1": 14, "x2": 1, "y2": 14})
     expect(code == 200, "3.6.1", "防赛中 grid 创建失败")
 
@@ -265,7 +315,7 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
 
     setup_test("3.6.3 running 中 DELETE 孤儿座位 → 应 200")
     # 创建孤儿座位然后删
-    code, r = c.post(f"/api/rooms/{room_a_id}/seats/single", {"x": 50, "y": 50})
+    code, r = c.post(f"/api/rooms/{grid_room}/seats/single", {"x": 50, "y": 50})
     expect(code == 200, "3.6.3 create", "")
     if code == 200:
         sid = r["seat"]["id"]
@@ -291,8 +341,33 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
                f"防赛中编号漂移不明确：实际 {code}：{r}")
 
     setup_test("3.6.6 running 中整房 clear（有引用）→ 应 409")
-    code, r = c.post(f"/api/rooms/{room_a_id}/seats/clear")
-    expect(code == 409, "3.6.6", f"防赛中清空悬空：实际 {code}")
+    # 守卫是**真的**，前提是「该机房的座位确实有活跃分配」
+    # （SeatService.clearRoom → countActiveBySeatIds > 0 → 409）。
+    # 没有活跃分配时后端返回 200 是正确行为，不是缺陷 ——
+    # 所以这里必须先验证前提成立，否则就是「假设了一个不存在的状态」。
+    if not room_with_active_seat_id:
+        skip("3.6.6 running 中整房 clear",
+             "本机房没有任何活跃分配（seat_assignments 为空），"
+             "clearRoom 的 409 守卫不会被触发 —— 测它等于假设一个不成立的前提"
+             "（同 ADV6 的病根）。需要先让 assign-seats 真的分配到人")
+    else:
+        # 反向确认前提：clear 之前先确认这个 seat 真的在 seat_assignments 里
+        code_a, sa = c.get(f"/api/contests/{cid}/seat-assignments")
+        held = any(
+            a.get("seat_id") == room_with_active_seat_id
+            for rm in ((sa or {}).get("rooms") or [])
+            for a in (rm.get("assignments") or [])
+        )
+        if not held:
+            skip("3.6.6 running 中整房 clear",
+                 f"seat_id={room_with_active_seat_id} 不在本比赛的 seat_assignments 里"
+                 f"（只有 group_mappings 引用 ≠ 有分配），"
+                 f"clearRoom 守卫不会触发")
+        else:
+            code, r = c.post(f"/api/rooms/{room_a_id}/seats/clear")
+            expect(code == 409, "3.6.6",
+                   f"防赛中清空悬空：实际 {code}：{r}。"
+                   f"（前提已验证：seat {room_with_active_seat_id} 有活跃分配）")
 
     # 3.6.7 / 3.6.8 原先是 cid=0 占位 + 恒真断言（expect(code in (200,400,404))
     # 对任意 404 都成立，等于没测），且 3.6.10 是 expect(True) —— 纯假绿。
@@ -380,18 +455,29 @@ def t3_8_account_sync_archived(c, cid):
            f"防归档后仍可推账号：实际 {code}")
 
     setup_test("3.8.3 archived 后 abandon 单账号 → 应 400")
+    # **测试脚本 bug（已修）**：这里把 GET /api/contests/{id}/accounts 返回的
+    # `id` 直接当作 accounts 表主键去调 POST /api/accounts/{id}/abandon。
+    # 但**这是两张表的两个 id 空间**：
+    #   contest_accounts（比赛账号，本用例来源）id 实测 2337~3062
+    #   accounts（批次账号，abandon 端点读的那张）id 实测只有 3~19
+    # AccountsController.abandonAccount 走 `accounts.findById(accountId)`
+    # （AccountsController.java:358），拿 2587 去查必然 notFound → 恒 404。
+    # 404 看着像「归档后被产品拒绝」，真因是 id 取错了表。
+    #
+    # 正确做法：abandon 端点**只对 accounts 表有效**，
+    # 而比赛账号没有任何 abandon 端点（ContestAccountPushController 只有
+    # generate-accounts / push-status / verify-push / cleanup / cleanup-status）。
+    # 所以本用例的**被测前提根本不成立** —— 显式 skip 并说明，
+    # 而不是拿 404/200 双向都过的判据把「测不到」伪装成「测过了」。
     code, accounts = c.get(f"/api/contests/{cid}/accounts")
-    if isinstance(accounts, list) and accounts:
-        first_id = accounts[0]["id"]
-        code, r = c.post(f"/api/accounts/{first_id}/abandon")
-        expect(code in (200, 400), "3.8.3",
-               f"防归档后 abandon 静默成功：实际 {code}：{r}")
-    else:
-        # 归档触发的 cleanup 已把账号删掉（实测 accounts 为空），
-        # 所以「找不到账号」是**预期的清理结果**，不是被产品拒绝。
-        # 这里记录实际状态，而不是 expect(False) 假报失败。
-        skip("3.8.3 abandon 单账号",
-             f"归档 cleanup 已删除全部账号（accounts 返回 {code}），无可 abandon 对象")
+    skip("3.8.3 archived 后 abandon 单账号",
+         f"无对应端点：abandon 只作用于 accounts 表（批次账号，"
+         f"POST /api/accounts/{{accountId}}/abandon → AccountsController:357），"
+         f"而本比赛的账号在 contest_accounts 表（GET 返回 id 属另一 id 空间）。"
+         f"后端未提供 contest_accounts 的 abandon 端点，"
+         f"「归档后禁止 abandon 比赛账号」这条不变量**当前无法被破坏，也无法被验证**"
+         f"（accounts 返回 {len(accounts) if isinstance(accounts, list) else code} 条，"
+         f"但那些 id 调 abandon 只会 404 'Account not found'）")
 
     setup_test("3.8.5 archived 后 verify-push")
     code, r = c.get(f"/api/contests/{cid}/verify-push")
@@ -483,4 +569,3 @@ def t3_9_forms_archived(c, fid):
 
 if __name__ == "__main__":
     main()
-    print_summary()

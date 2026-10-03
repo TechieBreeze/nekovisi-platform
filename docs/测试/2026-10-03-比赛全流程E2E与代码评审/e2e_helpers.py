@@ -1,8 +1,11 @@
 #!/usr/bin/env python3
 # -*- coding: utf-8 -*-
-"""比赛全流程 E2E 测试共享 helper（基于 e2e_helpers_skeleton.py 扩展完整版）。
+"""比赛全流程 E2E 测试共享 helper（唯一 helper 模块）。
 
-子代理 B 在 skeleton 上把 NotImplementedError 替换为真实实现；新增函数见下方。
+曾有一个 e2e_helpers_skeleton.py 作为扩展起点，已被本文件完全取代并删除
+（它的 preflight_check / cleanup_previous_round / assert_no_phantom_push
+全是 NotImplementedError 占位，且同样硬编码口令，留着只会让人误 import 到
+一个跑不起来的版本）。阶段脚本一律 `from e2e_helpers import ...`。
 
 设计原则（计划文档 章节 一/二/十/十一）：
   - 真链路优先：DOMjudge 走真 9.0（admin / TestAdmin2026）
@@ -412,15 +415,52 @@ def assert_username_stable(before, after):
 # ───────── 资源清理（章节 十.11.1） ─────────
 
 
-def cleanup_previous_round(c, prefix="E2E_B"):
-    """清理上一轮 fixture（按 name/prefix 匹配）。幂等：失败也吞。
+# 幂等清理里「算成功」的 DELETE 返回码。
+# 404 单独算成功：幂等清理的目标是「该资源不存在」，它已经不存在 = 目标达成。
+# 其余一切（0 连接失败 / 405 路径错 / 409 被引用 / 5xx）都是真失败，必须报出来。
+_DELETE_OK_CODES = (200, 201, 202, 204, 404)
 
-    覆盖：contests / rooms / registration forms 三类。DJ 端资源不清理（DJ 接口控制权
-    不在本环境，且 DJ 端支持按 prefix 过滤；本脚本用 unique 后缀保证不重复创建同名）。
+# 清理覆盖的三类资源。
+#   list_path   —— 列表端点。**必须与后端 @GetMapping 一字不差**（见下方 405/404 说明）
+#   delete_path —— DELETE 端点模板，{id} 会被替换
+# 斜杠规则不是统一的，是各 Controller 的 @GetMapping 写法决定的：
+#   ContestsController  @RequestMapping("/api/contests") + @GetMapping("/")  → 列表要 "/api/contests/"
+#   RoomsController     @RequestMapping("/api/rooms")    + @GetMapping("/")  → 列表要 "/api/rooms/"
+#   RegistrationController @GetMapping("/forms")                            → 列表 "/api/registrations/forms"（无尾斜杠）
+# 而三类都是 @DeleteMapping("/{id}") → DELETE 一律**不带**尾斜杠（带斜杠 405）。
+# 教训：这里曾经把 contests/rooms 列表写成无尾斜杠，实测 GET /api/contests → 404
+# {'detail': '资源不存在'}，于是 cleanup 命中 0 条、什么也没删、还报「清理完成」——
+# 静默假绿。列表端点非 200 现在会被当成 list_errors 硬报出来。
+_CLEANUP_TARGETS = (
+    ("contest", "/api/contests/", "/api/contests/{id}"),
+    ("room", "/api/rooms/", "/api/rooms/{id}"),
+    ("form", "/api/registrations/forms", "/api/registrations/forms/{id}"),
+)
 
-    注意：
-      - **所有 DELETE 都不带尾斜杠**（带斜杠一律 405，Spring 路径匹配不兼容）
-      - archived 比赛实际**可以**删（实测 200），所以不需要特殊处理
+
+def _fetch_list(c, list_path):
+    """取列表。返回 (ok, items, err_str)。ok=False 表示「不知道有哪些」而非「没有」。"""
+    code, data = c.get(list_path)
+    if code != 200:
+        return False, [], f"GET {list_path} -> {code} {str(data)[:120]}"
+    if not isinstance(data, list):
+        return False, [], f"GET {list_path} -> 200 但不是 list（{type(data).__name__}）"
+    return True, data, None
+
+
+def cleanup_report(c, prefix="E2E_B"):
+    """清理上一轮 fixture 并**回读复查**，返回结构化报告 dict。
+
+    与 cleanup_previous_round 的区别：cleanup_previous_round 保持原契约（返回 None、
+    只打印）；本函数额外把报告返回去，给需要据此判断的调用方用。
+
+    返回 dict：
+        {"prefix", "targets", "deleted", "failures", "remaining", "list_errors", "ok"}
+      - deleted   —— 删成功条数（含 404「本来就不存在」）
+      - failures  —— [{kind, id, name, code, reason}]，code 为 DELETE 的真实返回码
+      - remaining —— 回读复查后仍匹配 prefix 的资源（真没删掉）
+      - list_errors —— 列表端点取不到（此时「没删」是未知的，不能算干净）
+      - ok        —— 上面三者全空
 
     判据用**子串** `in` 而不是 `startswith`：E2E 的 fixture 命名是
     `ADV-CT-E2E_C69974010` / `FT-2026-10-03-E2E_C29993509` / `Room-A-E2E_B9916618`
@@ -428,58 +468,226 @@ def cleanup_previous_round(c, prefix="E2E_B"):
     根本不返回 prefix 字段（实测 keys 只有 id/name/status/form_name/
     registration_count/created_at），于是**一条都删不掉**。
     实测库中曾累积 12 个 E2E 比赛 / 45 个 E2E 机房 / 5 个 E2E 表单残留。
-    这也是 2.E.1 那个「srcC 取不到数」bug 的同一根因（上一轮 DJ 资源被
-    上一轮 cleanup 删光，本地却压根没清干净）。
+
+    为什么以前「失败也吞」是危险的：Client._request 把连接异常吞成
+    `return 0, {"err": ...}`，c.delete 根本不抛异常，裸 try/except 一行都拦不住；
+    叠加上面 404 列表端点的问题，清理全程可以一条不删还输出「清理完成」。
     """
-    # 1. 比赛
-    code, contests = c.get("/api/contests")
-    if code == 200 and isinstance(contests, list):
-        for ct in contests:
-            if prefix in ct.get("name", ""):
-                try:
-                    c.delete(f"/api/contests/{ct['id']}")
-                except Exception:
-                    pass
-    # 2. 房间
-    code, rooms = c.get("/api/rooms")
-    if code == 200 and isinstance(rooms, list):
-        for rm in rooms:
-            if prefix in rm.get("name", ""):
-                try:
-                    c.delete(f"/api/rooms/{rm['id']}")
-                except Exception:
-                    pass
-    # 3. 报名表
-    code, forms = c.get("/api/registrations/forms")
-    if code == 200 and isinstance(forms, list):
-        for fm in forms:
-            if prefix in fm.get("name", ""):
-                try:
-                    c.delete(f"/api/registrations/forms/{fm['id']}")
-                except Exception:
-                    pass
+    report = {
+        "prefix": prefix,
+        "targets": 0,
+        "deleted": 0,
+        "failures": [],
+        "remaining": [],
+        "list_errors": [],
+        "ok": True,
+    }
+    for kind, list_path, delete_tpl in _CLEANUP_TARGETS:
+        ok, items, err = _fetch_list(c, list_path)
+        if not ok:
+            report["list_errors"].append({"kind": kind, "path": list_path, "error": err})
+            continue
+
+        hits = [it for it in items
+                if isinstance(it, dict) and prefix in (it.get("name") or "")]
+        report["targets"] += len(hits)
+        for it in hits:
+            rid = it.get("id")
+            try:
+                code, body = c.delete(delete_tpl.format(id=rid))
+            except Exception as e:   # 理论上 _request 不抛；留作兜底
+                report["failures"].append({
+                    "kind": kind, "id": rid, "name": it.get("name"),
+                    "code": 0, "reason": f"异常 {e}",
+                })
+                continue
+            if code in _DELETE_OK_CODES:
+                report["deleted"] += 1
+                if code == 404:
+                    # 并发删除 / 本来就不存在：幂等语义下仍是达成目标
+                    print(f"    [cleanup] {kind} {rid} -> 404（已不存在，幂等达成）")
+            else:
+                report["failures"].append({
+                    "kind": kind, "id": rid, "name": it.get("name"), "code": code,
+                    "reason": _delete_failure_reason(kind, code, body),
+                })
+
+    # ── 回读复查：真正验证「干净了」，而不是相信 DELETE 返回码 ──
+    for kind, list_path, _ in _CLEANUP_TARGETS:
+        ok, items, err = _fetch_list(c, list_path)
+        if not ok:
+            if not any(le["kind"] == kind for le in report["list_errors"]):
+                report["list_errors"].append({"kind": kind, "path": list_path, "error": err})
+            continue
+        for it in items:
+            if isinstance(it, dict) and prefix in (it.get("name") or ""):
+                report["remaining"].append({
+                    "kind": kind, "id": it.get("id"), "name": it.get("name"),
+                })
+
+    report["ok"] = not (report["failures"] or report["remaining"] or report["list_errors"])
+    return report
+
+
+def _delete_failure_reason(kind, code, body):
+    """把失败的 DELETE 返回码翻译成人能判断的一句话（0/405 是本套件最常见的两类）。"""
+    if code == 0:
+        return f"连接失败（0）：{str(body)[:120]} —— 后端没起来或网络断了"
+    if code == 405:
+        return "405 路径错：DELETE 不能带尾斜杠，且列表端点斜杠规则各 Controller 不同"
+    if code == 404:
+        return "404 竞态（应算幂等成功，此处不应出现）"
+    if code == 409:
+        return f"409 被引用：仍被比赛/报名表引用，删不掉 {str(body)[:100]}"
+    if code in (401, 403):
+        return f"{code} 鉴权失败：session 失效"
+    if code >= 500:
+        return f"{code} 服务端错误：{str(body)[:100]}"
+    return f"HTTP {code}：{str(body)[:120]}"
+
+
+def cleanup_previous_round(c, prefix="E2E_B"):
+    """清理上一轮 fixture（按 name/prefix 匹配）并打印报告。
+
+    **返回值仍是 None**（保持既有契约，所有调用方都当它是 fire-and-forget）。
+    需要程序化判断成败的调用方请用 cleanup_report()，它返回同样的数据。
+    """
+    report = cleanup_report(c, prefix=prefix)
+    _print_cleanup_report(report)
+    return None
+
+
+def _print_cleanup_report(report):
+    """把 cleanup_report 的结果打成人眼可读的一段。失败不静默。"""
+    p = report["prefix"]
+    if report["list_errors"]:
+        print(f"  [cleanup] 列表端点取不到，无法确认 {p} 残留（{p} 是否真的清干净属未知）:")
+        for le in report["list_errors"]:
+            print(f"    ❌ {le['kind']} {le['path']}: {le['error']}")
+    print(
+        f"  [cleanup] prefix={p} 命中 {report['targets']} 条 / "
+        f"删成功 {report['deleted']} 条 / 删失败 {len(report['failures'])} 条 / "
+        f"回读残留 {len(report['remaining'])} 条"
+    )
+    for f in report["failures"]:
+        print(f"    ❌ 删除失败 {f['kind']} id={f['id']} name={f['name']!r} "
+              f"code={f['code']} —— {f['reason']}")
+    for r in report["remaining"]:
+        print(f"    ❌ 回读仍存在 {r['kind']} id={r['id']} name={r['name']!r}（没删掉）")
+    if report["ok"]:
+        print(f"  ✅ [cleanup] {p} 前缀已确认干净（删后回读复查 0 残留）")
+    else:
+        print(f"  ⚠️ [cleanup] {p} 前缀**未确认干净** —— 上面 ❌ 行必须处理，"
+              f"否则下一轮会拿到上一轮的脏 fixture")
 
 
 def cleanup_contest(c, cid):
-    """删除比赛（容忍失败）。路径**不带尾斜杠** —— 带斜杠一律 405。"""
+    """删除比赛（容忍失败）。路径**不带尾斜杠** —— 带斜杠一律 405。
+
+    返回 DELETE 的 HTTP 状态码（原实现不返回值；既有调用方都不接返回值，
+    所以补返回值不破坏任何调用方）。异常吞成 0。
+    """
     try:
-        c.delete(f"/api/contests/{cid}")
+        code, _ = c.delete(f"/api/contests/{cid}")
+        return code
     except Exception:
-        pass
+        return 0
+
+
+# 比赛状态机的合法迁移（ContestsController.VALID_TRANSITIONS:137-142）
+_CONTEST_TRANSITIONS = {
+    "preparing": ["running"],
+    "running": ["preparing", "finished"],
+    "finished": ["running", "archived"],
+    "archiving": ["finished"],
+    "archived": [],
+}
+
+# 推进到 archived 的**最短路径**。不能直接用 _CONTEST_TRANSITIONS 的
+# 第一个候选：`running` 的候选是 ["preparing", "finished"]，取第 0 个
+# 会在 running ⇄ preparing 之间来回弹，永远到不了 finished/archived
+# （实测日志：preparing→running→preparing→… 打满 6 轮仍停在 running）。
+_ARCHIVE_PATH = {
+    "preparing": "running",
+    "running": "finished",
+    "finished": "archived",
+    "archiving": None,   # 等它自己落回 archived
+    "archived": None,
+}
+
+
+def release_journey_contests(c, prefix, list_path="/api/contests/", timeout=45):
+    """把名字含 prefix 的非终态比赛推进到 archived，使其可被 DELETE。
+
+    为什么需要这一步：`DELETE /api/contests/{id}` 对「已同步到 DJ」的比赛
+    直接回 400「该比赛已同步到 DOMjudge，请先将比赛归档（会自动清理 OJ
+    数据）后再删除」（ContestsController:362-364）。而把状态置 archived
+    的唯一合法入口是 finished → archived，且该路径只在
+    `ojEntities.countByContestId(contestId) > 0 && ojConfigId != null`
+    时才会先置 archiving 并异步 cleanup（ContestsController:399-412）；
+    否则直接同步置 archived。
+
+    实测：走完 preparing→running→finished→archived 后，DELETE 返回 200。
+
+    注意 `archiving` 是**异步**中间态（cleanup 在后台线程跑，
+    PushTaskService.runCleanup:309-347），所以这里轮询等它落回
+    `archived`，否则 DELETE 会撞上 400「比赛正在归档清理中」。
+
+    返回 (成功归档的 contest id 列表, 未能归档的 [(id, status)] 列表)。
+    """
+    code, items = c.get(list_path)
+    if code != 200 or not isinstance(items, list):
+        print(f"  [release] 取列表失败 {list_path} -> {code}，跳过")
+        return [], []
+    archived, stuck = [], []
+    for it in items:
+        if not isinstance(it, dict) or prefix not in (it.get("name") or ""):
+            continue
+        cid = it.get("id")
+        if cid is None:
+            continue
+        # 沿最短路径推到 archived
+        for _ in range(6):
+            st = (c.get(f"/api/contests/{cid}")[1] or {}).get("status")
+            if st not in _ARCHIVE_PATH:
+                break
+            nxt = _ARCHIVE_PATH[st]
+            if nxt is None:      # archiving / archived：交给下面的轮询
+                break
+            rc, _ = c.put(f"/api/contests/{cid}/status", {"status": nxt})
+            if rc not in (200, 204):
+                break
+        # 轮询 archiving → archived（异步 cleanup）
+        for _ in range(timeout):
+            st = (c.get(f"/api/contests/{cid}")[1] or {}).get("status")
+            if st == "archived":
+                break
+            time.sleep(1)
+        st = (c.get(f"/api/contests/{cid}")[1] or {}).get("status")
+        if st == "archived":
+            archived.append(cid)
+        else:
+            stuck.append((cid, st))
+    if archived:
+        print(f"  [release] 已归档 {len(archived)} 场：{archived}")
+    if stuck:
+        print(f"  [release] ⚠️ 未能归档（DELETE 会被拒）：{stuck}")
+    return archived, stuck
 
 
 def cleanup_room(c, rid):
-    """删除房间（注意 DELETE 路径不带斜杠，否则 405）。"""
+    """删除房间（DELETE 路径不带斜杠，否则 405）。返回 HTTP 状态码。"""
     try:
-        c.delete(f"/api/rooms/{rid}")
+        code, _ = c.delete(f"/api/rooms/{rid}")
+        return code
     except Exception:
-        pass
+        return 0
 
 
 # ───────── 跑前检查（章节 十.11.0） ─────────
 
 
-def preflight_check(c, clean=True):
+def preflight_check(c, clean=False):
     """跑前检查：后端 8800 + DJ 12345 + OJ config。
 
     失败用 expect_or_fatal 中断（不能继续测下去）。包括：
@@ -488,6 +696,14 @@ def preflight_check(c, clean=True):
       3. 后端 /api/oj-configs/ 列表中含 is_active=true 的 domjudge 配置
 
     与 plan 章节 十.11.0 同名；区别：本 helper 用 expect_or_fatal 中断而非 assert。
+
+    **clean 默认 False —— 清理是 opt-in，不是 opt-out。**
+    这个默认值曾经是 True，配合「调用方习惯不传参」的写法，造成
+    `00-preflight.py` 那个自称「只检查，不改任何数据」的脚本无条件删库：
+    它调 `preflight_check(c)`，默认 clean=True 就把上一轮全部 E2E_ fixture
+    删掉，注释里的 `--clean` 随后又清一次。用户因为信任注释而丢数据。
+    改成默认 False 后，不传参 = 只读，删除必须显式写出来 —— 意图写在代码里，
+    不会被注释骗。**新增调用点请一律显式传 clean=**，别依赖默认值。
     """
     # 1. 后端可达
     #    注意：plan 章节 十 的示例写的是 assert status_code == 200，但实际部署里
@@ -561,19 +777,26 @@ def preflight_check(c, clean=True):
         f"{dj_health}（若 500：DJ 库里有孤儿 user，需走 web delete 清理，勿用 SQL）",
     )
 
-    # 5. 上一轮残留清理（幂等）。只清本套件自己的前缀，不碰你已有的业务数据。
+    # 5. 上一轮残留清理。**默认不做**（clean=False）—— 删除是 opt-in。
     #
-    #    clean=False 用于**依赖上游 fixture 的阶段**（阶段 3/4 消费阶段 2 落盘的
+    #    clean=False 用于**依赖上游 fixture 的阶段**（阶段 3/4/5 消费阶段 2 落盘的
     #    .e2e_fixture.json）。它们若也调清理，会把阶段 2 刚建的报名表/机房删掉，
     #    自己的 fixture 随即失效 —— 实测 stage2 跑完 cid=66/fid=64 可用，
     #    stage3 一进 preflight 就把 form 64 删了，随后 3.1.1 报「报名表无记录」。
+    #    同理，「只读 preflight」也不该删：preflight_check 的用途是**确认环境**，
+    #    删除是这个函数的副作用而非职责。
+    #
+    #    清理不抛 E2EFatalError：环境检查项（1-4）已全过，清理失败属于脏数据问题，
+    #    应当「报出来 + 继续」，由人决定是否中断。所以这里打印结构化报告但不抛。
     if clean:
-        try:
-            cleanup_previous_round(c, prefix="E2E_")
-        except Exception as e:
-            print(f"  [preflight] 清理上一轮残留异常（不中断）：{e}")
+        report = cleanup_report(c, prefix="E2E_")
+        _print_cleanup_report(report)
+        if not report["ok"]:
+            print("  ⚠️ [preflight] 已按 clean=True 请求清理，但未确认干净；"
+                  "若你本轮要复用 .e2e_fixture.json，先解决上面 ❌ 行，否则会拿到 404/422。")
     else:
-        print("  [preflight] 跳过残留清理（clean=False，保留上游 fixture）")
+        print("  [preflight] 未执行清理（clean=False）：本函数默认只读，"
+              "需要清理请显式传 clean=True")
 
     print(f"  ✅ [preflight OK] 后端 + DJ + OJ config + DJ 端点健康 全部就绪")
 
