@@ -367,6 +367,21 @@ public class AccountsController {
     public Map<String, Object> abandonAccount(@PathVariable Long accountId) {
         Account account = accounts.findById(accountId)
                 .orElseThrow(() -> ApiException.notFound("Account not found"));
+        // 归档冻结守卫：账号所属批次绑定到一张已被归档比赛引用的表单时，
+        // 不允许 abandon —— 与 generate/push-to-oj 同口径（frozen 表不可派生账号，
+        // 同样不可改账号状态）。运维清理需要先删比赛（自动解冻）再操作。
+        //
+        // 为什么不查 contestId 直接关联：Account 没有 contestId 字段，比赛状态
+        // 要从 batch.formId 透过来；这里「batch 可能为 null（手写导入数据）」
+        // 是另一个边界，本守卫先按 batch.formId 拿值，batch 缺失时按 allow 放行
+        // —— 该路径本身没有 frozen 表约束（手写数据不入 freeze 流程）。
+        if (account.getBatchId() != null) {
+            var batch = batches.findById(account.getBatchId()).orElse(null);
+            if (batch != null && batch.getFormId() != null) {
+                // formGuard.requireWritable 在 frozen 表上抛 400，与 records/import/generate 同口径
+                formGuard.requireWritable(batch.getFormId());
+            }
+        }
         account.setStatus("abandoned");
         account.setUpdatedAt(LocalDateTime.now());
         accounts.save(account);

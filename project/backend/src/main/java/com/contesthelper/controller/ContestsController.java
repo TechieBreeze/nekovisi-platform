@@ -1526,6 +1526,12 @@ public class ContestsController {
     @Transactional
     public Map<String, Object> fixPushInternal(Long contestId, String accountType) {
         Contest contest = requireContest(contestId);
+        // 归档守卫（ADV40）：与 push-to-oj / syncContestToOj / fix-push 同口径——
+        // 已归档的比赛不允许再调用任何会改动账号状态的端点。归档时 cleanup
+        // 已经把 OJ 数据清掉（9796418）、表已冻结（10d1ef5），再 fix 是 no-op。
+        if ("archived".equals(contest.getStatus())) {
+            throw ApiException.badRequest("已归档的比赛不能修复推送不一致");
+        }
         // 必须先挡 ojConfigId == null：findById(null) 会让 Hibernate 抛
         // InvalidDataAccessApiUsageException("The given id must not be null")，
         // 被 GlobalExceptionHandler 兜成 500。
