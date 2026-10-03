@@ -353,28 +353,106 @@ public class ContestsController {
     }
 
     @DeleteMapping("/{contestId}")
-    @Transactional
+    // 不加 @Transactional：cleanupOjBeforeDelete 里的 ContestPushService
+    // .cleanupContestEntities 是一串远程 HTTP（DJ 侧删 user/team/category/
+    // organization/contest，各自还有重试），照 B5（Round 4）的既定模式必须排在
+    // 事务外，否则整个清理期间一直占着 Hikari 连接。真正的删除放进
+    // transactionTemplate 短事务，模式与 createContest / syncContestToOj 一致。
     public ContestResponse deleteContest(@PathVariable Long contestId) {
-        Contest contest = requireContest(contestId);
-        if ("archiving".equals(contest.getStatus())) {
+        // ── 1. 只读 + 守卫（无事务，不持连接）──
+        Contest snapshot = requireContest(contestId);
+        if ("archiving".equals(snapshot.getStatus())) {
+            // 这条守卫与 OJ 残留无关，必须保留：archiving 意味着 PushTaskService
+            // 的后台 cleanup 任务正在跑（startCleanupTask 只认 archiving），
+            // 此刻删比赛会和那个任务抢同一批实体、也会抢它要冻结的报名表。
             throw ApiException.badRequest("比赛正在归档清理中，请等待归档完成后再删除");
         }
-        if (contest.getOjContestId() != null || contest.getOjWarmupId() != null) {
-            throw ApiException.badRequest("该比赛已同步到 DOMjudge，请先将比赛归档（会自动清理 OJ 数据）后再删除");
+        // ── 2. 「先清后删」：声称同步过 OJ 就在删之前去 DJ 上再删一遍 ──
+        // 判据与 updateContestStatus 里的 claimsOj 同一套三条件（id / warmup id /
+        // entities 清单），任一成立就走清理。清理走**同步**调用而不是
+        // startCleanupTask：后者对 archived 直接 return false（"清理已由归档流程
+        // 完成"），于是 archived + oj_contest_id 还在的比赛永远清不掉 OJ 数据。
+        // 这里必须直调 ContestPushService.cleanupContestEntities —— 它的第 4 步
+        // 直接按 contest.getOjContestId()/getOjWarmupId() 去 DJ 删比赛，不依赖
+        // contest_oj_entities 清单，所以「entities 空但 id 还在」也清得掉。
+        boolean claimsOj = snapshot.getOjContestId() != null
+                || snapshot.getOjWarmupId() != null
+                || ojEntities.countByContestId(contestId) > 0;
+        if (claimsOj) {
+            cleanupOjBeforeDelete(snapshot);
         }
-        long ojEntityCount = ojEntities.countByContestId(contestId);
-        if (ojEntityCount > 0) {
-            throw ApiException.badRequest("该比赛有已推送到 OJ 的实体，请先将比赛归档并执行清理操作后再删除");
+        // ── 3. 短事务：删比赛 + flush + 解冻报名表 ──
+        // 重新读一次：cleanupContestEntities 结尾会 save(contest) 把
+        // oj_contest_id / oj_warmup_id 置 null，用清理前的旧实体回响应会把已经
+        // 清掉的 OJ id 又报回去。
+        return transactionTemplate.execute(tx -> {
+            Contest contest = requireContest(contestId);
+            contests.delete(contest);
+            // 解冻报名表：**必须放在 delete 之后**。反了的话守卫查「还有没有非终态
+            // 比赛引用这张表」时，当前这场（自己）还没被删，会判定"仍被引用"而
+            // 拒绝解冻 —— 实测就是这个 bug：删掉复用表的新比赛后，表仍是冻结的。
+            // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
+            // 同理需要 flush 让删除对后续查询可见。
+            contests.flush();
+            registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
+            return buildContestResponse(contest);
+        });
+    }
+
+    /**
+     * 删除比赛前把该场在 DOMjudge 上的残留清掉（"先清后删"）。
+     *
+     * <p><b>为什么清理失败也照样删</b>：这个方法只影响 DJ 侧，本地数据该不该被
+     * 删除是另一件事。三种失败一律"记 WARN + 放行删除"，理由分别是——
+     * <ul>
+     *   <li><b>OJ 配置不存在</b>（{@code ojConfigId} 为 null 或配置行已删）：
+     *       cleanupContestEntities 在开头就 {@code return cleanupResult("OJ 配置不存在")}
+     *       且**不抛异常**，一个远端请求都没发、也不清 id。此时物理上无从删起
+     *       （没有 base_url/凭据），拦下来只会让比赛永远删不掉 —— 正是本次要
+     *       消灭的死局换个形式复活。残留的 oj_contest_id 随比赛行一起消失，
+     *       所以日志必须把 id/prefix 一起打出来，运维要手工清 DJ 时还能找得到。</li>
+     *   <li><b>部分失败</b>（user/team 删了但 contest 删失败，failed&gt;0 或
+     *       errors 非空）：DJ 侧残留不影响本地这行数据的删除价值，而拦着会让
+     *       用户再也删不掉这场比赛，权衡下来放行 + 记 errors 更合理。</li>
+     *   <li><b>cleanup 抛异常</b>（网络不可达、序列化炸了等）：同上，放行。</li>
+     * </ul>
+     * 三种情形的兜底都是日志 —— 与 createContest 里"同步 OJ 失败不影响建赛"
+     * 同一个约定：**本地主数据归用户决定，外部系统只留告警**。
+     */
+    private void cleanupOjBeforeDelete(Contest contest) {
+        Map<String, Object> result;
+        try {
+            result = contestPushService.cleanupContestEntities(contest.getId());
+        } catch (Exception e) {
+            log.warn("[Contests] 删除比赛前清理 OJ 数据抛异常，已放行删除（DOMjudge 侧可能残留）"
+                            + " contestId={} name={} prefix={} ojConfigId={} ojContestId={} ojWarmupId={} cause={}",
+                    contest.getId(), contest.getName(), contest.getPrefix(), contest.getOjConfigId(),
+                    contest.getOjContestId(), contest.getOjWarmupId(), e.toString(), e);
+            return;
         }
-        contests.delete(contest);
-        // 解冻报名表：**必须放在 delete 之后**。反了的话守卫查「还有没有非终态
-        // 比赛引用这张表」时，当前这场（自己）还没被删，会判定"仍被引用"而
-        // 拒绝解冻 —— 实测就是这个 bug：删掉复用表的新比赛后，表仍是冻结的。
-        // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
-        // 同理需要 flush 让删除对后续查询可见。
-        contests.flush();
-        registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
-        return buildContestResponse(contest);
+        if (result == null) {
+            log.warn("[Contests] 删除比赛前清理 OJ 数据未返回结果，已放行删除（DOMjudge 侧可能残留）"
+                            + " contestId={} name={} prefix={} ojContestId={} ojWarmupId={}",
+                    contest.getId(), contest.getName(), contest.getPrefix(),
+                    contest.getOjContestId(), contest.getOjWarmupId());
+            return;
+        }
+        int failed = toInt(result.get("failed"));
+        List<?> errors = result.get("errors") instanceof List<?> l ? l : List.of();
+        // 判据是"有 failed 或有 errors"，不是 deleted==0：deleted==0 在
+        // 「OJ 配置不存在」和「本就没有可删的东西」两种完全相反的情形下都成立。
+        if (failed > 0 || !errors.isEmpty()) {
+            log.warn("[Contests] 删除比赛前清理 OJ 数据未完全成功，已放行删除（DOMjudge 侧有残留）"
+                            + " contestId={} name={} prefix={} ojConfigId={} ojContestId={} ojWarmupId={}"
+                            + " deleted={} failed={} errors={}",
+                    contest.getId(), contest.getName(), contest.getPrefix(), contest.getOjConfigId(),
+                    contest.getOjContestId(), contest.getOjWarmupId(),
+                    toInt(result.get("deleted")), failed, errors);
+        }
+    }
+
+    private static int toInt(Object o) {
+        return (o instanceof Number n) ? n.intValue() : 0;
     }
 
     // ==================== Status ====================
