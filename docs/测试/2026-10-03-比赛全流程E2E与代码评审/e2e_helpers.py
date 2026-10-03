@@ -376,36 +376,41 @@ def cleanup_previous_round(c, prefix="E2E_B"):
     不在本环境，且 DJ 端支持按 prefix 过滤；本脚本用 unique 后缀保证不重复创建同名）。
 
     注意：
-      - DELETE /api/rooms/{id} 不带尾斜杠（带斜杠会 405）
-      - DELETE /api/contests/{id}/ 带尾斜杠
-      - archived 比赛 Round 4 业务不能删 → DELETE 会失败被吞，不影响
+      - **所有 DELETE 都不带尾斜杠**（带斜杠一律 405，Spring 路径匹配不兼容）
+      - archived 比赛实际**可以**删（实测 200），所以不需要特殊处理
+
+    判据用**子串** `in` 而不是 `startswith`：E2E 的 fixture 命名是
+    `ADV-CT-E2E_C69974010` / `FT-2026-10-03-E2E_C29993509` / `Room-A-E2E_B9916618`
+    —— 标记在**中间**。原来用 startswith + ct.get("prefix")，而列表端点
+    根本不返回 prefix 字段（实测 keys 只有 id/name/status/form_name/
+    registration_count/created_at），于是**一条都删不掉**。
+    实测库中曾累积 12 个 E2E 比赛 / 45 个 E2E 机房 / 5 个 E2E 表单残留。
+    这也是 2.E.1 那个「srcC 取不到数」bug 的同一根因（上一轮 DJ 资源被
+    上一轮 cleanup 删光，本地却压根没清干净）。
     """
-    # 1. 比赛（含 archived — archived 不能删是 Round 4 业务，但 archived 不影响 prefix 唯一性）
-    code, contests = c.get("/api/contests/")
+    # 1. 比赛
+    code, contests = c.get("/api/contests")
     if code == 200 and isinstance(contests, list):
         for ct in contests:
-            if (
-                ct.get("name", "").startswith(prefix)
-                or ct.get("prefix", "").startswith(prefix)
-            ):
+            if prefix in ct.get("name", ""):
                 try:
-                    c.delete(f"/api/contests/{ct['id']}/")
+                    c.delete(f"/api/contests/{ct['id']}")
                 except Exception:
                     pass
-    # 2. 房间（不带斜杠）
-    code, rooms = c.get("/api/rooms/")
+    # 2. 房间
+    code, rooms = c.get("/api/rooms")
     if code == 200 and isinstance(rooms, list):
         for rm in rooms:
-            if rm.get("name", "").startswith(prefix):
+            if prefix in rm.get("name", ""):
                 try:
-                    c.delete(f"/api/rooms/{rm['id']}")  # 注意：不带斜杠
+                    c.delete(f"/api/rooms/{rm['id']}")
                 except Exception:
                     pass
     # 3. 报名表
     code, forms = c.get("/api/registrations/forms")
     if code == 200 and isinstance(forms, list):
         for fm in forms:
-            if fm.get("name", "").startswith(prefix):
+            if prefix in fm.get("name", ""):
                 try:
                     c.delete(f"/api/registrations/forms/{fm['id']}")
                 except Exception:
@@ -413,9 +418,9 @@ def cleanup_previous_round(c, prefix="E2E_B"):
 
 
 def cleanup_contest(c, cid):
-    """删除比赛（容忍失败）。"""
+    """删除比赛（容忍失败）。路径**不带尾斜杠** —— 带斜杠一律 405。"""
     try:
-        c.delete(f"/api/contests/{cid}/")
+        c.delete(f"/api/contests/{cid}")
     except Exception:
         pass
 
@@ -494,7 +499,10 @@ def preflight_check(c):
     #    「获取 DOMjudge 数据失败」）。这跟被测代码无关，纯环境脏数据，
     #    但会让 5 个阶段的验证全部变红 —— 所以必须在 preflight 就拦下。
     dj_health = {}
-    for ep in ("users", "organizations"):
+    # teams 必须在列：PushVerifyService:137 的致命判据是
+    # `if (teamsResp.statusCode() != 200 || usersResp.statusCode() != 200)`
+    # —— teams 不查就等于漏掉了最关键的那个端点。
+    for ep in ("users", "organizations", "teams"):
         try:
             auth = "Basic " + base64.b64encode(f"{DJ_USER}:{DJ_PASS}".encode()).decode()
             req = urllib.request.Request(
