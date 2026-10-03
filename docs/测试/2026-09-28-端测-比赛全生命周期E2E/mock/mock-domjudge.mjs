@@ -117,8 +117,17 @@ const server = http.createServer(async (req, res) => {
     return jsonResponse(res, 204, {})
   }
 
-  // Fallback
-  jsonResponse(res, 200, { mocked: true, path, method })
+  // Fallback：未注册的路径必须显式失败。
+  // 返 200 会让"后端打错路径"这类 bug 静默通过 —— 后端拿到 200 就认为调用成功，
+  // 下游 verify-push 查不到 team，E2E 报"假绿"。真实 DJ 对未知路径返 404。
+  console.warn(`[mock-dj] ⚠️  未注册路径 ${method} ${path} —— 返回 404（如为预期行为请在上面的路由表补白名单）`)
+  jsonResponse(res, 404, {
+    error: 'mock path not registered',
+    code: 404,
+    message: `Mock DOMjudge has no route for ${method} ${path}`,
+    path,
+    method,
+  })
 })
 
 server.listen(PORT, '0.0.0.0', () => {

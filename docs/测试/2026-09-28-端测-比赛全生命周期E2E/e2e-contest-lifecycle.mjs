@@ -10,13 +10,13 @@
  * 覆盖真实端到端：
  * 1. 登录 + 创建测试比赛 (绑定 OJ config id=4)
  * 2. create-oj-contests → 真调 DJ /api/v4/contests POST
- * 3. generate-accounts (本地账号生成)
- * 4. push-status
- * 5. verify-push → 真调 DJ GET entities
+ * 3. generate-accounts (本地账号生成，断言 generated_count > 0)
+ * 4. push-to-oj → 轮询 push-status 到 completed（单次读取是假绿）
+ * 5. verify-push → 真调 DJ GET，断言 issues 为空（防幻影推送 D2）
  * 6. 状态机 3 步：preparing → running → finished → archived
- * 7. cleanup → 真调 DJ DELETE
+ * 7. cleanup → 真调 DJ DELETE，断言 status 非 null/idle
  * 8. m4 字段验证：cleanup 返回 status/deleted/failed (不是 ok/message)
- * 9. cleanup-status
+ * 9. cleanup-status → 轮询到 completed
  * 10. 清理测试数据
  */
 const BASE = 'http://localhost:8800'
@@ -25,6 +25,39 @@ const results = []
 function log(name, ok, detail = '') {
   results.push({ name, ok, detail })
   console.log(`${ok ? '✅' : '❌'} ${name}${detail ? ' — ' + detail : ''}`)
+}
+
+const sleep = (ms) => new Promise((r) => setTimeout(r, ms))
+
+/** 轮询 push-status 直到 status=completed（异步任务，单次读取恒为 pending 属假绿）。 */
+async function waitForPushComplete(authFetch, contestId, timeoutSec = 60) {
+  const deadline = Date.now() + timeoutSec * 1000
+  let last = {}
+  while (Date.now() < deadline) {
+    const res = await authFetch(
+      `${BASE}/api/contests/${contestId}/push-status?account_type=contest`).catch(() => null)
+    if (res && res.ok) {
+      last = await res.json().catch(() => ({}))
+      if (last.status === 'completed') return last
+    }
+    await sleep(1000)
+  }
+  return last
+}
+
+/** 轮询任意 GET 端点直到 predicate(data) 为真。 */
+async function waitForStatus(authFetch, url, predicate, timeoutSec = 30) {
+  const deadline = Date.now() + timeoutSec * 1000
+  let last = null
+  while (Date.now() < deadline) {
+    const res = await authFetch(url).catch(() => null)
+    if (res && res.ok) {
+      last = await res.json().catch(() => null)
+      if (predicate(last)) return last
+    }
+    await sleep(1000)
+  }
+  return last
 }
 
 async function run() {
@@ -94,17 +127,35 @@ async function run() {
   })
   const genData = await genRes.json().catch(() => ({}))
   log('generate-accounts', genRes.ok, `errors=${genData.errors?.length || 0} count=${genData.count || 0}`)
+  // 只断言 HTTP 200 会漏"报 success 但实际没生成账号"这类 bug（Round 8 BUG 家族）：
+  // 字段名 generated_count，contest+warmup 两类账号。
+  const genCount = genData.generated_count ?? 0
+  log('generate-accounts 生成了账号', genRes.ok && genCount > 0,
+    `generated_count=${genCount}`)
 
-  // 5. push status (create-oj-contests 已经推过 contest entity；推 teams/users)
-  // 实际上 create-oj-contests 已经做了推 entity 的动作；这里看 push-status
-  const psRes = await authFetch(`${BASE}/api/contests/${contestId}/push-status`)
-  const psData = await psRes.json()
-  log('push-status returns', psRes.ok && 'status' in psData, `keys=${Object.keys(psData).sort().join(',')}`)
+  // 5. push-to-oj → 轮询 push-status 直到 completed
+  // 旧版只读一次 push-status 就断言 'status' in psData —— 异步任务初始就是
+  // pending/空对象，断言恒真，完全没验证 push 是否真的成功。必须轮询。
+  const pushRes = await authFetch(
+    `${BASE}/api/contests/${contestId}/push-to-oj?account_type=contest`, { method: 'POST' })
+  const pushData = await pushRes.json().catch(() => ({}))
+  log('push-to-oj 启动', pushRes.ok && pushData.ok === true, `msg=${pushData.message || pushData.detail || ''}`)
+
+  const poll = await waitForPushComplete(authFetch, contestId, 60)
+  log('push-status 轮询到 completed', poll.status === 'completed',
+    `status=${poll.status} success=${poll.success} failed=${poll.failed}`)
+  log('push 无失败账号', poll.failed === 0 && Array.isArray(poll.errors) && poll.errors.length === 0,
+    `success=${poll.success} failed=${poll.failed} errors=${JSON.stringify(poll.errors || [])}`)
+  log('push success+failed == total', (poll.success + poll.failed) === poll.total,
+    `${poll.success}+${poll.failed} vs total=${poll.total}`)
 
   // 6. verify-push → 真调本地DJ GET
-  const verRes = await authFetch(`${BASE}/api/contests/${contestId}/verify-push`)
+  const verRes = await authFetch(`${BASE}/api/contests/${contestId}/verify-push?account_type=contest`)
   const verData = await verRes.json()
   log('verify-push returns issues array', verRes.ok && Array.isArray(verData.issues), `keys=${Object.keys(verData).join(',')}`)
+  // 防幻影推送：本地 success 必须等于 DJ 端实际 team 数（Round 8 D2 回归断言）
+  log('verify-push 无不一致账号', verRes.ok && (verData.issues || []).length === 0,
+    `consistent=${verData.consistent} issues=${(verData.issues || []).length}`)
 
   // 7. archive (状态机：preparing → running → finished → archived)
   const step1 = await authFetch(`${BASE}/api/contests/${contestId}/status`, {
@@ -127,15 +178,25 @@ async function run() {
     method: 'POST',
   })
   const cleanupData = await cleanupRes.json()
-  // m4 修复后字段：必须有 status/deleted/failed；不应有 ok/message
+  // m4 修复后字段：必须有 status/deleted/failed；不应有 ok/message。
+  // 注意：不能只用 `'status' in cleanupData` —— cleanupContest 即使出错也会返回
+  // 这些键（status=null），"键存在"不等于"清理真的启动了"。必须断值非空且非 idle。
   const hasM4Fields = 'status' in cleanupData && 'deleted' in cleanupData && 'failed' in cleanupData
+  const cleanupStarted = cleanupData.status != null && cleanupData.status !== 'idle'
   const lacksOldFields = !('ok' in cleanupData) && !('message' in cleanupData)
   log('cleanup m4 fields (no ok/message)', hasM4Fields && lacksOldFields, `keys=${Object.keys(cleanupData).sort().join(',')}`)
+  log('cleanup 真的启动了（非 null/idle）', cleanupRes.ok && cleanupStarted,
+    `status=${cleanupData.status} deleted=${cleanupData.deleted}`)
 
   // 9. cleanup-status
   const csRes = await authFetch(`${BASE}/api/contests/${contestId}/cleanup-status`)
   const csData = await csRes.json().catch(() => ({}))
   log('cleanup-status returns matching status', csRes.ok, `keys=${Object.keys(csData).sort().join(',')}`)
+  // 轮询到终态再断言 completed —— cleanup 是异步任务，立即读可能是 running
+  const csFinal = await waitForStatus(authFetch, `${BASE}/api/contests/${contestId}/cleanup-status`,
+    (d) => d && d.status === 'completed', 30)
+  log('cleanup 跑到 completed', csFinal && csFinal.status === 'completed',
+    `status=${csFinal && csFinal.status} deleted=${csFinal && csFinal.deleted}`)
 
   // 10. 清理测试数据
   await authFetch(`${BASE}/api/contests/${contestId}`, { method: 'DELETE' })
