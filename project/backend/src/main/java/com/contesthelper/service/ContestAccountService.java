@@ -115,8 +115,14 @@ public class ContestAccountService {
     public Map<String, Object> generateContestAccounts(Long contestId, Integer passwordLength) {
         Contest contest = contests.findById(contestId)
             .orElseThrow(() -> ApiException.notFound("比赛不存在"));
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
-            throw ApiException.badRequest("已结束/归档的比赛不能生成账号");
+        // Round 11 / R11-B-06 + 已知 R10/A-11 修正：守卫补 archiving + frozen 两个状态
+        // - finished/archived：比赛已结束/已归档（已知）
+        // - archiving：归档流程中（OJ cleanup 异步期间），状态从 finished→archived 中间态
+        //   之前守卫漏 archiving 实测 generate 可返回 200（generated_count=0 假绿）
+        // - frozen：比赛封榜后，应禁止派生账号改写 displayName，否则破坏已推送的
+        //   user/team 对应关系，下一轮 push 会重建/删除 DOMjudge 已锁定的 user
+        if (List.of("archiving", "frozen", "finished", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("归档中/已封榜/已结束/已归档的比赛不能生成账号");
         }
         if (passwordLength != null) {
             if (passwordLength < 6 || passwordLength > 20) {

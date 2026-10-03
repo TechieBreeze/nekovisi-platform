@@ -28,6 +28,14 @@ public class AuthSessionFilter extends OncePerRequestFilter {
 
     /** 会话中保存当前登录用户 id 的属性名 */
     public static final String SESSION_USER_ID = "userId";
+    /**
+     * 会话中保存当前登录用户角色（"ADMIN" / "OPERATOR"）的属性名。
+     * **Round 11 / R11-A-001 修复**：
+     * OPERATOR 角色已建模但 controller 零命中角色校验，任何登录用户
+     * 等同 ADMIN 可删比赛 / 改 OJ 密码 / 推账号。现在 AdminOnlyFilter
+     * 据此强制 ADMIN-only 路径拦截 OPERATOR（403）。
+     */
+    public static final String SESSION_USER_ROLE = "userRole";
 
     @Override
     protected boolean shouldNotFilter(HttpServletRequest request) {

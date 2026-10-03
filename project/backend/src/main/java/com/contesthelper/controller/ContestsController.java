@@ -728,7 +728,11 @@ public class ContestsController {
 
     /** 修复推送不一致：重置问题账号为 pending + 删除 OJ 端孤儿 — 对应 routers/contests.py fix_push */
     @PostMapping("/{contestId}/fix-push")
-    @Transactional
+    // Round 11 / R11-A-008：去掉 @Transactional。
+    // fixPushInternal 内含远程 HTTP（DOMjudge Web 重置 + 删除孤儿），长事务
+    // 长时间持有 Hikari 连接 + 跨资源原子性失效（Round 4 B5 复发点）。
+    // 本地写入（重置 pending / 标记孤儿）走 transactionTemplate 短事务，与
+    // createOjContests / syncContestToOj 同口径。
     public Map<String, Object> fixPush(@PathVariable Long contestId,
                                        @RequestParam(name = "account_type", defaultValue = "contest") String accountType) {
         return fixPushInternal(contestId, accountType);
@@ -1167,7 +1171,7 @@ public class ContestsController {
 
     @PutMapping("/{contestId}/medal-config")
     @Transactional
-    public Map<String, Object> updateMedalConfig(@PathVariable Long contestId, @RequestBody MedalConfigRequest config) {
+    public Map<String, Object> updateMedalConfig(@PathVariable Long contestId, @Valid @RequestBody MedalConfigRequest config) {
         Contest contest = requireContest(contestId);
         contest.setMedalConfig(medalToMap(config));
         contest.setUpdatedAt(LocalDateTime.now());
@@ -1184,7 +1188,9 @@ public class ContestsController {
     // ==================== Mock 数据生成 ====================
 
     @PostMapping("/{contestId}/mock-generate")
-    @Transactional
+    // Round 11 / R11-A-009：去掉 @Transactional。
+    // mockGenerate 内含 fetchScoreboard（远程 HTTP）+ writeEventFeed（DB 写），
+    // 长事务会一直占 Hikari 连接（Round 4 B5）。DB 写入用 transactionTemplate。
     public Map<String, Object> mockGenerate(@PathVariable Long contestId) {
         Contest contest = requireContest(contestId);
         if (contest.getOjConfigId() == null) {

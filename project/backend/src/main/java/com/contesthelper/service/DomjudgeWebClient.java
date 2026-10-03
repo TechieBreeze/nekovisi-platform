@@ -23,6 +23,12 @@ import java.util.regex.Pattern;
 public class DomjudgeWebClient {
 
     private static final long LOGIN_CACHE_TTL_MS = 120_000;
+    /**
+     * **Round 11 / R11-B-14 修复**：per-request read timeout。
+     * 之前 client.send() 无 .timeout()，仅设了 connectTimeout（30s）。
+     * OJ 故障时 worker 永久卡在 send()，Tomcat 全卡死。
+     */
+    private static final Duration REQUEST_TIMEOUT = Duration.ofSeconds(60);
 
     private final String baseUrl;
     private final String username;
@@ -108,7 +114,9 @@ public class DomjudgeWebClient {
     }
 
     private HttpResponse<String> get(String url) throws IOException, InterruptedException {
-        return client.send(HttpRequest.newBuilder().uri(URI.create(url)).GET().build(),
+        return client.send(HttpRequest.newBuilder().uri(URI.create(url)).GET()
+                        .timeout(REQUEST_TIMEOUT)
+                        .build(),
                 HttpResponse.BodyHandlers.ofString());
     }
 
@@ -116,6 +124,7 @@ public class DomjudgeWebClient {
         return client.send(HttpRequest.newBuilder()
                         .uri(URI.create(url))
                         .header("Content-Type", "application/x-www-form-urlencoded")
+                        .timeout(REQUEST_TIMEOUT)
                         .POST(HttpRequest.BodyPublishers.ofString(formEncode(form)))
                         .build(),
                 HttpResponse.BodyHandlers.ofString());

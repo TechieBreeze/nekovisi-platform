@@ -47,6 +47,8 @@ public class AuthController {
         HttpSession session = request.getSession(true);
         request.changeSessionId(); // 防会话固定（审查 B1）：登录成功后更换会话 id
         session.setAttribute(AuthSessionFilter.SESSION_USER_ID, user.getId());
+        // Round 11 / R11-A-001：session 同时存角色，供 AdminOnlyFilter 拦截非 ADMIN 请求
+        session.setAttribute(AuthSessionFilter.SESSION_USER_ROLE, user.getRole().name());
         return userInfo(user);
     }
 

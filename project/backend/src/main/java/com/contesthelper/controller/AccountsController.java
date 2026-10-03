@@ -161,7 +161,7 @@ public class AccountsController {
 
     @PutMapping("/oj-configs/{configId}")
     @Transactional
-    public OjConfigResponse updateOjConfig(@PathVariable Long configId, @RequestBody OjConfigUpdate data) {
+    public OjConfigResponse updateOjConfig(@PathVariable Long configId, @Valid @RequestBody OjConfigUpdate data) {
         OjConfig c = requireConfig(configId);
         if (data.getName() != null) {
             c.setName(data.getName());

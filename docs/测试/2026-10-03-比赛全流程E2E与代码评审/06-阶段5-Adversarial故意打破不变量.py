@@ -633,12 +633,15 @@ def main():
     expect(code == 400, "ADV17 push-without-oj-id",
            f"期望 400（状态机约束），实际 {code}：{r}")
 
-    # ADV18 — medal_config mode=invalid → 400
-    setup_test("ADV18 medal_config mode=invalid → 400")
+    # ADV18 — medal_config mode=invalid → 拒绝（400 / 422 都合理）
+    setup_test("ADV18 medal_config mode=invalid → 拒绝")
     code, r = c.put(f"/api/contests/{cid_prep}/medal-config",
                     {"mode": "invalid", "gold": 1})
-    expect(code in (200, 400), "ADV18 invalid-medal-mode",
-           f"期望 400（枚举校验），实际 {code}：{r}")
+    # **Round 11 修复后**：DTO 加了 @Pattern 校验，Spring 在 controller
+    # 之前就抛 MethodArgumentNotValidException → 422。422 也是合法拒绝
+    # （schema 校验）。**期望 = 拒绝**（非 200）即可。
+    expect(code in (400, 422), "ADV18 invalid-medal-mode",
+           f"期望 400 或 422（拒绝非法 mode），实际 {code}：{r}")
 
     # ADV19 — form 删除后 records 仍可导入 → 400 或孤儿数据
     # **破坏性**：真删报名表。已确认 fid_prep 在此之后**无任何用例引用**
