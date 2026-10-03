@@ -8,8 +8,12 @@ import com.contesthelper.service.*;
 import com.contesthelper.util.*;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
+import org.springframework.transaction.PlatformTransactionManager;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URLEncoder;
@@ -24,6 +28,14 @@ import java.util.*;
 @RestController
 @RequestMapping("/api/contests")
 public class ContestsController {
+
+    private static final Logger log = LoggerFactory.getLogger(ContestsController.class);
+
+    /**
+     * 用于把"落库"包进独立短事务（同步 OJ 的远程 HTTP 必须在事务外）。
+     * 模式与 PushTaskService 一致。
+     */
+    private final TransactionTemplate transactionTemplate;
 
     private final ContestRepository contests;
     private final ContestRoomRepository contestRooms;
@@ -82,7 +94,9 @@ public class ContestsController {
                               DomjudgeClient domjudge,
                               OjScoreboardFactory ojScoreboardFactory,
                               ContestRoomMappingService contestRoomMappingService,
-                              ContestResponseAssembler contestResponseAssembler) {
+                              ContestResponseAssembler contestResponseAssembler,
+                              PlatformTransactionManager txManager) {
+        this.transactionTemplate = new TransactionTemplate(txManager);
         this.contests = contests;
         this.contestRooms = contestRooms;
         this.groupMappings = groupMappings;
@@ -162,7 +176,8 @@ public class ContestsController {
     }
 
     @PostMapping("/")
-    @Transactional
+    // 不加 @Transactional：本地写入用 transactionTemplate 开短事务，
+    // 同步 OJ 的远程 HTTP 必须在事务外（Round 4 B5）。
     public ContestResponse createContest(@Valid @RequestBody ContestCreate data) {
         // 校验 form 存在
         if (!forms.existsById(data.getFormId())) {
@@ -195,22 +210,36 @@ public class ContestsController {
         contest.setExportFields(new ArrayList<>());
         contest.setCreatedAt(now);
         contest.setUpdatedAt(now);
-        contest = contests.save(contest);
-
-        if (data.getRoomIds() != null) {
-            for (Long roomId : data.getRoomIds()) {
-                ContestRoom cr = new ContestRoom();
-                cr.setContestId(contest.getId());
-                cr.setRoomId(roomId);
-                contestRooms.save(cr);
+        final Contest toSave = contest;
+        // 短事务：只包本地写库（比赛 + 机房关联），立刻提交后释放连接。
+        // 远程 HTTP 同步必须在此之外 —— 原先 @Transactional 覆盖整个方法，
+        // 导致同步期间一直持有 Hikari 连接（Round 4 B5 复发点）。
+        contest = transactionTemplate.execute(tx -> {
+            Contest saved = contests.save(toSave);
+            if (data.getRoomIds() != null) {
+                for (Long roomId : data.getRoomIds()) {
+                    ContestRoom cr = new ContestRoom();
+                    cr.setContestId(saved.getId());
+                    cr.setRoomId(roomId);
+                    contestRooms.save(cr);
+                }
             }
+            return saved;
+        });
+        if (contest == null) {
+            throw ApiException.badRequest("创建比赛失败：本地事务未返回结果");
         }
-        // 自动同步到 DOMjudge（如果有 OJ 配置和时间信息）
+
+        // 自动同步到 DOMjudge（如果有 OJ 配置和时间信息）—— 事务已提交，此处无事务包裹。
+        // 失败只记录不影响创建：本地比赛已落库，用户可稍后手动 create-oj-contests 重试。
         if (contest.getOjConfigId() != null && contest.getStartTime() != null && contest.getDuration() != null) {
             try {
                 syncContestToOj(contest);
-            } catch (Exception ignored) {
-                // 同步失败不影响创建
+            } catch (Exception e) {
+                // 静默吞掉会导致"比赛建好了却没同步到 OJ"这类问题无法排查，
+                // 且 create-oj-contests 的 errors 字段被绕过，调用方看不到任何线索。
+                log.warn("[Contests] 创建比赛后同步 DOMjudge 失败 contestId={} name={} cause={}",
+                        contest.getId(), contest.getName(), e.getMessage(), e);
             }
         }
         return buildContestResponse(contest);
@@ -498,7 +527,8 @@ public class ContestsController {
     }
 
     @PostMapping("/{contestId}/create-oj-contests")
-    @Transactional
+    // 不加 @Transactional：内含两次远程 HTTP（create/update + Web 设置），
+    // 长事务会一直占着 Hikari 连接（Round 4 B5）。落库走短事务。
     public Map<String, Object> createOjContests(@PathVariable Long contestId) {
         Contest contest = requireContest(contestId);
         if ("archived".equals(contest.getStatus())) {
@@ -511,7 +541,9 @@ public class ContestsController {
     }
 
     /** 同步比赛到 DOMjudge（创建或更新）— 对应 _sync_contest_to_oj */
-    @Transactional
+    // 不加 @Transactional：此方法内含多次远程 HTTP（createOrUpdate + applyContestWebSettings），
+    // 加事务会长时间持有连接。且它由 create-oj-contests / createContest 内部自调用，
+    // 自调用本就绕过 Spring 代理，@Transactional 本就是空标注（Round 4 B5 复发点）。
     public Map<String, Object> syncContestToOj(Contest contest) {
         OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId()).orElse(null);
         if (ojConfig == null) {
@@ -549,7 +581,14 @@ public class ContestsController {
                 errors.add("热身赛: " + result.get("error"));
             }
         }
-        contests.save(contest);
+        // 短事务提交 oj_contest_id / oj_warmup_id —— 只包这一行写库
+        if (contest.getOjContestId() != null || contest.getOjWarmupId() != null) {
+            final Contest toSave = contest;
+            transactionTemplate.execute(tx -> {
+                contests.save(toSave);
+                return null;
+            });
+        }
         return results;
     }
 
@@ -571,7 +610,11 @@ public class ContestsController {
                 settings.put("teamCategories", groupIds);
             }
             wc.updateContestSettings(Integer.parseInt(cid), settings);
-        } catch (Exception ignored) {
+        } catch (Exception e) {
+            // Web 设置失败不影响比赛创建/同步（比赛已在 DJ 侧建好），
+            // 但必须留痕：openToAllTeams / medals 没关掉是真实的安全与业务问题。
+            log.warn("[Contests] 同步后设置 DOMjudge Web 选项失败 contestExtId={} cause={}",
+                    contestExtId, e.getMessage(), e);
         }
     }
 
