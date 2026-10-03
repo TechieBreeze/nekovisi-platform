@@ -1445,6 +1445,21 @@ public class ContestsController {
         scoreboardResult.put("state", state);
         scoreboardResult.put("medal_config", medalConfig);
         scoreboardResult.put("mock", true);
+
+        // Round 12.5 修复：mock-generate 与 fetchRealScoreboard (ContestsController:1085) 行为对齐，
+        // 把 mock scoreboard + event feed 写到 draft 缓存，否则后续 /scoreboard/cache 读到空。
+        // 关键：fetchRealScoreboard 用 renderEventFeed（拿 content 字符串） + saveDraft；
+        // 原 mockGenerate 用 writeEventFeed（直接写文件） —— 不返回 content，无法 saveDraft。
+        // 改用 renderEventFeed 拿到 content；文件由 saveDraft 一并写入。
+        try {
+            EventFeedService.RenderResult rendered = eventFeedService.renderEventFeed(
+                    contestId, false, groupsForFeed, teamGroupsForFeed,
+                    awards, mockSubmissionRuns, null);
+            scoreboardCacheService.saveDraft(contestId, scoreboardResult, rendered.content());
+        } catch (Exception ignored) {
+            // draft 缓存失败不阻塞返回 mock scoreboard
+        }
+
         return scoreboardResult;
     }
 

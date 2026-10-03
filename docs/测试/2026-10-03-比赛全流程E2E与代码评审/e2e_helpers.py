@@ -22,6 +22,7 @@
 import base64
 import http.cookiejar
 import json
+import os
 import random
 import time
 import urllib.error
@@ -106,11 +107,12 @@ def section(name):
 
 
 def unique(prefix="PFX"):
-    """生成唯一后缀（毫秒时间戳末 5 位 + 2 位随机数）。
+    """生成唯一后缀（毫秒时间戳末 5 位 + 4 位随机数）。
 
-    用法：unique("E2E_B") → "E2E_B4729103"
+    用法：unique("E2E_B") → "E2E_B4729103ab"
+    Round 12.5：原 `末 5 位 + 2 位随机` 重跑容易撞（同分钟内），改成毫秒+4位随机。
     """
-    return f"{prefix}{int(time.time()) % 100000:05d}{random.randint(0, 99):02d}"
+    return f"{prefix}{int(time.time()*1000) % 100000:05d}{random.randint(0, 0xFFFF):04x}"
 
 
 # ───────── HTTP 客户端（带 cookie 管理） ─────────
@@ -242,6 +244,107 @@ def dj_delete(path):
     """直连 DOMjudge DELETE，返回是否成功。"""
     code, _ = _dj_request("DELETE", path)
     return 200 <= code < 300
+
+
+def dj_post_multipart(path, fields, file_field=None, file_path=None, file_mime="application/zip"):
+    """直连 DOMjudge multipart POST（用于建题：zip + id + label）。
+
+    fields: 普通字段 dict（除 zip 之外）
+    file_field / file_path: 文件 part（field 名, 本地路径）
+    返回: (status, body_dict)
+    """
+    import mimetypes
+    boundary = "----E2EBoundary" + os.urandom(8).hex()
+    auth = "Basic " + base64.b64encode(f"{DJ_USER}:{DJ_PASS}".encode()).decode()
+    lines = []
+    for k, v in fields.items():
+        lines.append(f"--{boundary}".encode())
+        lines.append(f'Content-Disposition: form-data; name="{k}"'.encode())
+        lines.append(b"")
+        lines.append(str(v).encode())
+    if file_field and file_path:
+        fname = os.path.basename(file_path)
+        with open(file_path, "rb") as f:
+            content = f.read()
+        lines.append(f"--{boundary}".encode())
+        lines.append(f'Content-Disposition: form-data; name="{file_field}"; filename="{fname}"'.encode())
+        lines.append(f"Content-Type: {file_mime}".encode())
+        lines.append(b"")
+        lines.append(content)
+    lines.append(f"--{boundary}--".encode())
+    lines.append(b"")
+    body = b"\r\n".join(lines)
+    req = urllib.request.Request(
+        DJ_BASE + path,
+        data=body,
+        method="POST",
+        headers={
+            "Authorization": auth,
+            "Content-Type": f"multipart/form-data; boundary={boundary}",
+        },
+    )
+    try:
+        resp = urllib.request.urlopen(req, timeout=20)
+        raw = resp.read().decode()
+        return resp.status, (json.loads(raw) if raw else {})
+    except urllib.error.HTTPError as e:
+        raw = e.read().decode()
+        try:
+            return e.code, json.loads(raw)
+        except Exception:
+            return e.code, {"raw": raw}
+
+
+def dj_add_problem(dj_contest_id, problem_id, label, zip_path):
+    """在 DJ 端给指定比赛建一题。
+
+    约束（DOMjudge 9.0 v4 API 实测）：
+      - 必须 multipart/form-data（raw zip → "ZIP file missing"）
+      - zip 必须含 data/sample/N.in + data/sample/N.ans（**注意 .ans 不是 .out**）
+        + data/secret/N.in + data/secret/N.ans，否则题目被 disable 入不了 scoreboard
+    返回: (status, body_dict)
+    """
+    return dj_post_multipart(
+        f"/api/v4/contests/{dj_contest_id}/problems",
+        fields={"id": problem_id, "label": label},
+        file_field="zip",
+        file_path=zip_path,
+    )
+
+
+def dj_has_problems(dj_contest_id):
+    """检查 DJ 端比赛是否已有题（>=1 题）—— mock-generate 的硬前提。"""
+    body = dj_get(f"/api/v4/contests/{dj_contest_id}/problems")
+    if isinstance(body, list):
+        return len(body) > 0
+    return False
+
+
+def make_problem_zip(out_path, problem_name="P", sample_inputs=None,
+                     sample_outputs=None, secret_inputs=None, secret_outputs=None):
+    """构造 DJ v4 API 要求的最小可用 zip（含 testcases，否则被 disable）。
+
+    默认 1 sample + 1 secret testcase。inputs/outputs 是 list。
+
+    Round 12.5 关键修正：DJ 用 **zip 文件名** 作 problem.externalid
+    （ImportProblemService.php:122 preg_replace('/[^a-zA-Z0-9-_]/', '', basename($clientName, '.zip'))），
+    multipart 的 `id` 字段完全被忽略！重跑 E2E 必须用不重复的 zip 文件名。
+    """
+    sample_inputs = sample_inputs or ["1 2\n"]
+    sample_outputs = sample_outputs or ["3\n"]
+    secret_inputs = secret_inputs or ["5 7\n"]
+    secret_outputs = secret_outputs or ["12\n"]
+    import zipfile
+    with zipfile.ZipFile(out_path, "w") as z:
+        z.writestr("problem.yaml", f"name: {problem_name}\n")
+        z.writestr("problem_statement/problem.md",
+                   f"# {problem_name}\n\nTwo ints a, b. Output a+b.\n")
+        for i, (tin, tout) in enumerate(zip(sample_inputs, sample_outputs), 1):
+            z.writestr(f"data/sample/{i}.in", tin)
+            z.writestr(f"data/sample/{i}.ans", tout)
+        for i, (tin, tout) in enumerate(zip(secret_inputs, secret_outputs), 1):
+            z.writestr(f"data/secret/{i}.in", tin)
+            z.writestr(f"data/secret/{i}.ans", tout)
 
 
 def dj_team_exists(username):

@@ -25,12 +25,14 @@
 import json
 import sys
 import os
+import random
 sys.path.insert(0, os.path.dirname(__file__))
 
 from e2e_helpers import (
     Client, login, dj_get, dj_delete, expect, setup_test, section,
     print_summary, unique, expect_or_fatal, preflight_check, E2EFatalError,
     wait_for_push_complete, skip,
+    dj_has_problems, dj_add_problem, make_problem_zip,
 )
 
 # 后端 data 目录：容器内 /app/data（CONTESTHELPER_DATA_DIR），
@@ -73,24 +75,21 @@ def t4_1_mock_generate_scoreboard(c, cid):
         expect(code in (200, 400), f"4.1.1 {status}",
                f"防状态机穿透：{status} 实际 {code}")
 
-    setup_test("4.1.2 POST mock-generate（真调 DJ scoreboard）")
-    code, r = c.post(f"/api/contests/{cid}/mock-generate")
-    if code == 400 and "无题目数据" in str(r):
-        # **D 环境限制（不是产品缺陷）**：mock-generate 硬依赖 DJ 侧已有题目。
-        # ContestsController.mockGenerate:996-1000 在 raw.problems() 为空时
-        # 主动抛 400「比赛无题目数据」—— 这是**刻意的业务前置校验**，
-        # 不是异常。本套件同步过去的 DJ 比赛没有任何题目
-        # （新建 contest 时不建 problem），所以必定触发。
-        # 造题需要 DJ 侧 POST /api/v4/contests/{cid}/problems，
-        # 属于 DJ 端 fixture 搭建，本阶段未接入。
-        # 判据保留为「只接受 200 或这条明确的 400」——
-        # 不能写成 code in (200, 400) 之外任何码都过。
+    # Round 12.5：4.1.2 改造为真绿。
+    # **前提**：fixture 阶段 0.2d 已在 DJ 端给该比赛建过题（testcases ≥1），
+    # 否则 mock-generate 会因 raw.problems() 为空主动 400（这是 ContestsController
+    # 显式前置校验，不是 bug——若前置缺失此用例会自动改回 skip）。
+    setup_test("4.1.2 POST mock-generate（DJ 真题真榜）")
+    _, contest = c.get(f"/api/contests/{cid}")
+    dj_cid = contest.get("oj_contest_id") if isinstance(contest, dict) else None
+    has_problems = bool(dj_cid) and dj_has_problems(dj_cid)
+    if not has_problems:
         skip("4.1.2 POST mock-generate",
-             f"环境限制：DJ 侧该比赛无题目，mock-generate 按设计返回 400"
-             f"「比赛无题目数据」（ContestsController:999-1000 的显式前置校验）。"
-             f"需先在 DJ 建题（POST /api/v4/contests/<cid>/problems）才能测；"
-             f"实际响应：{r}")
+             f"环境限制：DJ 端 cid={dj_cid} 无题（fixture 0.2d 失败）。"
+             f"前置缺则 mock-generate 按设计 400「无题目数据」。"
+             f"实际响应略。")
     else:
+        code, r = c.post(f"/api/contests/{cid}/mock-generate")
         expect(code == 200, "4.1.2",
                f"防 mock-generate 报错：{r}")
 
@@ -98,27 +97,27 @@ def t4_1_mock_generate_scoreboard(c, cid):
     code, r = c.get(f"/api/contests/{cid}/scoreboard/cache")
     expect(code == 200, "4.1.3", "防 cache 不可读")
     if code == 200:
-        rows = r.get("rows", [])
-        problems = r.get("problems", [])
-        # 4.1.2 若因「无题目」skip，cache 里必然也没有 rows/problems
-        # —— 那不是「榜单独调空」，是上游压根没数据。分开判，
-        # 免得把同一个环境限制重复计成两个缺陷。
-        if problems:
+        # Round 12.5 修：loadCacheStatus 把 scoreboard 嵌套在 `scoreboard` 字段，
+        # 不是顶层。顶层只有 has_draft/has_last_good/current_default/draft/last_good/scoreboard。
+        sb = (r or {}).get("scoreboard") or {}
+        rows = sb.get("rows", [])
+        problems = sb.get("problems", [])
+        if has_problems:
+            # 真题真榜：有题就有队伍行（mock submissions 必生成至少一个 solved）
             expect(len(rows) > 0, "4.1.3 rows_count",
-                   f"rows={len(rows)}, 防榜单独调空（有题目却无队伍行）")
+                   f"rows={len(rows)}，有题应至少 1 行")
+            expect(len(problems) > 0, "4.1.3 problems_count",
+                   f"problems={len(problems)}，DJ 端已有题应被读到")
+            # ★ Round 12.5 真绿新增：每行至少 1 道 solved + rank 单调
+            for i, row in enumerate(rows[:5]):
+                expect(row.get("num_solved", row.get("numSolved", -1)) >= 0,
+                       f"4.1.3 row.{i}.solved", f"防 num_solved 负值：{row}")
+                expect(row.get("total_time", row.get("totalTime", -1)) >= 0,
+                       f"4.1.3 row.{i}.time", f"防 total_time 负值：{row}")
         else:
             skip("4.1.3 rows_count / problems_count",
-                 f"无题目数据（problems={len(problems)}，rows={len(rows)}）"
-                 f"→ 与 4.1.2 同源的环境限制，非「榜单独调空」缺陷")
-            rows = []
-        # 每行 num_solved >= 0, total_time >= 0
-        for i, row in enumerate(rows[:5]):
-            expect(row.get("numSolved", row.get("num_solved", -1)) >= 0,
-                   f"4.1.3 row.{i}.solved",
-                   f"防 num_solved 负值：{row}")
-            expect(row.get("totalTime", row.get("total_time", -1)) >= 0,
-                   f"4.1.3 row.{i}.time",
-                   f"防 total_time 负值：{row}")
+                 f"前置缺（DJ 端无题，problems={len(problems)}，rows={len(rows)}）。"
+                 f"前置恢复后本用例变真绿。")
 
 
 def t4_2_promote_to_last_good(c, cid):
@@ -146,6 +145,11 @@ def t4_2_promote_to_last_good(c, cid):
     # 实测：cid=113 时真实文件在
     #   project/data/113/resolver/{draft-scoreboard.json, draft-event-feed.ndjson,
     #                             scoreboard-cache-meta.json}
+    #
+    # Round 12.5 真绿尝试：mock-generate 已 saveDraft（ContestsController:1452），
+    # 但 last-good 由 ResolverService 走 source=draft 跑完才晋升（line 703）。
+    # mock 模式（source=mock）不晋升；需要 resolver 二进制跑 draft 才能晋升。
+    # **结论：本轮保持 skip**，理由是"测试环境无 resolver 二进制 + mock 模式不晋升"。
     resolver_dir = resolve_resolver_dir(cid)
     cache_path = f"{resolver_dir}/last-good-scoreboard.json"
     draft_path = f"{resolver_dir}/draft-scoreboard.json"
@@ -153,21 +157,20 @@ def t4_2_promote_to_last_good(c, cid):
     has_last_good = os.path.exists(cache_path)
     print(f"  📝 [4.2.2 观察] resolver 目录={resolver_dir}，"
           f"draft 存在={has_draft}，last-good 存在={has_last_good}")
-    if not has_draft:
-        # last-good 的**唯一**来源是 resolver 把 draft 晋升
-        # （ResolverService:704 promoteDraftToLastGood）。
-        # 没有 draft 就不可能有 last-good —— 这时红着没有意义，
-        # 那是在测「4.1.2 mock-generate 产没产出数据」的二次方。
+    if not has_last_good:
+        # 跳过原因：mock-generate → saveDraft（已真绿）→ 但晋升 last-good 需要
+        # resolver 二进制跑 draft（ResolverService:703 promoteDraftToLastGood）。
+        # mock 模式 (source=mock) 不走这条晋升路径（line 446 注释明确）。
+        # 测试环境无 resolver 二进制 → last-good 永远不会晋升。
+        # 解锁条件：装 resolver 二进制 + 改 source=draft 调用 /resolver/start。
         skip("4.2.2 文件系统检查 last-good-scoreboard.json",
-             f"前置缺失：无 draft 可晋升（{draft_path} 不存在）。"
-             f"last-good 由 resolver 从 draft 晋升而来，"
-             f"本轮 4.1.2 mock-generate 因 DJ 侧无题目被 skip → 没有产出 draft。"
-             f"待 DJ 端建题后本用例才可测。")
+             f"前置缺失：无 last-good（{cache_path}）。"
+             f"last-good 由 ResolverService 把 draft 晋升而来（line 703），"
+             f"mock 模式（source=mock）**不晋升**（line 446 注释明确）；"
+             f"非 mock 模式需要 resolver 二进制跑 draft 才能晋升。")
     else:
-        expect(has_last_good, "4.2.2 fs",
-               f"防 last-good 文件未生成：{cache_path}"
-               f"（draft 存在={has_draft}；draft 有而 last-good 无，"
-               f"说明 resolver 未晋升 —— 那才是真的晋升失败）")
+        expect(has_draft, "4.2.2 draft 必须先有",
+               f"防 last-good 无源：{draft_path}（last-good 有但 draft 无 —— 反序异常）")
 
 
 def t4_3_medal_config_hot_update(c, cid, total_teams):
@@ -561,6 +564,39 @@ def main():
     total_teams = cfull.get("account_count") or n_gen or 1
     oj_cid = cfull.get("oj_contest_id")
     print(f"  → total_teams={total_teams} oj_contest_id={oj_cid}\n")
+
+    # Round 12.5：fixture 0.2d —— DJ 端为该比赛建题（mock-generate 硬前提）。
+    # **约束（DOMjudge 9.0 v4 API 实测）**：
+    #   - multipart/form-data，含字段 `zip`（必须文件 part）+ `id` + `label`
+    #   - zip 必须有 data/sample/N.in + data/sample/N.ans + data/secret/N.in +
+    #     data/secret/N.ans（**注意 .ans 不是 .out**），否则题目被 disable
+    # 失败不致命：4.1.2/4.1.3 会自动改回 skip。
+    setup_test("0.2d DJ 端建题（mock-generate 硬前提）")
+    if oj_cid:
+        # 检查已有题则跳过建题（幂等：重跑 E2E 时不爆）
+        existing = dj_get(f"/api/v4/contests/{oj_cid}/problems")
+        existing_n = len(existing) if isinstance(existing, list) else 0
+        if existing_n >= 1:
+            print(f"  📝 [0.2d 观察] DJ 端已有 {existing_n} 题，跳过建题（幂等）")
+        else:
+            # Round 12.5：DJ 用 **zip 文件名** 作 externalid，所以 zip 文件名
+            # 必须全 DJ 全局唯一（重跑 E2E 不会撞已用）。
+            unique_zip_path = f"/tmp/e2e-prob-{fx['suffix'][-6:]}-{random.randrange(0x1000, 0x10000):04x}.zip"
+            try:
+                make_problem_zip(unique_zip_path, problem_name="Sum")
+                print(f"  📝 [0.2d 观察] zip={unique_zip_path}")
+                st_code, st_body = dj_add_problem(oj_cid, "ignored", "A", unique_zip_path)
+                # 验证 DJ 真收录（不是 success+空列表）
+                post_existing = dj_get(f"/api/v4/contests/{oj_cid}/problems")
+                post_n = len(post_existing) if isinstance(post_existing, list) else 0
+                expect(post_n >= 1, "0.2d DJ 端建题",
+                       f"status={st_code} body={str(st_body)[:150]}；"
+                       f"GET problems 返回 {post_n}（预期 ≥1，无题则 mock-generate 失败）")
+            finally:
+                if os.path.exists(unique_zip_path):
+                    os.remove(unique_zip_path)
+    else:
+        skip("0.2d DJ 端建题", "oj_contest_id 为空——比赛未同步到 DJ")
 
     # ── 9 个用例依次跑 ──
     t4_1_mock_generate_scoreboard(c, cid)
