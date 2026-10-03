@@ -17,6 +17,12 @@ export interface RegistrationForm {
   record_count: number
   /** 去重后的来源名列表 */
   sources: string[]
+  /**
+   * 是否已冻结 —— 该表被某场已归档比赛锁定为历史数据。
+   * 冻结后只能读/导出，任何编辑（改字段、录报名、删记录、改来源组别、
+   * CSV 导入、删表）都会被后端 400 拒绝。前端据此禁用入口。
+   */
+  frozen: boolean
 }
 
 export interface RegistrationRecord {

@@ -143,6 +143,8 @@ async function confirmDelete() {
           size="sm"
           variant="destructive"
           class="h-7 text-xs"
+          :disabled="props.form.frozen"
+          :title="props.form.frozen ? '该报名表已被归档比赛冻结' : undefined"
           @click="deleteTarget = `__batch__${selectedSources.size}`"
         >
           <Trash2 class="size-3.5" />
@@ -205,8 +207,10 @@ async function confirmDelete() {
               </div>
               <span
                 v-else
-                class="inline-block min-w-[60px] cursor-pointer rounded px-2 py-0.5 text-[13px] hover:bg-muted"
-                @click="startGroupEdit(source)"
+                class="inline-block min-w-[60px] rounded px-2 py-0.5 text-[13px]"
+                :class="form.frozen ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-muted'"
+                :title="form.frozen ? '该报名表已被归档比赛冻结' : '点击修改组别'"
+                @click="form.frozen ? undefined : startGroupEdit(source)"
               >
                 {{ form.source_groups[source] || '未设置' }}
               </span>
@@ -222,6 +226,8 @@ async function confirmDelete() {
                   size="icon"
                   class="size-8 text-destructive hover:text-destructive"
                   aria-label="删除来源"
+                  :disabled="props.form.frozen"
+                  :title="props.form.frozen ? '该报名表已被归档比赛冻结' : undefined"
                   @click="deleteTarget = source"
                 >
                   <Trash2 class="size-3.5" />

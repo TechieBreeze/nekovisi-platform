@@ -88,6 +88,8 @@ function editCell(record: RegistrationRecord, field: FieldDef) {
   return h(EditableCell, {
     modelValue: record.data[field.key],
     field,
+    // 冻结表整列只读
+    readonly: props.form.frozen === true,
     onSave: (v: unknown) => handleCellSave(record, field, v),
   })
 }
@@ -190,6 +192,8 @@ async function handleDedupeDelete(ids: number[]) {
               variant="destructive"
               size="sm"
               class="h-7 text-xs"
+              :disabled="props.form.frozen"
+              :title="props.form.frozen ? '该报名表已被归档比赛冻结' : undefined"
               @click="bulkDeleteOpen = true"
             >
               <Trash2 class="size-3.5" />

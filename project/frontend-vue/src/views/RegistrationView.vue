@@ -6,6 +6,7 @@ import {
   ArrowLeft,
   ClipboardList,
   Database,
+  Lock,
   Pencil,
   Plus,
   Save,
@@ -16,7 +17,7 @@ import {
 import { useRoute, useRouter } from 'vue-router'
 import { toast } from 'vue-sonner'
 
-import { deleteForm, getForm, listForms } from '@/api/registration'
+import { deleteForm, getForm, isFormFrozen, listForms } from '@/api/registration'
 import { createTemplate } from '@/api/templates'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -76,6 +77,13 @@ const deleteTarget = ref<RegistrationForm | null>(null)
 const deleteOpen = ref(false)
 const deleting = ref(false)
 
+// 冻结态：表被归档比赛锁定，只能读/导出。用于禁用所有编辑入口。
+const isFrozen = computed(() => (form.value ? form.value.frozen === true : false))
+/** 列表卡片用的（无 formId 上下文时） */
+function cardFrozen(f: RegistrationForm | null | undefined): boolean {
+  return f?.frozen === true || (f ? isFormFrozen(f.id) : false)
+}
+
 const templateName = ref('')
 const templateDialogOpen = ref(false)
 const templateForm = ref<RegistrationForm | null>(null)
@@ -127,6 +135,11 @@ onMounted(() => {
 
 async function handleDelete() {
   if (!deleteTarget.value) return
+  if (deleteTarget.value.frozen) {
+    toast.error('该报名表已被归档比赛冻结，无法删除')
+    deleteOpen.value = false
+    return
+  }
   deleting.value = true
   try {
     await deleteForm(deleteTarget.value.id)
@@ -223,6 +236,7 @@ function formatTime(iso: string): string {
             size="icon"
             class="ml-auto size-8 text-destructive hover:text-destructive"
             aria-label="删除报名表"
+            :disabled="cardFrozen(f)"
             @click="deleteTarget = f; deleteOpen = true"
           >
             <Trash2 class="size-3.5" />
@@ -292,11 +306,11 @@ function formatTime(iso: string): string {
           </div>
         </div>
         <div class="flex shrink-0 items-center gap-2">
-          <Button variant="outline" size="sm" :disabled="!form" @click="editFieldsOpen = true">
+          <Button variant="outline" size="sm" :disabled="!form || isFrozen" @click="editFieldsOpen = true">
             <Pencil class="size-4" />
             编辑字段
           </Button>
-          <Button variant="outline" size="sm" :disabled="!form" @click="importOpen = true">
+          <Button variant="outline" size="sm" :disabled="!form || isFrozen" @click="importOpen = true">
             <Upload class="size-4" />
             导入
           </Button>
@@ -307,12 +321,30 @@ function formatTime(iso: string): string {
             :fields="form.fields"
             :sources="form.sources"
           />
-          <Button size="sm" :disabled="!form" @click="addOpen = true">
+          <Button size="sm" :disabled="!form || isFrozen" @click="addOpen = true">
             <Plus class="size-4" />
             添加选手
           </Button>
         </div>
       </header>
+
+      <!-- 冻结横幅：说明为什么不能编辑，而不是让用户点了才报 400 -->
+      <div
+        v-if="isFrozen"
+        class="flex items-start gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-4 py-3 text-sm"
+        role="alert"
+      >
+        <Lock class="mt-0.5 size-4 shrink-0 text-amber-600 dark:text-amber-400" />
+        <div>
+          <p class="font-medium text-amber-800 dark:text-amber-300">
+            该报名表已被归档比赛冻结
+          </p>
+          <p class="text-amber-700/80 dark:text-amber-400/80">
+            冻结是为保证归档比赛的历史报名数据不被改动，因此只能查看和导出。
+            如需继续使用，请复制该表新建一张。
+          </p>
+        </div>
+      </div>
 
       <SkeletonTable v-if="detailLoading" :rows="6" :cols="form?.fields.length ? form.fields.length + 2 : 5" />
 

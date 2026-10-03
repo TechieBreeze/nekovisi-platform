@@ -12,6 +12,8 @@ import type { FieldDef } from '@/types/templates'
 const props = defineProps<{
   modelValue: unknown
   field: FieldDef
+  /** 报名表被归档比赛冻结时为 true：只读展示，不允许进入编辑态 */
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,6 +31,8 @@ function setInputRef(el: unknown) {
 }
 
 function startEdit() {
+  // 冻结表不允许进入编辑态（后端会 400；这里连输入框都不给）
+  if (props.readonly) return
   draft.value = saved.value
   editing.value = true
   void nextTick(() => {
@@ -83,9 +87,11 @@ function formatDisplay(value: unknown): string {
   <!-- 展示态 -->
   <div
     v-if="!editing"
-    role="button"
-    tabindex="0"
-    class="flex min-h-7 cursor-text items-center rounded px-1.5 py-1 transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    :role="readonly ? undefined : 'button'"
+    :tabindex="readonly ? undefined : 0"
+    class="flex min-h-7 items-center rounded px-1.5 py-1 transition-colors focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+    :class="readonly ? 'cursor-not-allowed' : 'cursor-text hover:bg-muted/60'"
+    :title="readonly ? '该报名表已被归档比赛冻结' : undefined"
     @click="startEdit"
     @keydown.enter.prevent="startEdit"
   >
