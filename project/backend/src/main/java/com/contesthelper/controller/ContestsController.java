@@ -8,6 +8,7 @@ import com.contesthelper.service.*;
 import com.contesthelper.util.*;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
+import jakarta.validation.constraints.NotNull;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.http.HttpHeaders;
@@ -291,13 +292,23 @@ public class ContestsController {
                 throw ApiException.badRequest("已结束/归档的比赛不允许修改基本信息");
             }
         }
-        // 与 createContest 同样校验 oj_config_id 存在（ADV14 同源）
+        // 与 createContest 同样校验 oj_config_id 存在（ADV14 同源）。
+        // 放在状态守卫**之后**：finished/archived 比赛改 OJ 应该是「已结束不允许
+        // 修改」而不是「OJ 配置不存在」—— 顺序反了会给出误导性的错误信息。
         if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
             throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
         }
         if (data.getName() != null) contest.setName(data.getName());
         if (data.getPrefix() != null) contest.setPrefix(data.getPrefix());
-        if (data.getOjConfigId() != null) contest.setOjConfigId(data.getOjConfigId());
+        // 注意：显式传 {"oj_config_id": null} 目前无法表达「解绑」—— Jackson
+        // 无法区分「显式 null」与「字段缺省」，两者都让 data.getOjConfigId() 为 null，
+        // 于是这里保持不动（返回 200 但没解绑）。
+        // 这是已知的语义缺口，需要解绑时应走 PUT {"oj_config_id": ""} 之类的显式约定，
+        // 或给 ContestUpdate 加一个 Boolean ojConfigIdPresent 标志位区分二者。
+        // 当前不擅自改语义（会影响现有前端调用），仅记录在此。
+        if (data.getOjConfigId() != null) {
+            contest.setOjConfigId(data.getOjConfigId());
+        }
         if (data.getOjContestId() != null) contest.setOjContestId(data.getOjContestId().isEmpty() ? null : data.getOjContestId());
         if (data.getOjWarmupId() != null) contest.setOjWarmupId(data.getOjWarmupId().isEmpty() ? null : data.getOjWarmupId());
         if (data.getPasswordLength() != null) contest.setPasswordLength(data.getPasswordLength());
@@ -368,7 +379,7 @@ public class ContestsController {
     @PutMapping("/{contestId}/rooms")
     @Transactional
     public ContestResponse updateContestRooms(@PathVariable Long contestId,
-                                                  @RequestBody List<Long> roomIds) {
+                                                  @Valid @RequestBody List<@NotNull Long> roomIds) {
         Contest updated = contestRoomMappingService.updateContestRooms(contestId, roomIds);
         return buildContestResponse(updated);
     }
@@ -568,10 +579,15 @@ public class ContestsController {
         // 未关联 OJ 的比赛是正常业务状态（建比赛时可以不选 OJ），必须当"没有配置"
         // 处理而不是让它炸在持久层。
         if (contest.getOjConfigId() == null) {
+            // 目前两个调用方（createContest L251、createOjContests）都提前判过
+            // ojConfigId != null，所以这里是防御性兜底，不会被走到。
+            // 保留的原因：syncContestToOj 是 public 方法，将来新增调用点时
+            // findById(null) 会抛 Hibernate 异常 → 500。返回体必须带 errors 键，
+            // 与下面所有分支的 schema 保持一致（下游会读 resp.errors）。
             Map<String, Object> noOj = new LinkedHashMap<>();
             noOj.put("contest", null);
             noOj.put("warmup", null);
-            noOj.put("skipped", "比赛未关联 OJ 实例，跳过同步");
+            noOj.put("errors", List.of("比赛未关联 OJ 实例，跳过同步"));
             return noOj;
         }
         OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId()).orElse(null);

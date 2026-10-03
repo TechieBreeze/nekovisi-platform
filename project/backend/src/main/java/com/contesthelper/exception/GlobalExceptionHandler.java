@@ -10,6 +10,7 @@ import org.springframework.web.bind.MethodArgumentNotValidException;
 import org.springframework.web.bind.MissingServletRequestParameterException;
 import org.springframework.web.bind.annotation.ExceptionHandler;
 import org.springframework.web.bind.annotation.RestControllerAdvice;
+import org.springframework.web.method.annotation.HandlerMethodValidationException;
 import org.springframework.web.method.annotation.MethodArgumentTypeMismatchException;
 import org.springframework.web.servlet.resource.NoResourceFoundException;
 
@@ -37,6 +38,26 @@ public class GlobalExceptionHandler {
     public ResponseEntity<Map<String, String>> handleApiException(ApiException e) {
         return ResponseEntity.status(e.getStatusCode())
                 .body(Map.of("detail", e.getMessage()));
+    }
+
+    /**
+     * 方法级参数校验失败（Spring 6.1+）— 同样是 422。
+     *
+     * <p>与 {@link MethodArgumentNotValidException} 的区别：后者只在参数带
+     * {@code @Valid} 且校验的是**对象**时抛出；而像
+     * {@code updateContestRooms(@RequestBody List<@NotNull Long> roomIds)} 这种
+     * 对**容器元素**做约束的场景，Spring 抛的是 HandlerMethodValidationException。
+     * 本项目 Spring 6.2，不处理它就会掉进兜底的 Exception handler → 500。
+     * 实测：PUT /api/contests/{id}/rooms 传 [1, null] 原返回 500。
+     */
+    @ExceptionHandler(HandlerMethodValidationException.class)
+    public ResponseEntity<Map<String, String>> handleMethodValidation(HandlerMethodValidationException e) {
+        String detail = e.getAllValidationResults().stream()
+                .flatMap(r -> r.getResolvableErrors().stream())
+                .map(err -> err.getDefaultMessage() == null ? "参数校验失败" : err.getDefaultMessage())
+                .findFirst()
+                .orElse("参数校验失败");
+        return ResponseEntity.status(422).body(Map.of("detail", detail));
     }
 
     /** @Valid 请求体校验失败 — FastAPI 语义 422 */

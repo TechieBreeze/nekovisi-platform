@@ -98,6 +98,13 @@ public class ContestRoomMappingService {
     @Transactional
     public Contest updateContestRooms(Long contestId, List<Long> roomIds) {
         Contest contest = requireContest(contestId);
+        // roomIds 为 null 时下面 `removed.removeAll(roomIds)` 直接 NPE → 500。
+        // 该端点签名是裸 List<Long>（没有 wrapper DTO 可挂 @NotNull），
+        // 所以在 service 层挡。语义：null = 不修改关联机房（缺省），
+        // 要清空请显式传空列表 []。
+        if (roomIds == null) {
+            return contest;
+        }
         if (List.of("finished", "archived").contains(contest.getStatus())) {
             throw ApiException.badRequest("已结束/归档的比赛不允许修改机房配置");
         }

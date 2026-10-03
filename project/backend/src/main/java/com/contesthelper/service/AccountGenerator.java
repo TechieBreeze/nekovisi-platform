@@ -95,10 +95,14 @@ public class AccountGenerator {
             acc.setDisplayName(displayName);
             acc.setStatus("pending");
             // created_at / updated_at 在 DB 里是 NOT NULL，必须显式赋值。
-            // 漏赋值时 Hibernate 不会报错，而是在 flush 时抛
+            // 漏赋值时 Hibernate 不报错，直到 flush 才抛
             // DataIntegrityViolationException("null value in column created_at ...
             // violates not-null constraint") → 被兜成 HTTP 500。
-            // 实测：归档比赛调 generate-accounts 稳定 500（ADV37）。
+            // 本项目**没有 @EnableJpaAuditing**，所以每个实体都得自己设。
+            //
+            // 走的是 POST /api/accounts/generate（按 form_id + prefix 生成），
+            // 不是 POST /api/contests/{id}/generate-accounts（后者在
+            // ContestAccountService 里已挡掉归档态，且本来就设了 createdAt）。
             acc.setCreatedAt(LocalDateTime.now());
             acc.setUpdatedAt(LocalDateTime.now());
             generated.add(accounts.save(acc));
