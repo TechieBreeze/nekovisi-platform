@@ -12,7 +12,7 @@
 
 比赛搭建（不依赖状态机守卫，仅 preparing）：
   - name=FT-2026-10-03-{suffix}
-  - prefix=FT
+  - prefix 每轮唯一（FT+suffix 后 6 位），写死会在第二轮撞 DJ 重复 shortname
   - form_id=<新建>
   - oj_config_id=4（本地 DOMjudge）
   - 3 rooms（依赖阶段 1 fixture，本脚本自行创建 3 个最小 fixture 隔离用）
@@ -294,9 +294,15 @@ def main():
 
     # ─── 含 setGroupName 改动后 group_mappings（比赛端）更新 ───
     setup_test("2.H.1 创建比赛 FT-2026-10-03-{suffix}")
+    # prefix 必须**每轮唯一**：后端 buildContestJson 把它直接当 DJ 的 contest id
+    # （data.put("id", contest.getPrefix())）。写死 "FT" 时，第二轮建赛必然撞上
+    # 第一轮残留的 DJ 比赛 → DJ 400 "shortname: This value is already used"。
+    # 手动验证 DJ 时也见过 500（Duplicate entry '<cid>-4' for key PRIMARY，
+    # 来自 contestlanguage(cid,langid) 在 cid 复用时的插入冲突）—— 同一个根因。
+    ft_prefix = f"FT{suffix[-6:]}"
     contest_payload = {
         "name": f"FT-2026-10-03-{suffix}",
-        "prefix": f"FT",
+        "prefix": ft_prefix,
         "form_id": fid,
         "oj_config_id": oj_id,
         "start_time": "2026-12-15 09:00:00",   # Round 9 修复：依赖 formatTimeForDj 加 tz
@@ -315,13 +321,26 @@ def main():
     setup_test("2.H.2 start_time 含 tz 验证（依赖 Round 9 修复）")
     # 后端 formatTimeForDj 应该把 "2026-12-15 09:00:00" 转成 "2026-12-15T09:00:00+08:00"
     # 我们轮询 DJ 端，看比赛是否被同步
+    # 判据用**本地返回的 oj_contest_id**，而不是猜 DJ 的 shortname 长什么样。
+    # 之前写的是 shortname.endswith(suffix)：DJ 的 shortname 取自 contest.prefix
+    # （后端 buildContestJson 里 data.put("id", contest.getPrefix())），
+    # 而 prefix 已经被改成每轮唯一（FT+suffix 后 6 位），跟完整 suffix 对不上，
+    # 于是同步明明成功却判红 —— 又一次假红。
+    _, local = c.get(f"/api/contests/{cid}")
+    expected_shortname = local.get("oj_contest_id") if isinstance(local, dict) else None
+    expect(
+        bool(expected_shortname),
+        "2.H.1b 本地已回写 oj_contest_id",
+        f"oj_contest_id={expected_shortname}（同步已落库，后续用它在 DJ 侧比对）",
+    )
+
     def dj_has_contest():
+        if not expected_shortname:
+            return False
         try:
             dcs = dj_get("/api/v4/contests")
             return isinstance(dcs, list) and any(
-                # DOMjudge 的 shortname 形如 FT-2026-10-03-xxxxx
-                str(c.get("shortname", "")).endswith(suffix)
-                for c in dcs
+                str(c.get("shortname", "")) == expected_shortname for c in dcs
             )
         except Exception:
             return False
