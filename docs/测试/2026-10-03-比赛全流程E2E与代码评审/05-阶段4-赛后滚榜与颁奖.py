@@ -28,7 +28,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from e2e_helpers import (
     Client, login, dj_get, dj_delete, expect, setup_test, section,
-    print_summary, unique, expect_or_fatal,
+    print_summary, unique, expect_or_fatal, preflight_check, E2EFatalError,
 )
 
 
@@ -275,6 +275,16 @@ def t4_9_dj_default_field_overwrite(c, cid, oj_cid):
 
 
 if __name__ == "__main__":
-    main_marker = "# placeholder — 主线程调用见各自函数"
-    print(main_marker)
-    print_summary()
+    # 本文件是**函数库**（被阶段 2 调用，不自带 main）。单独跑它做两件事：
+    #   1. preflight 环境检查 —— 阶段 4 依赖 DJ scoreboard / export，DJ 挂了要立刻知道
+    #   2. 打印当前 PASS/FAIL 累计
+    # 各 t4_* 用例需要真实 fixture（cid / total_teams），由阶段 2 调起，这里不造。
+    try:
+        _c = login()
+        setup_test("0.0 preflight 环境检查")
+        preflight_check(_c)
+    except (AssertionError, E2EFatalError) as e:
+        print(f"  ❌ 环境不满足：{e}")
+        raise SystemExit(1)
+    finally:
+        print_summary()

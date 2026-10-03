@@ -47,6 +47,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 from e2e_helpers import (
     Client, expect, section, setup_test, login, unique,
     dj_get, dj_delete, cleanup_contest, cleanup_room, print_summary,
+    preflight_check,
 )
 
 
@@ -86,6 +87,11 @@ def main():
 
     # ───────────── 1. 创建 OJ 配置（保证 oj_config_id=4 可用）───
     section("0. 前置：OJ 配置 / 报名表字段定义")
+
+    setup_test("0.0 preflight 环境检查")
+    # 必须在「创建 OJ 配置」之前：preflight 要验「存在 active 的 domjudge 配置」，
+    # 而这一段正是要创建它的。顺序反了会永远 FATAL。
+    preflight_check(c)
 
     setup_test("0.1 创建 OJ 配置（兜底 id=4）")
     # 注：DOMjudge 容器内 base_url = http://172.18.0.1:12345（容器视角）
@@ -239,15 +245,20 @@ def main():
 
     # ─── 断言：所有 source 拆分统计 ───
     setup_test("2.E.1 records by-source 拆分统计（A+B+C+D）")
+    # srcC 的期望值必须跟 2.C.2 一样用 min(20, n_oj)，不能硬编码 20：
+    # srcC 的数据源是 DJ 现有 user 数量，而 DJ 里的 user 会被上一轮 cleanup 删掉。
+    # 硬编码 20 会让「环境里 user 少于 20」被误报成业务 bug。
+    # 曾经因此误报过一次（DJ 只剩 1 个 user → srcC=1，断言写死 20 → 假红）。
+    exp_c = min(20, n_oj)
     _assert_source_count(c, fid, "srcA", 30, "2.E.1 srcA = 30")
     _assert_source_count(c, fid, "srcB", 50, "2.E.1 srcB = 50")
-    _assert_source_count(c, fid, "srcC", 20, "2.E.1 srcC = 20")
+    _assert_source_count(c, fid, "srcC", exp_c, f"2.E.1 srcC = {exp_c}（= min(20, DJ user 数 {n_oj}）")
     _assert_source_count(c, fid, "srcD", 4, "2.E.1 srcD = 4（fail 1 不入库）")
 
     # 列表 DTO 的 sourceCounts 字段也对账
     code, form_resp = c.get(f"/api/registrations/forms/{fid}")
     sc = form_resp.get("source_counts", {}) if isinstance(form_resp, dict) else {}
-    expect(sc.get("srcA") == 30 and sc.get("srcB") == 50 and sc.get("srcC") == 20 and sc.get("srcD") == 4,
+    expect(sc.get("srcA") == 30 and sc.get("srcB") == 50 and sc.get("srcC") == exp_c and sc.get("srcD") == 4,
            "2.E.1 source_counts 字典与 by-source 一致",
            f"实际 source_counts={sc}")
 
@@ -315,10 +326,15 @@ def main():
         except Exception:
             return False
 
-    synced = dj_has_contest()
+    # 必须轮询：createContest 的 OJ 同步是**异步**的（B1 修复把远程 HTTP 移到事务外后，
+    # 接口先返回，同步在后台跑）。这里原本查一次就断言，是 Round 8 那种
+    # "假绿/假红" —— 同步慢一点就直接判失败。
+    from e2e_helpers import wait_until
+    synced = wait_until(dj_has_contest, timeout=60, interval=2,
+                        desc="比赛出现在 DJ contests 列表")
     expect(synced, "2.H.2 比赛已同步到 DJ（含 tz 同步）",
            "防 Round 9 修复退步 — start_time 缺 tz 时 DJ 400"
-           if not synced else "")
+           if not synced else "轮询 60s 内同步完成")
 
     # ─── group_mappings 用 snake_case JSON（防 Bug-4 复发）───
     setup_test("2.H.3 PUT /group-mappings 用 snake_case（防 Bug-4 复发）")

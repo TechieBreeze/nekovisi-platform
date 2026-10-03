@@ -311,8 +311,12 @@ def main():
     )
 
     setup_test("2.6 凸字形编号 row-major start_no=100 asc=true")
-    # 矩形范围覆盖整个凸字形：x∈[1,10], y∈[1,9]（含缺口过道）
-    body = _assign_number_range(c, rid_b, 1, 1, 10, 9, "row-major", 100, True)
+    # 矩形范围必须覆盖**整个**凸字形：x∈[1,10], y∈[1,11]。
+    # 之前这里写的是 y2=9，但 _convex_room_b_cells() 的副区是 y=9-11 ——
+    # 于是 y=10/11 的 8 个座位落在编号矩形之外，永远拿不到编号，
+    # assigned=84 而断言期望 92（假红，且掩盖了"矩形范围要覆盖实际座位"这条规则）。
+    # assignNumberRange 是按矩形内的**实际座位**编号，矩形外的座位不参与。
+    body = _assign_number_range(c, rid_b, 1, 1, 10, 11, "row-major", 100, True)
     expect(
         len(body["assigned"]) == 92 and len(body["skipped"]) == 0,
         "2.6.a 凸字形编号全部成功（缺口无座自然跳过，assigned==92）",

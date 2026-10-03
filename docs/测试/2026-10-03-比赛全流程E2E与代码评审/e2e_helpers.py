@@ -442,13 +442,19 @@ def preflight_check(c):
     与 plan 章节 十.11.0 同名；区别：本 helper 用 expect_or_fatal 中断而非 assert。
     """
     # 1. 后端可达
+    #    注意：plan 章节 十 的示例写的是 assert status_code == 200，但实际部署里
+    #    /api/auth/login-options 返回 **401**（该端点本身要会话鉴权，探活不豁免）。
+    #    401 同样是"服务在跑且鉴权生效"的证据，所以 200/401 都算可达。
+    #    若这里还按 plan 写 200，preflight 会在环境完全正常时报 FATAL。
     try:
-        resp = urllib.request.urlopen(f"{BASE}/api/auth/login-options", timeout=10)
-        back_ok = resp.status == 200
+        urllib.request.urlopen(f"{BASE}/api/auth/login-options", timeout=10)
+        back_status = 200
+    except urllib.error.HTTPError as e:
+        back_status = e.code
     except Exception as e:
-        back_ok = False
-        print(f"  [preflight] 后端异常：{e}")
-    expect_or_fatal(back_ok, "preflight 后端可达", f"BASE={BASE}")
+        back_status = f"ERR {e}"
+    back_ok = back_status in (200, 401)
+    expect_or_fatal(back_ok, "preflight 后端可达", f"BASE={BASE} status={back_status}")
 
     # 2. DJ 可达 + 凭据 OK（GET /api/v4/contests 返回 200 即 admin 通过 Symfony 鉴权）
     try:
@@ -479,7 +485,38 @@ def preflight_check(c):
         "preflight OJ config (active domjudge)",
         f"oj_configs={len(oj_configs)}, has_active_dj={has_active_dj}",
     )
-    print(f"  ✅ [preflight OK] 后端 + DJ + OJ config 全部就绪")
+
+    # 4. DJ 的 users / organizations 端点必须各自 200。
+    #    为什么这条必须有：PushVerifyService.verifyPushStatus 同时读 teams + users +
+    #    organizations，任一非 200 就整条走 errorResult → E2E 拿到 1 条 issue。
+    #    而「删 contest/team 不级联删 user」会让 DJ /api/v4/users 在孤儿 user 累积到
+    #    一定量后整体 500（本次实测：20 个孤儿 user → verify-push 报
+    #    「获取 DOMjudge 数据失败」）。这跟被测代码无关，纯环境脏数据，
+    #    但会让 5 个阶段的验证全部变红 —— 所以必须在 preflight 就拦下。
+    dj_health = {}
+    for ep in ("users", "organizations"):
+        try:
+            auth = "Basic " + base64.b64encode(f"{DJ_USER}:{DJ_PASS}".encode()).decode()
+            req = urllib.request.Request(
+                f"{DJ_BASE}/api/v4/{ep}", headers={"Authorization": auth}
+            )
+            resp = urllib.request.urlopen(req, timeout=15)
+            dj_health[ep] = resp.status
+        except Exception as e:
+            dj_health[ep] = f"ERR {e}"
+    expect_or_fatal(
+        all(v == 200 for v in dj_health.values()),
+        "preflight DJ users+organizations 端点健康",
+        f"{dj_health}（若 500：DJ 库里有孤儿 user，需走 web delete 清理，勿用 SQL）",
+    )
+
+    # 5. 上一轮残留清理（幂等）。只清本套件自己的前缀，不碰你已有的业务数据。
+    try:
+        cleanup_previous_round(c, prefix="E2E_")
+    except Exception as e:
+        print(f"  [preflight] 清理上一轮残留异常（不中断）：{e}")
+
+    print(f"  ✅ [preflight OK] 后端 + DJ + OJ config + DJ 端点健康 全部就绪")
 
 
 # ───────── 汇总 ─────────

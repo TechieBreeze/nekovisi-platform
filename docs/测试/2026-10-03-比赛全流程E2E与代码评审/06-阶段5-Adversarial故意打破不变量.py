@@ -38,7 +38,7 @@ sys.path.insert(0, os.path.dirname(__file__))
 
 from e2e_helpers import (
     Client, expect, section, setup_test, login, unique,
-    dj_get, dj_delete, print_summary,
+    dj_get, dj_delete, print_summary, preflight_check,
 )
 
 
@@ -153,6 +153,10 @@ def main():
     c = login()
     suffix = unique("E2E_C6")
     print(f"=== 阶段 5 fixture 后缀：{suffix} ===")
+
+    setup_test("0.0 preflight 环境检查")
+    # 本阶段专打「状态机穿透」，DJ 端点坏了会让 20 条 ADV 全红且毫无意义
+    preflight_check(c)
 
     prep = setup_preparing_contest(c, suffix)
     arc = setup_archived_contest(c, suffix)
