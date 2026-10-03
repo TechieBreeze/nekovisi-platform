@@ -5,6 +5,8 @@ import com.contesthelper.model.OjConfig;
 import com.contesthelper.repository.ContestRepository;
 import com.contesthelper.repository.OjConfigRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -24,6 +26,8 @@ import java.util.*;
  */
 @Service
 public class DomjudgeContestService {
+
+    private static final Logger log = LoggerFactory.getLogger(DomjudgeContestService.class);
 
     private static final DateTimeFormatter DJ_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss");
     private static final DateTimeFormatter WEB_TIME = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
@@ -116,9 +120,28 @@ public class DomjudgeContestService {
             if (resp.statusCode() == 200 || resp.statusCode() == 201) {
                 return Map.of("ok", true, "contest_id", resp.body().trim().replaceAll("^\\s*\"|\"\\s*$", ""));
             }
-            return Map.of("ok", false, "error", "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200));
+            if (resp.statusCode() >= 400 && resp.statusCode() < 500) {
+                // 4xx 是可预期的业务错误（凭据错、字段非法、id 冲突），DJ 回了具体原因，
+                // 直接透传给调用方 —— 不吞、不改写。
+                String detail = "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200);
+                log.warn("[DOMjudge] 创建比赛被拒绝 contestId={} {}", contestId, detail);
+                return Map.of("ok", false, "error", detail);
+            }
+            String detail = "HTTP " + resp.statusCode() + ": " + truncate(resp.body(), 200);
+            log.error("[DOMjudge] 创建比赛服务端异常 contestId={} {}", contestId, detail);
+            return Map.of("ok", false, "error", detail);
+        } catch (java.net.http.HttpTimeoutException e) {
+            // 超时是运维问题（DJ 慢/不可达），不重试但必须留痕，否则表现为"同步没反应"
+            log.error("[DOMjudge] 创建比赛超时 contestId={} timeout=30s", contestId, e);
+            return Map.of("ok", false, "error", "DOMjudge 响应超时（30s），请检查 OJ 服务状态");
+        } catch (java.io.IOException e) {
+            // 网络不可达 / 凭据导致连接被拒
+            log.error("[DOMjudge] 创建比赛网络异常 contestId={} baseUrl={}", contestId, baseUrl, e);
+            return Map.of("ok", false, "error", "无法连接 DOMjudge（" + baseUrl + "），请检查 OJ 配置与网络");
         } catch (Exception e) {
-            return Map.of("ok", false, "error", e.getMessage() == null ? e.toString() : e.getMessage());
+            // 其余（JSON 解析、字段转换等内部错误）—— 记完整栈，但不把内部细节泄给调用方
+            log.error("[DOMjudge] 创建比赛内部异常 contestId={}", contestId, e);
+            return Map.of("ok", false, "error", "同步到 DOMjudge 时发生内部错误，请查看后端日志");
         }
     }
 
@@ -216,7 +239,8 @@ public class DomjudgeContestService {
      *
      * @return {"contest": id 或 null, "warmup": id 或 null, "errors": list[str]}
      */
-    @Transactional
+    // 不加 @Transactional：内含远程 HTTP（createOrUpdate + applyContestWebSettings），
+    // 长事务会一直占着连接。落库由调用方保证（当前无调用方，保留供未来编排用）。
     public Map<String, Object> syncContestToOj(Contest contest) {
         OjConfig ojConfig = contest.getOjConfigId() == null ? null
                 : ojConfigs.findById(contest.getOjConfigId()).orElse(null);
@@ -286,7 +310,8 @@ public class DomjudgeContestService {
                     ojConfig.getUsername(), ojConfig.getPassword());
             wc.updateContestSettings(Integer.parseInt(String.valueOf(cidObj)), settings);
         } catch (Exception e) {
-            // 设置失败不影响创建
+            // 设置失败不影响创建，但必须留痕：openToAllTeams / medals 没关掉是真实的业务问题
+            log.warn("[DOMjudge] 设置 Web 选项失败 contestExtId={} cause={}", contestExtId, e.getMessage(), e);
         }
     }
 
