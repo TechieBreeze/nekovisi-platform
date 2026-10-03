@@ -149,12 +149,14 @@ class RegistrationFormGuardTest {
 
     @Test
     void 建赛_表未被占用_放行() {
+        when(forms.findById(1L)).thenReturn(Optional.of(form(1L, false)));
         when(contests.findByFormIdAndStatusNotIn(eq(1L), any())).thenReturn(List.of());
         assertDoesNotThrow(() -> guard.assertNotUsedByActiveContest(1L, null));
     }
 
     @Test
     void 建赛_表已被占用_拒绝并指出是谁() {
+        when(forms.findById(1L)).thenReturn(Optional.of(form(1L, false)));
         when(contests.findByFormIdAndStatusNotIn(eq(1L), any()))
                 .thenReturn(List.of(contest(7L, "第一届")));
 
@@ -167,9 +169,31 @@ class RegistrationFormGuardTest {
     @Test
     void 建赛_改绑自己的表_不算冲突() {
         // 排除自身：把自己正在用的表再设一次不应该被拒
+        when(forms.findById(1L)).thenReturn(Optional.of(form(1L, false)));
         when(contests.findByFormIdAndStatusNotIn(eq(1L), any()))
                 .thenReturn(List.of(contest(7L, "自己")));
         assertDoesNotThrow(() -> guard.assertNotUsedByActiveContest(1L, 7L));
+    }
+
+    @Test
+    void 建赛_引用冻结表被拒() {
+        // 冻结表是归档比赛的历史快照。新比赛挂上去会得到一个"什么也做不了"的比赛：
+        // 建赛放行但录报名全被冻结守卫拒。必须在建赛时就挡住。
+        when(forms.findById(1L)).thenReturn(Optional.of(form(1L, true)));
+
+        ApiException e = assertThrows(ApiException.class,
+                () -> guard.assertNotUsedByActiveContest(1L, null));
+        assertEquals(400, e.getStatusCode());
+        assertTrue(e.getMessage().contains("冻结"), "错误信息应说明是冻结表：" + e.getMessage());
+    }
+
+    @Test
+    void 建赛_引用未冻结但已被占用的表_仍按一表一比赛拒绝() {
+        when(forms.findById(1L)).thenReturn(Optional.of(form(1L, false)));
+        when(contests.findByFormIdAndStatusNotIn(eq(1L), any()))
+                .thenReturn(List.of(contest(7L, "第一届")));
+
+        assertThrows(ApiException.class, () -> guard.assertNotUsedByActiveContest(1L, null));
     }
 
     @Test

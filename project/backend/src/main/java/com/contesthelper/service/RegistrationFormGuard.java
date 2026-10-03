@@ -116,6 +116,17 @@ public class RegistrationFormGuard {
         if (formId == null) {
             return;
         }
+        // 冻结表不能被新比赛引用。
+        // 理由：冻结表是某场已归档比赛的历史快照，让新比赛挂上去会得到一个
+        // **什么也做不了的比赛** —— 建赛本身放行（归档态不占用），但紧接着
+        // 录报名/改表单全部被冻结守卫 400。实测撞过这个坑。
+        // 正确做法是用户复制一张新表，而不是复用历史快照表。
+        RegistrationForm form = forms.findById(formId).orElse(null);
+        if (form != null && form.isFrozen()) {
+            throw ApiException.badRequest(
+                    "该报名表已被归档比赛冻结为历史数据，不能用于新比赛。"
+                            + "请先复制该报名表，新建一张副本");
+        }
         List<Contest> owners = contests.findByFormIdAndStatusNotIn(
                 formId, List.of("finished", "archived"));
         boolean conflict = owners.stream()

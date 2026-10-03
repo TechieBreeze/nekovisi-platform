@@ -347,10 +347,14 @@ public class ContestsController {
         if (ojEntityCount > 0) {
             throw ApiException.badRequest("该比赛有已推送到 OJ 的实体，请先将比赛归档并执行清理操作后再删除");
         }
-        // 解冻报名表：比赛没了，它冻结的表就没必要锁着了，用户可以拿去建新比赛。
-        // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
-        registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
         contests.delete(contest);
+        // 解冻报名表：**必须放在 delete 之后**。反了的话守卫查「还有没有非终态
+        // 比赛引用这张表」时，当前这场（自己）还没被删，会判定"仍被引用"而
+        // 拒绝解冻 —— 实测就是这个 bug：删掉复用表的新比赛后，表仍是冻结的。
+        // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
+        // 同理需要 flush 让删除对后续查询可见。
+        contests.flush();
+        registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
         return buildContestResponse(contest);
     }
 
