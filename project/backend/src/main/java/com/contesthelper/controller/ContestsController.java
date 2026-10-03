@@ -457,6 +457,46 @@ public class ContestsController {
 
     // ==================== DOMjudge Contest Creation ====================
 
+    /**
+     * 启动账号推送任务 — 对应 routers/contests.py push_to_oj。
+     *
+     * <p>恢复说明：e6c7bab（拆 ContestAccountPushController）删除了本端点，
+     * 其 commit message 声称"复杂端点保留在 ContestsController"但实际漏掉，
+     * 导致 push-to-oj / fix-push 路由消失（405），而 frontend-vue/src/api/contests.ts
+     * 仍在调用 —— 账号推送功能整体断裂。此处按原实现恢复。
+     */
+    @PostMapping("/{contestId}/push-to-oj")
+    public Map<String, Object> pushToOj(@PathVariable Long contestId,
+                                        @RequestParam(name = "account_type", defaultValue = "all") String accountType,
+                                        @RequestParam(defaultValue = "false") boolean force) {
+        Contest contest = requireContest(contestId);
+        if (contest.getOjConfigId() == null) {
+            throw ApiException.badRequest("比赛未关联 OJ 实例");
+        }
+        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("已结束/归档的比赛不能推送");
+        }
+        if (List.of("contest", "all").contains(accountType) && contest.getOjContestId() == null) {
+            throw ApiException.badRequest("请先设置正赛比赛 ID（在比赛概览中同步到 DOMjudge）");
+        }
+        if ("warmup".equals(accountType) && contest.getOjWarmupId() == null) {
+            throw ApiException.badRequest("请先设置热身赛比赛 ID（在比赛概览中同步到 DOMjudge）");
+        }
+        boolean started = pushTaskService.startPushTask(contestId, accountType, force);
+        if (!started) {
+            throw ApiException.conflict("推送任务正在进行中");
+        }
+        return Map.of("ok", true, "message", "推送任务已启动");
+    }
+
+    /** 修复推送不一致：重置问题账号为 pending + 删除 OJ 端孤儿 — 对应 routers/contests.py fix_push */
+    @PostMapping("/{contestId}/fix-push")
+    @Transactional
+    public Map<String, Object> fixPush(@PathVariable Long contestId,
+                                       @RequestParam(name = "account_type", defaultValue = "contest") String accountType) {
+        return fixPushInternal(contestId, accountType);
+    }
+
     @PostMapping("/{contestId}/create-oj-contests")
     @Transactional
     public Map<String, Object> createOjContests(@PathVariable Long contestId) {
