@@ -15,6 +15,14 @@ import java.util.Optional;
 @Repository
 public interface ContestRepository extends JpaRepository<Contest, Long> {
     List<Contest> findByFormId(Long formId);
+
+    /**
+     * 引用该报名表、且**尚未进入终态**的比赛。
+     *
+     * <p>用于「一表一比赛」校验与冻结/解冻判定。终态（finished/archived）
+     * 不算占用：归档比赛会把源表冻结掉，源表随后可以被拿去建新比赛。
+     */
+    List<Contest> findByFormIdAndStatusNotIn(Long formId, List<String> statuses);
     Optional<Contest> findByPrefix(String prefix);
     List<Contest> findAllByOrderByIdDesc();
 

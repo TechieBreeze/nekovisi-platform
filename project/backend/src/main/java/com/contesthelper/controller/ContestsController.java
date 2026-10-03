@@ -39,6 +39,7 @@ public class ContestsController {
     private final TransactionTemplate transactionTemplate;
 
     private final ContestRepository contests;
+    private final RegistrationFormGuard registrationFormGuard;
     private final ContestRoomRepository contestRooms;
     private final GroupRoomMappingRepository groupMappings;
     private final SeatAssignmentRepository seatAssignments;
@@ -96,9 +97,11 @@ public class ContestsController {
                               OjScoreboardFactory ojScoreboardFactory,
                               ContestRoomMappingService contestRoomMappingService,
                               ContestResponseAssembler contestResponseAssembler,
+                              RegistrationFormGuard registrationFormGuard,
                               PlatformTransactionManager txManager) {
         this.transactionTemplate = new TransactionTemplate(txManager);
         this.contests = contests;
+        this.registrationFormGuard = registrationFormGuard;
         this.contestRooms = contestRooms;
         this.groupMappings = groupMappings;
         this.seatAssignments = seatAssignments;
@@ -206,6 +209,8 @@ public class ContestsController {
         if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
             throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
         }
+        // 一表一比赛：报名表不能同时被两场进行中的比赛用，否则改表会同时影响两边
+        registrationFormGuard.assertNotUsedByActiveContest(data.getFormId(), null);
         LocalDateTime now = LocalDateTime.now();
         Contest contest = new Contest();
         contest.setName(data.getName());
@@ -298,6 +303,10 @@ public class ContestsController {
         if (data.getOjConfigId() != null && !ojConfigs.existsById(data.getOjConfigId())) {
             throw ApiException.badRequest("OJ 配置 " + data.getOjConfigId() + " 不存在");
         }
+        // 注：ContestUpdate 没有 formId 字段，即比赛**不支持改绑报名表**，
+        // 所以 updateContest 不需要一表一比赛校验（form_id 建后不变，
+        // 归档/删除时的冻结逻辑不受影响）。若将来加 formId，这里要补
+        // assertNotUsedByActiveContest(formId, contestId)。
         if (data.getName() != null) contest.setName(data.getName());
         if (data.getPrefix() != null) contest.setPrefix(data.getPrefix());
         // 注意：显式传 {"oj_config_id": null} 目前无法表达「解绑」—— Jackson
@@ -338,6 +347,9 @@ public class ContestsController {
         if (ojEntityCount > 0) {
             throw ApiException.badRequest("该比赛有已推送到 OJ 的实体，请先将比赛归档并执行清理操作后再删除");
         }
+        // 解冻报名表：比赛没了，它冻结的表就没必要锁着了，用户可以拿去建新比赛。
+        // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
+        registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
         contests.delete(contest);
         return buildContestResponse(contest);
     }
@@ -354,6 +366,10 @@ public class ContestsController {
             throw ApiException.badRequest("不允许从「" + contest.getStatus() + "」切换到「" + data.getStatus() + "」");
         }
         if ("archived".equals(data.getStatus())) {
+            // 冻结报名表：归档后这份报名数据就是历史快照，不能再被任何人改动
+            // （改名字/改字段/加删记录都会让归档比赛的历史失真）。
+            // 两个分支都要冻：走 archiving 的最终也会到 archived。
+            registrationFormGuard.freeze(contest.getFormId());
             long ojEntityCount = ojEntities.countByContestId(contestId);
             if (ojEntityCount > 0 && contest.getOjConfigId() != null) {
                 contest.setStatus("archiving");

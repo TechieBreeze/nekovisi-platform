@@ -21,4 +21,10 @@ public class FormResponse {
     private LocalDateTime updatedAt;
     private long recordCount = 0;
     private List<String> sources = new ArrayList<>();
+
+    /**
+     * 是否已冻结（被某场已归档比赛锁定为历史数据）。
+     * 前端据此禁用所有编辑入口，避免用户点了才收到 400。
+     */
+    private boolean frozen = false;
 }

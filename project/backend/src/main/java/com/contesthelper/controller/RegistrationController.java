@@ -4,6 +4,7 @@ import com.contesthelper.dto.*;
 import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.*;
 import com.contesthelper.repository.*;
+import com.contesthelper.service.RegistrationFormGuard;
 import jakarta.servlet.http.HttpServletResponse;
 import jakarta.validation.Valid;
 import org.apache.poi.ss.usermodel.Row;
@@ -37,6 +38,8 @@ public class RegistrationController {
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
     private final GroupRoomMappingRepository groupMappings;
+    /** 冻结守卫：所有报名表写入口统一经它，避免逐个端点写守卫漏掉一个 */
+    private final RegistrationFormGuard formGuard;
 
     public RegistrationController(RegistrationFormRepository forms,
                                   RegistrationRepository records,
@@ -44,7 +47,9 @@ public class RegistrationController {
                                   ContestRepository contests,
                                   SeatAssignmentRepository seatAssignments,
                                   ContestAccountRepository contestAccounts,
-                                  GroupRoomMappingRepository groupMappings) {
+                                  GroupRoomMappingRepository groupMappings,
+                                  RegistrationFormGuard formGuard) {
+        this.formGuard = formGuard;
         this.forms = forms;
         this.records = records;
         this.templates = templates;
@@ -120,6 +125,8 @@ public class RegistrationController {
         r.setUpdatedAt(form.getUpdatedAt());
         r.setRecordCount(recordCount);
         r.setSources(sources == null ? new ArrayList<>() : sources);
+        // 冻结状态透出，前端据此禁用编辑入口
+        r.setFrozen(form.isFrozen());
         return r;
     }
 
@@ -223,6 +230,7 @@ public class RegistrationController {
 
     @GetMapping("/forms/{formId}")
     public FormResponse getForm(@PathVariable Long formId) {
+        // 读端点：冻结表**允许读**（冻结只挡写）。冻结后仍要能查看/导出历史。
         RegistrationForm form = forms.findById(formId)
                 .orElseThrow(() -> ApiException.notFound("报名表不存在"));
         long count = records.countByFormId(form.getId());
@@ -234,8 +242,8 @@ public class RegistrationController {
     @PutMapping("/forms/{formId}")
     @Transactional
     public FormResponse updateForm(@PathVariable Long formId, @Valid @RequestBody FormUpdate payload) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
         if (payload.getName() != null) {
             form.setName(payload.getName());
         }
@@ -257,8 +265,19 @@ public class RegistrationController {
     @DeleteMapping("/forms/{formId}")
     @Transactional
     public void deleteForm(@PathVariable Long formId) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
+        // 删除前必须确认没有比赛在用这张表。原先直接删，
+        // 会把进行中比赛的报名数据一起带走（form_id 悬空 + registration_count 变 0）。
+        var activeUsers = contests.findByFormId(formId).stream()
+                .filter(c -> !"finished".equals(c.getStatus()) && !"archived".equals(c.getStatus()))
+                .toList();
+        if (!activeUsers.isEmpty()) {
+            String who = activeUsers.stream()
+                    .map(c -> c.getId() + "「" + c.getName() + "」")
+                    .reduce((a, b) -> a + "、" + b).orElse("");
+            throw ApiException.badRequest("该报名表正被比赛使用（" + who + "），不能删除");
+        }
         records.deleteByFormId(formId);
         forms.delete(form);
     }
@@ -275,8 +294,8 @@ public class RegistrationController {
     @ResponseStatus(HttpStatus.CREATED)
     @Transactional
     public RegistrationResponse createRecord(@PathVariable Long formId, @Valid @RequestBody RegistrationCreate payload) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
         List<String> errors = validateRecordData(form.getFields(), payload.getData());
         if (!errors.isEmpty()) {
             throw ApiException.badRequest(String.join("; ", errors));
@@ -295,6 +314,8 @@ public class RegistrationController {
     @Transactional
     public RegistrationResponse updateRecord(@PathVariable Long formId, @PathVariable Long recordId,
                                              @RequestBody RegistrationUpdate payload) {
+        // 冻结守卫：原实现直接按 recordId 查，不经过 forms，冻结表也拦不住
+        formGuard.requireWritable(formId);
         Registration rec = records.findByFormIdAndId(formId, recordId)
                 .orElseThrow(() -> ApiException.notFound("记录不存在"));
         Map<String, Object> merged = new HashMap<>(rec.getData());
@@ -310,6 +331,8 @@ public class RegistrationController {
     @DeleteMapping("/forms/{formId}/records")
     @Transactional
     public Map<String, Object> deleteRecords(@PathVariable Long formId, @RequestBody BulkDeleteRequest payload) {
+        // 冻结守卫：原实现直接删 records，完全绕过 forms，冻结表也拦不住
+        formGuard.requireWritable(formId);
         Map<String, Object> cleanup = cascadeCleanupRegistrations(formId, payload.getIds());
         int deleted = records.deleteByFormIdAndIdIn(formId, payload.getIds());
         Map<String, Object> out = new HashMap<>();
@@ -321,8 +344,8 @@ public class RegistrationController {
     @DeleteMapping("/forms/{formId}/source/{source}")
     @Transactional
     public FormResponse deleteBySource(@PathVariable Long formId, @PathVariable String source) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
         List<Long> regIds = records.findIdsByFormIdAndSource(formId, source);
         cascadeCleanupRegistrations(formId, regIds);
         records.deleteByFormIdAndSource(formId, source);
@@ -342,8 +365,8 @@ public class RegistrationController {
     @PutMapping("/forms/{formId}/source-group")
     @Transactional
     public FormResponse setSourceGroup(@PathVariable Long formId, @RequestBody Map<String, Object> payload) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
         String source = String.valueOf(payload.getOrDefault("source", ""));
         String group = String.valueOf(payload.getOrDefault("group", ""));
         if (source.isEmpty()) {
@@ -368,8 +391,8 @@ public class RegistrationController {
     @PostMapping("/forms/{formId}/import")
     @Transactional
     public BulkImportResponse importRecords(@PathVariable Long formId, @Valid @RequestBody BulkImportRequest payload) {
-        RegistrationForm form = forms.findById(formId)
-                .orElseThrow(() -> ApiException.notFound("报名表不存在"));
+        // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
+        RegistrationForm form = formGuard.requireWritable(formId);
         List<Long> oldIds = records.findIdsByFormIdAndSource(formId, payload.getSource());
         int oldCount = oldIds.size();
         if (oldCount > 0) {
@@ -413,6 +436,7 @@ public class RegistrationController {
     public void exportRecords(@PathVariable Long formId,
                               @RequestParam(required = false) String source,
                               HttpServletResponse response) throws Exception {
+        // 读端点：导出冻结表的历史数据是归档比赛的正常用途，必须允许
         RegistrationForm form = forms.findById(formId)
                 .orElseThrow(() -> ApiException.notFound("报名表不存在"));
         List<Registration> recs;
