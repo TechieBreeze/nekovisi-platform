@@ -337,6 +337,11 @@ def main():
     fx = _load_fixture()
     expect_or_fatal(fx is not None, "fixture_ok",
                     "找不到 .e2e_fixture.json —— 请先跑 03-阶段2 生成 fixture")
+    # 阶段 4 自建报名表，所以不依赖 fid 是否还在；但要确认 oj_config 仍有效
+    _p = login()
+    _oc, _ocfg = _p.get(f"/api/oj-configs/{fx['oj_id']}")
+    expect_or_fatal(_oc == 200, "fixture 的 oj_config 仍存在",
+                    f"oj_id={fx['oj_id']} → {_oc}，请重跑 03-阶段2 重新生成")
     c = login()
     setup_test("0.1 preflight 环境检查")
     # clean=False：消费上游 fixture，不清理

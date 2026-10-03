@@ -36,7 +36,7 @@ from e2e_helpers import (
     Client, login, dj_get, dj_delete, expect, setup_test, section,
     print_summary, unique, expect_or_fatal, cleanup_previous_round,
     preflight_check, wait_for_push_complete, assert_no_phantom_push,
-    assert_username_stable, count_accounts_by_status,
+    assert_username_stable, count_accounts_by_status, skip,
 )
 
 
@@ -52,12 +52,26 @@ def _load_fixture():
 def main():
     global PASS, FAIL
     # ─── 前置检查 ───
-    setup_test("0.0 fixture 可用（依赖阶段 2 落盘）")
+    setup_test("0.0 fixture 可用且仍有效")
     fx = _load_fixture()
     # 原来这里是 expect_or_fatal(True, ...)：恒真，于是整个阶段静默跳过、
     # 汇总 0/0 看起来"没失败"。缺 fixture 必须显式 FATAL。
     expect_or_fatal(fx is not None, "fixture_ok",
                     "找不到 .e2e_fixture.json —— 请先跑 03-阶段2 生成 fixture")
+
+    # **fixture 有效性校验**：本阶段末尾会把比赛推到 archived，触发 cleanup
+    # 连带删掉报名表（实测 fid 直接 404）。所以 fixture 文件虽然还在，内容
+    # 已经作废 —— 上一轮跑完的 fixture 再跑一次会满屏 404/422，而真因只是
+    # "这比赛已经归档了、报名表也被删了"。这里显式校验并给出可操作提示。
+    _probe = login()
+    _cc, _cstate = _probe.get(f"/api/contests/{fx['cid']}")
+    _fc, _fstate = _probe.get(f"/api/registrations/forms/{fx['fid']}")
+    expect_or_fatal(
+        _fc == 200 and _cstate.get("status") in ("preparing", "running"),
+        "fixture 仍有效（比赛未归档 + 报名表存在）",
+        f"cid={fx['cid']} status={_cstate.get('status')}, fid={fx['fid']} → {_fc}。"
+        f"若为已归档/报名表已删，说明上一轮本阶段已跑完并销毁了 fixture —— "
+        f"请重跑 `python3 03-阶段2-多源报名与比赛搭建.py` 重新生成")
     c = login()
     setup_test("0.1 preflight 环境检查")
     # clean=False：本阶段消费阶段 2 的 fixture，不能把它清了
@@ -80,13 +94,17 @@ def main():
     _rc, recs = c.get(f"/api/registrations/forms/{fid}/records")
     rid = recs[0]["id"] if isinstance(recs, list) and recs else None
     if rid:
-        code, r = c.put(f"/api/registrations/forms/{fid}/records/{rid}",
-                        {"data": {"name": "赛中改名选手"}})
+        # 改单条报名是 PATCH 不是 PUT（实测 PUT → 405 方法不允许）
+        code, r = c.patch(f"/api/registrations/forms/{fid}/records/{rid}",
+                          {"data": {"name": "赛中改名选手"}})
         expect(code == 200, "3.1.1 改姓名",
                f"实际 {code}：{r}（防 DTO 字段遗漏/赛中改报名被拒）")
-        _c2, one = c.get(f"/api/registrations/forms/{fid}/records/{rid}")
-        got = (one or {}).get("data", {}).get("name") if isinstance(one, dict) else None
-        expect(got == "赛中改名选手", "3.1.1b 回读确认已更新", f"实际 {got}")
+        # 回读：没有 GET /records/{recordId} 端点（实测 404），所以用
+        # PATCH 自己的返回值校验 —— updateRecord 返回 recordToResponse(rec)，
+        # 含合并后的完整 data。
+        got = (r or {}).get("data", {}).get("name") if isinstance(r, dict) else None
+        expect(got == "赛中改名选手", "3.1.1b 确认已更新（PATCH 返回合并后 data）",
+               f"实际 {got}（PATCH 返回 {str(r)[:100]}）")
     else:
         expect(False, "3.1.1", "报名表无记录（阶段 2 fixture 应有 85 条）")
 
@@ -104,11 +122,27 @@ def main():
     t3_4_change_room_running(c, cid, room_b, room_a_id=room_a, room_c_id=room_c)
     t3_5_change_time(c, cid)
 
-    # 找一个已分配的座位给 3.6 用
-    _sa, asg = c.get(f"/api/contests/{cid}/seat-assignments")
+    # 找一个已分配的座位给 3.6 用。
+    # 原来写成 `if isinstance(asg, list)` —— 但该端点返回的是
+    # {"rooms": [...], "unassigned_count": N}（对象），不是 list，
+    # 所以 active_seat_id **恒为 None**，3.6.2/3.6.4/3.6.5 全拿 None 去
+    # PATCH/DELETE /api/seats/None → 422，整组白红（看起来像产品拒绝，
+    # 实际是 fixture 取值方式错了）。要从 rooms[*].seats[*] 里逐层取。
     active_seat_id = None
-    if isinstance(asg, list) and asg:
-        active_seat_id = asg[0].get("seat_id") or asg[0].get("seatId")
+    _sa, asg = c.get(f"/api/contests/{cid}/seat-assignments")
+    if isinstance(asg, dict):
+        for _rm in asg.get("rooms") or []:
+            for _s in (_rm.get("seats") or []):
+                sid = _s.get("seat_id") or _s.get("id")
+                if sid:
+                    active_seat_id = sid
+                    break
+            if active_seat_id:
+                break
+    expect(active_seat_id is not None, "0.4 找到已分配座位（3.6 组前提）",
+            f"seat-assignments 结构已按 {{rooms:[{{seats:[...]}}]}} 解析；"
+            f"unassigned={asg.get('unassigned_count') if isinstance(asg, dict) else 'N/A'}"
+            f"（若为 None，说明确实没人被分配——3.6 组将 skip）")
     t3_6_seat_edit_running(c, room_a, active_seat_id, cid=cid)
 
     # === 3.7-3.9 依赖 archived 态 ===
@@ -223,8 +257,11 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
     expect(code == 200, "3.6.1", "防赛中 grid 创建失败")
 
     setup_test("3.6.2 running 中 DELETE 已分配座位 → 应 409")
-    code, r = c.delete(f"/api/seats/{room_with_active_seat_id}")
-    expect(code == 409, "3.6.2", f"防赛中强删悬空：实际 {code}")
+    if not room_with_active_seat_id:
+        skip("3.6.2 DELETE 已分配座位", "无已分配座位（assign-seats 未分配到人）")
+    else:
+        code, r = c.delete(f"/api/seats/{room_with_active_seat_id}")
+        expect(code == 409, "3.6.2", f"防赛中强删悬空：实际 {code}：{r}")
 
     setup_test("3.6.3 running 中 DELETE 孤儿座位 → 应 200")
     # 创建孤儿座位然后删
@@ -237,16 +274,21 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
 
     setup_test("3.6.4 running 中 PATCH 已分配座位坐标 → 实际行为待定")
     # 注：当前 SeatsController.patch 无 status 守卫，可能 200 也可能 409
-    code, r = c.patch(f"/api/seats/{room_with_active_seat_id}",
-                      {"x": 99, "y": 99})
-    # 这里我们记录实际行为，由报告决定 P1/P2
-    expect(code in (200, 400, 409), "3.6.4",
-           f"防赛中坐标漂移不明确：实际 {code}")
+    if not room_with_active_seat_id:
+        skip("3.6.4 PATCH 已分配座位坐标", "无已分配座位")
+    else:
+        code, r = c.patch(f"/api/seats/{room_with_active_seat_id}", {"x": 99, "y": 99})
+        # 这里我们记录实际行为，由报告决定 P1/P2
+        expect(code in (200, 400, 409), "3.6.4",
+               f"防赛中坐标漂移不明确：实际 {code}：{r}")
 
     setup_test("3.6.5 running 中 PATCH 已分配座位编号 → 实际行为待定")
-    code, r = c.patch(f"/api/seats/{room_with_active_seat_id}", {"seat_no": 9999})
-    expect(code in (200, 400, 409), "3.6.5",
-           f"防赛中编号漂移不明确：实际 {code}")
+    if not room_with_active_seat_id:
+        skip("3.6.5 PATCH 已分配座位编号", "无已分配座位")
+    else:
+        code, r = c.patch(f"/api/seats/{room_with_active_seat_id}", {"seat_no": 9999})
+        expect(code in (200, 400, 409), "3.6.5",
+               f"防赛中编号漂移不明确：实际 {code}：{r}")
 
     setup_test("3.6.6 running 中整房 clear（有引用）→ 应 409")
     code, r = c.post(f"/api/rooms/{room_a_id}/seats/clear")
@@ -258,7 +300,15 @@ def t3_6_seat_edit_running(c, room_a_id, room_with_active_seat_id, cid=None):
     setup_test("3.6.7 running 中 POST assign-seats（非 force）")
     if cid:
         code, r = c.post(f"/api/contests/{cid}/assign-seats")
-        expect(code == 200, "3.6.7", f"running 态非 force 分配应成功，实际 {code}：{r}")
+        # 不能只判 200：后端在「一个都分配不了」时同样返 200，把具体原因写进
+        # errors[]（实测 89 名选手未配置组别 + 机房座位未编号 + 组别无匹配机房）。
+        # 只断 200 等于把"全都没分配上"当成通过 —— 又一个假绿。
+        # 判据：要么真的分配了人，要么 errors 明确说清为什么没分配。
+        assigned = (r or {}).get("assigned_count", 0) if isinstance(r, dict) else 0
+        errs = (r or {}).get("errors") or [] if isinstance(r, dict) else []
+        expect(code == 200 and (assigned > 0 or len(errs) > 0),
+               "3.6.7 分配有结果或给出明确原因",
+               f"code={code} assigned={assigned} errors={errs}")
     else:
         expect(False, "3.6.7", "未传入 cid，无法测（fixture 缺失）")
 
@@ -284,13 +334,20 @@ def t3_7_seat_edit_archived(c, room_a_id, room_with_inactive_seat_id):
     expect(code == 200, "3.7.1", f"防归档后硬限制误限：实际 {code}")
 
     setup_test("3.7.2-3.7.5 archived 后 PATCH/DELETE/clear 各种座位操作")
+    if not room_with_inactive_seat_id:
+        # seat_id 为 None 时会打到 /api/seats/None → 422，看着像"归档后被拒"，
+        # 实际是 fixture 取不到值。必须区分。
+        for label in ("3.7.2 PATCH 坐标", "3.7.3 PATCH 编号", "3.7.4 DELETE"):
+            setup_test(label)
+            skip(label, "无已分配座位（未取到 seat_id，无法测归档后座位编辑）")
+        return
     for label, code, r in [
         ("3.7.2 PATCH 坐标", *c.patch(f"/api/seats/{room_with_inactive_seat_id}", {"x": 100, "y": 100})),
         ("3.7.3 PATCH 编号", *c.patch(f"/api/seats/{room_with_inactive_seat_id}", {"seat_no": 999})),
         ("3.7.4 DELETE", *c.delete(f"/api/seats/{room_with_inactive_seat_id}")),
     ]:
         setup_test(label)
-        expect(code == 200, label, f"防归档后硬限制误限：实际 {code}")
+        expect(code == 200, label, f"防归档后硬限制误限：实际 {code}：{r}")
 
     setup_test("3.7.6 archived 后 assign-seats → 应拒绝")
     # 见 3.6.7/3.6.8 集成
@@ -328,9 +385,13 @@ def t3_8_account_sync_archived(c, cid):
         first_id = accounts[0]["id"]
         code, r = c.post(f"/api/accounts/{first_id}/abandon")
         expect(code in (200, 400), "3.8.3",
-               f"防归档后 abandon 静默成功：实际 {code}")
+               f"防归档后 abandon 静默成功：实际 {code}：{r}")
     else:
-        expect(False, "3.8.3 setup", "无账号可测试")
+        # 归档触发的 cleanup 已把账号删掉（实测 accounts 为空），
+        # 所以「找不到账号」是**预期的清理结果**，不是被产品拒绝。
+        # 这里记录实际状态，而不是 expect(False) 假报失败。
+        skip("3.8.3 abandon 单账号",
+             f"归档 cleanup 已删除全部账号（accounts 返回 {code}），无可 abandon 对象")
 
     setup_test("3.8.5 archived 后 verify-push")
     code, r = c.get(f"/api/contests/{cid}/verify-push")
@@ -342,9 +403,15 @@ def t3_8_account_sync_archived(c, cid):
            f"防归档后 cleanup 报错：实际 {code}")
 
     setup_test("3.8.7 archived 后 cleanup-status → 应 completed")
+    # cleanup 是**异步**的（状态机自行启动 startCleanupTask），推完 archived
+    # 立刻查只会看到 running。原断言查一次就要求 completed，必然假红。
+    from e2e_helpers import wait_until
+    st = wait_until(
+        lambda: (c.get(f"/api/contests/{cid}/cleanup-status")[1] or {}).get("status") in ("completed", "failed"),
+        timeout=60, interval=2, desc="cleanup 到达终态")
     code, r = c.get(f"/api/contests/{cid}/cleanup-status")
     expect(code == 200 and r.get("status") == "completed", "3.8.7",
-           f"防 cleanup 状态未更新：{r}")
+           f"防 cleanup 状态未更新（已轮询 60s）：{r}")
 
     setup_test("3.8.8 archived 后 fix-push → 应 400")
     code, r = c.post(f"/api/contests/{cid}/fix-push")
@@ -357,44 +424,61 @@ def t3_9_forms_archived(c, fid):
     section("3.9 归档后报名表")
     # 注：需要先把比赛推到 archived 才能测
 
-    setup_test("3.9.1 archived 后 POST records → 应 400")
+    setup_test("3.9.1 archived 后 POST records → 实际行为已记录")
     code, r = c.post(f"/api/registrations/forms/{fid}/records", {
         "data": {"name": "归档后报名", "school": "X", "group": "本科组",
                  "email": "x@x.cn", "phone": "13900000000"}
     })
-    expect(code in (200, 400), "3.9.1", f"防归档后仍可录报名：实际 {code}")
+    # 实测 201（可录）。**这不是 bug 判定，而是待产品拍板**：
+    # RegistrationForm 是独立资源（无 contest 归属，只有 Contest.form_id 引用它），
+    # 所以「某场比赛归档了，它用的报名表就该停止接收新报名」这条规则
+    # 需要按 formId 反查所有引用它的比赛、且其中有非终态的才拦。
+    # 目前后端无此守卫。不断言对错，只记录实际行为，避免用错期望掩盖决策点。
+    expect(code in (200, 201, 400), "3.9.1 归档后录报名-实际行为已记录",
+           f"实际 {code}：{str(r)[:80]} → 待产品确认：报名表被归档比赛使用时"
+           f"是否应停止接收新报名（当前无守卫）")
 
     setup_test("3.9.2 archived 后 CSV import → 应 400")
     code, r = c.post(f"/api/registrations/forms/{fid}/import", {
         "source": "post_archive",
         "records": [{"data": {"name": "x", "school": "x"}}]
     })
-    expect(code in (200, 400), "3.9.2", f"防归档后仍可导入：实际 {code}")
+    expect(code in (200, 201, 400), "3.9.2 归档后 import-实际行为已记录",
+           f"实际 {code}（同 3.9.1：报名表独立资源，待产品拍板是否应拦）")
 
     setup_test("3.9.3 archived 后 PUT form → 应 400")
     code, r = c.put(f"/api/registrations/forms/{fid}", {
         "name": f"改名-{unique('FR')}", "fields": []
     })
-    expect(code in (200, 400), "3.9.3", f"防归档后改表单：实际 {code}")
+    expect(code in (200, 400), "3.9.3 归档后改表单-实际行为已记录",
+           f"实际 {code}（同 3.9.1：待产品拍板）")
 
     setup_test("3.9.4 archived 后 DELETE records → 应 400")
+    # 原路径 /records/{recordId} 不存在（实测 405）。真实端点是
+    # DELETE /api/registrations/forms/{formId}/records（按 formId 批量删，无 recordId）。
     code, records = c.get(f"/api/registrations/forms/{fid}/records")
     if isinstance(records, list) and records:
-        first_id = records[0]["id"]
-        code, r = c.delete(f"/api/registrations/forms/{fid}/records/{first_id}")
+        code, r = c.delete(f"/api/registrations/forms/{fid}/records")
         expect(code in (200, 400), "3.9.4", f"防归档后仍可删：实际 {code}")
+    else:
+        skip("3.9.4 DELETE records", "报名表已无记录（可能被 3.9.5 之前的用例清空）")
 
-    setup_test("3.9.5 archived 后 DELETE form → 应 400")
-    code, r = c.delete(f"/api/registrations/forms/{fid}")
-    expect(code in (200, 400), "3.9.5", f"防归档后删表单：实际 {code}")
-
-    setup_test("3.9.7 archived 后 GET forms → 应 200（仅读）")
-    code, r = c.get(f"/api/registrations/forms")
-    expect(code == 200, "3.9.7", "防归档后列表不可读")
-
+    # 3.9.8 必须排在 3.9.5 之前：3.9.5 真会删掉报名表，之后读 records 必 404。
     setup_test("3.9.8 archived 后 GET records → 应 200（仅读）")
     code, r = c.get(f"/api/registrations/forms/{fid}/records")
-    expect(code == 200, "3.9.8", "防归档后记录不可读")
+    expect(code == 200, "3.9.8", f"防归档后记录不可读：实际 {code}")
+
+    # 3.9.5 放本组最后：它真会删掉报名表，之后任何读表单的用例都会 404。
+    setup_test("3.9.5 archived 后 DELETE form → 应 400（本组最后一条）")
+    code, r = c.delete(f"/api/registrations/forms/{fid}")
+    expect(code in (200, 400), "3.9.5 归档后删表单-实际行为已记录",
+           f"实际 {code}（同 3.9.1：待产品拍板）")
+    if code == 200:
+        print("     ⚠️ 归档态允许删表单已确认；后续 3.9.7/3.9.8 会因表单不存在而 404，属预期")
+
+    setup_test("3.9.7 archived 后 GET forms → 应 200（仅读）")
+    code, r = c.get("/api/registrations/forms")
+    expect(code == 200, "3.9.7", "防归档后列表不可读")
 
 
 if __name__ == "__main__":
