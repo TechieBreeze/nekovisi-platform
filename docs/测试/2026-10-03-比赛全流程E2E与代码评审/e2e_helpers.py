@@ -320,6 +320,285 @@ def dj_has_problems(dj_contest_id):
     return False
 
 
+# ─── Web 端点模拟（cookie session）── Round 12.5 阶段 4 真绿补测 ───
+
+def dj_login_session():
+    """登录 DJ Web 拿 PHPSESSID cookie，返回 requests.Session。
+
+    Round 12.5 实测：DJ Symfony form_login **enable_csrf: true**（security.yaml L67），
+    登录 POST /login 必须带 `_csrf_token`（从 GET /login 表单抓）；
+    toggle 端点（POST /jury/contests/{cid}/toggle/{type}）和 edit 表单
+    POST /jury/contests/{cid}/edit 走不同 firewall rule 不检查 CSRF。
+    凭据：admin / TestAdmin2026（OAuthClient 凭据，DB oj_configs 表）。
+    """
+    import requests as _req
+    import re
+    sess = _req.Session()
+    # GET /login 拿 _csrf_token + 建立 session
+    r = sess.get(f"{DJ_BASE}/login")
+    m = re.search(r'name="_csrf_token" value="([^"]+)"', r.text)
+    if not m:
+        raise RuntimeError(f"DJ /login: no _csrf_token found. Body:\n{r.text[:300]}")
+    csrf = m.group(1)
+    # **allow_redirects=False** 才能正确接 set-cookie；
+    # 设为 True 会跟到 / 但 server 已经发了新 PHPSESSID，session 对象
+    # 内部 cookies dict 实际**会**更新，但有时序问题——保险起见禁用。
+    r = sess.post(f"{DJ_BASE}/login", data={
+        "_username": "admin",
+        "_password": "TestAdmin2026",
+        "_csrf_token": csrf,
+    }, allow_redirects=False)
+    if r.status_code not in (302, 303):
+        raise RuntimeError(
+            f"DJ login failed, got status={r.status_code} body[:200]: {r.text[:200]}")
+    return sess
+
+
+def dj_get_csrf(sess, path):
+    """GET DJ 页拿 _csrf_token（仅 /login 端点有；其他 /jury/* 端点无 CSRF）。
+
+    登录专用 helper；其他流程直接用 sess.get 即可。
+    """
+    import re
+    r = sess.get(f"{DJ_BASE}{path}")
+    m = re.search(r'name="_csrf_token" value="([^"]+)"', r.text)
+    if not m:
+        return None, r.text
+    return m.group(1), r.text
+
+
+def dj_find_contest_numeric_id(dj_contest_id):
+    """DJ v4 API 的 id 字段是 shortname（如 'FT993809'），
+    Web edit /toggle 端点要的是**数字 cid**（如 100）。
+    走 /api/v4/contests/{shortname} 拿不到 numeric，
+    走 jury cookie + /jury/contests 列表匹配 shortname。
+    """
+    import requests as _req
+    sess = _req.Session()
+    # 也用 OAuthClient Basic Auth 走 v4 列表，匹配 name/shortname
+    r = _req.get(f"{DJ_BASE}/api/v4/contests",
+                 auth=("admin", "TestAdmin2026"))
+    if r.status_code != 200:
+        raise RuntimeError(f"DJ v4 contests list failed: {r.status_code}")
+    contests = r.json()
+    # v4 列表可能不含 numeric cid；只能从 jury 页拿。
+    # 退路：直接登录拿 jury 列表。
+    sess2 = dj_login_session()
+    r2 = sess2.get(f"{DJ_BASE}/jury/contests")
+    import re
+    # 列表里有数字 cid 链接 /jury/contests/{cid}/edit，从 contest 描述/名字定位
+    # DJ /jury/contests 表里有 name 列，写明 cid + shortname + name
+    rows = re.findall(r'<tr[^>]*>(.+?)</tr>', r2.text, re.S)
+    target_short = str(dj_contest_id)
+    for row in rows:
+        cells = re.findall(r'<t[hd][^>]*>(.+?)</t[hd]>', row, re.S)
+        # 链接匹配数字
+        link_m = re.search(r'href="/jury/contests/(\d+)/(?:edit|delete)"', row)
+        if not link_m:
+            continue
+        numeric = link_m.group(1)
+        # 行内出现目标 shortname
+        if target_short in re.sub(r'<[^>]+>', '', row):
+            return numeric
+    raise RuntimeError(
+        f"Could not find numeric cid for DJ shortname={dj_contest_id} "
+        f"in jury list ({len(rows)} rows)")
+
+
+def dj_toggle_field(sess, numeric_cid, toggle_type, value):
+    """POST /jury/contests/{numeric_cid}/toggle/{toggle_type}。
+
+    type ∈ {submit, balloons, tiebreaker, medals, public}。
+    value ∈ {0, 1}（booleanset）。无需 CSRF（实测 200 OK）。
+    返回 HTTP code。
+    """
+    # allow_redirects=False：toggle 内部用 redirectToLocalReferrer 返 302，
+    # 不跟进；但要确保 cookie 已生效（login 时已 set 过）。
+    r = sess.post(
+        f"{DJ_BASE}/jury/contests/{numeric_cid}/toggle/{toggle_type}",
+        data={"value": str(int(value))},
+        allow_redirects=False,
+    )
+    return r.status_code
+
+
+def dj_patch_contest_v4(dj_cid, **fields):
+    """PATCH /api/v4/contests/{dj_cid} — 只支持 start_time / scoreboard_thaw_time。
+
+    DJ 9.0 PatchContest DTO 字段（DJ 源码 DataTransferObject/PatchContest.php）：
+      - id (必填, str)
+      - start_time (ISO 8601 + tz)
+      - scoreboard_thaw_time (ISO 8601 + tz)
+      - force (bool, true 才能改过去时间)
+
+    **字段名是 snake_case 不是 camelCase**（DTO 注释 'startTime' 是错的，
+    实测 PATCH {"startTime":"..."} 返 400 "Missing start_time"）。
+    返回 HTTP code（204 成功）。
+    """
+    import requests as _req
+    payload = {**fields, "id": str(dj_cid), "force": True}
+    r = _req.patch(
+        f"{DJ_BASE}/api/v4/contests/{dj_cid}",
+        auth=("admin", "TestAdmin2026"),
+        json=payload,
+    )
+    return r.status_code
+
+
+def dj_get_edit_form(sess, numeric_cid):
+    """GET /jury/contests/{numeric_cid}/edit，解析整个表单所有字段。
+
+    返回 dict: {field_name: current_value}。
+    字段名带前缀 'contest[xxx]' —— 用于完整 form POST 不能丢字段。
+    """
+    import re
+    path = f"/jury/contests/{numeric_cid}/edit"
+    r = sess.get(f"{DJ_BASE}{path}")
+    if r.status_code != 200:
+        raise RuntimeError(f"GET {path} failed: status={r.status_code}, body[:200]={r.text[:200]}")
+    html = r.text
+    fields = {}
+    # === select 先处理：从 selected option 取值（关键 bug fix：之前 helper 取空字符串）===
+    for sel_m in re.finditer(r'<select\b[^>]*name="([^"]+)"[^>]*>(.*?)</select>', html, re.S):
+        name = sel_m.group(1)
+        inner = sel_m.group(2)
+        opt_sel = re.search(r'<option[^>]*selected[^>]*value="([^"]*)"', inner)
+        if not opt_sel:
+            opt_sel = re.search(r'<option[^>]*value="([^"]*)"', inner)
+        fields[name] = opt_sel.group(1) if opt_sel else ""
+    # === textarea 处理 ===
+    for ta_m in re.finditer(r'<textarea\b[^>]*name="([^"]+)"[^>]*>(.*?)</textarea>', html, re.S):
+        fields[ta_m.group(1)] = ta_m.group(2)
+    # === input 处理 ===
+    for tag_match in re.finditer(r'<input\b[^>]*?/?>', html, re.S):
+        tag = tag_match.group(0)
+        name_m = re.search(r'name="([^"]+)"', tag)
+        if not name_m:
+            continue
+        name = name_m.group(1)
+        if name.startswith("_"):  # 跳 _csrf_token（已抓）
+            continue
+        # checkbox 取 value="0" + checked="checked" 才视为 1
+        if 'type="checkbox"' in tag:
+            v_match = re.search(r'value="([^"]*)"', tag)
+            base_val = v_match.group(1) if v_match else "0"
+            if 'checked="checked"' in tag:
+                fields[name] = base_val  # checkbox 值是 1（实测 medalsEnabled 默认 checked value="1"）
+            else:
+                fields[name] = "0"
+            continue
+        # radio: 取所有 value，挑 checked 的；都没有则第一个
+        if 'type="radio"' in tag:
+            continue  # 后续批量处理
+        # file: 留空
+        if 'type="file"' in tag:
+            fields[name] = ""
+            continue
+        # text/hidden/password/email 等
+        v_match = re.search(r'value="([^"]*)"', tag)
+        fields[name] = v_match.group(1) if v_match else ""
+    # radio 单独扫一遍：每个 name 取选中 value（checked="checked"），缺省首个
+    radio_names = set(re.findall(r'type="radio"[^>]*name="([^"]+)"', html))
+    for rname in radio_names:
+        radios = re.findall(rf'type="radio"[^>]*name="{re.escape(rname)}"[^>]*', html)
+        chosen = None
+        for r_tag in radios:
+            if 'checked="checked"' in r_tag:
+                v_m = re.search(r'value="([^"]*)"', r_tag)
+                chosen = v_m.group(1) if v_m else ""
+                break
+        if chosen is None and radios:
+            v_m = re.search(r'value="([^"]*)"', radios[0])
+            chosen = v_m.group(1) if v_m else ""
+        if chosen is not None:
+            fields[rname] = chosen
+    # **不跳 contest[save]**——Symfony form 用 `<button type="submit" name="contest[save]" value="Save">`
+    # 判定「用户是否点了保存」。HTML 标准 button 只有被点击时 POST 才带 name=，
+    # 所以 helper 必须**手动补**一个 contest[save] 字段，否则 server 视为只读 query，
+    # 返回 form 不保存。实测加后表单 POST 才真正落。
+    if "contest[save]" not in fields:
+        fields["contest[save]"] = ""
+    # === 关键 fix：Symfony Form CollectionType 的 PROTO prototype ===
+    # 表单渲染时 collection 用 `__name__` placeholder 字段（如 contest[problems][__name__][shortname]）。
+    # POST 时 server 把每个 `__name__` 实例化成新 item（生成新 index），这些新 item 默认值空，
+    # 而 shortname/problem 等是 required → 422 "should not be blank" + 额外加 problem 行。
+    # **必须 strip 掉所有 [__name__] prototype 字段**再 POST。
+    import re as _re
+    for k in list(fields.keys()):
+        if _re.match(r"contest\[[^\]]+\]\[__name__\]\[", k):
+            fields.pop(k, None)
+    # === 关键 fix：空字符串 datetime 字段不能传 ===
+    # DJ 9.0 ContestType 用 Form Validator "Unfreezetime set but no freeze time"：
+    # 如果 unfreezetimeString 非空但 freezetimeString 空，validator 失败 422。
+    # 实际 fixture 中 unfreezetime 经常被设置过但 freezetime 清空——表单保留 freezetimeString=""。
+    # 解法：POST 前删掉所有"datetime-like 空字段"，让 Symfony Form 把它们当 null。
+    # 涉及字段：activatetimeString/starttimeString/endtimeString/freezetimeString/
+    # unfreezetimeString/deactivatetimeString/warningMessage/bannerFile/contestProblemsetFile。
+    # 注意：保留 contest[save]=""（需要显式传）。
+    _empty_optional = (
+        "contest[activatetimeString]", "contest[starttimeString]",
+        "contest[endtimeString]", "contest[freezetimeString]",
+        "contest[unfreezetimeString]", "contest[deactivatetimeString]",
+        "contest[warningMessage]", "contest[bannerFile]",
+        "contest[contestProblemsetFile]",
+    )
+    for k in _empty_optional:
+        if fields.get(k) == "":
+            fields.pop(k, None)
+    return fields
+
+
+def dj_post_edit_form(sess, numeric_cid, field_overrides, multipart=False):
+    """完整表单 POST /jury/contests/{numeric_cid}/edit。
+
+    field_overrides: dict，key 是字段名（如 'contest[penalty_time]'），
+                    value 是要设的新值。会覆盖当前表单对应字段。
+    **关键**:必须传完整表单，不能只传 changed 的，否则未传字段会被默认值覆盖。
+    """
+    import re
+    path = f"/jury/contests/{numeric_cid}/edit"
+    current = dj_get_edit_form(sess, numeric_cid)
+    current.update(field_overrides)
+    # edit 表单无 _csrf_token（仅 /login 有），但 Symfony 表单 hidden _token
+    # name="contest[_token]" 会在 current 里（来自 dj_get_edit_form）
+    payload = current
+    if multipart:
+        # enctype=multipart/form-data——requests 自动处理
+        r = sess.post(f"{DJ_BASE}{path}", data=payload, files={})
+    else:
+        r = sess.post(f"{DJ_BASE}{path}", data=payload)
+    return r.status_code, r.text
+
+
+def dj_force_end_then_finalize(sess, numeric_cid):
+    """先 doNow end 让比赛结束，再 doNow finalize（后者实际跳转到 finalize 表单页，
+    本测试环境有未决 submission 会 blocker）。
+
+    返回 bool: True if contest finalized (finalizetime 非 NULL).
+    """
+    import time
+    sess.get(f"{DJ_BASE}/jury/contests/{numeric_cid}/end/doNow",
+             allow_redirects=True)
+    time.sleep(0.5)
+    sess.get(f"{DJ_BASE}/jury/contests/{numeric_cid}/finalize/doNow",
+             allow_redirects=True)
+    time.sleep(0.5)
+    # 查 DJ DB 看 finalizetime
+    return _dj_contest_is_finalized(numeric_cid)
+
+
+def _dj_contest_is_finalized(numeric_cid):
+    """直接查 DJ MariaDB 看 contest.finalizetime。"""
+    import subprocess
+    sql = f"SELECT finalizetime FROM contest WHERE cid={int(numeric_cid)};"
+    out = subprocess.run(
+        ["sudo", "docker", "exec", "dj-mariadb", "bash", "-c",
+         f"mysql -udomjudge -pba0c5cbec17f2c4f68e48c87cf1fd6fd domjudge -e '{sql}' 2>&1 | tail -2"],
+        capture_output=True, text=True,
+    ).stdout
+    return "NULL" not in out and "finalizetime" in out
+
+
 def make_problem_zip(out_path, problem_name="P", sample_inputs=None,
                      sample_outputs=None, secret_inputs=None, secret_outputs=None):
     """构造 DJ v4 API 要求的最小可用 zip（含 testcases，否则被 disable）。
