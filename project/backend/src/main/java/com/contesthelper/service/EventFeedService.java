@@ -94,12 +94,20 @@ public class EventFeedService {
         @Builder.Default
         private String finalizedSource = ""; // "oj_state" | "user_confirmed_snapshot" | "test_only"
         private int discardedUnjudgedCount = 0;
+        /** A 修复：冻结时刻（contest time 秒）。0 = 无冻结期。 */
+        private long freezeAtContestTimeSec = 0L;
+        /** A 修复：是否启用了冻结期（freezeAtContestTimeSec > 0）。 */
+        private boolean freezeEnabled = false;
+        /** A 修复：因冻结而被隐藏、留给滚榜逐步揭晓的提交数。 */
+        private int hiddenForResolveCount = 0;
     }
 
     /** render_event_feed 的轻量返回类型：仅返回生成的文本与派生元数据 — 对应 RenderResult dataclass */
     public record RenderResult(String content, List<String> warnings, boolean testMode,
                                boolean finalizedSnapshot, String finalizedSource,
-                               int discardedUnjudgedCount) {
+                               int discardedUnjudgedCount,
+                               long freezeAtContestTimeSec, boolean freezeEnabled,
+                               int hiddenForResolveCount) {
         public RenderResult {
             if (warnings == null) {
                 warnings = List.of();
@@ -296,7 +304,10 @@ public class EventFeedService {
                 result.isTestMode(),
                 result.isFinalizedSnapshot(),
                 result.getFinalizedSource(),
-                result.getDiscardedUnjudgedCount());
+                result.getDiscardedUnjudgedCount(),
+                result.getFreezeAtContestTimeSec(),
+                result.isFreezeEnabled(),
+                result.getHiddenForResolveCount());
     }
 
     /**
@@ -312,9 +323,12 @@ public class EventFeedService {
         m.put("finalized_snapshot", r.finalizedSnapshot());
         m.put("finalized_source", r.finalizedSource());
         m.put("discarded_unjudged_count", r.discardedUnjudgedCount());
+        // A 修复：冻结期信息 —— 前端用于提示"可揭晓 N 步"、无冻结期时给出可操作的告警
+        m.put("freeze_enabled", r.freezeEnabled());
+        m.put("freeze_at_contest_time_sec", r.freezeAtContestTimeSec());
+        m.put("hidden_for_resolve_count", r.hiddenForResolveCount());
         return m;
     }
-
     /**
      * 构建 event feed NDJSON 文本与 build 过程产生的元数据，不落盘 — 对应 _build_event_feed_content。
      * 被 writeEventFeed / renderEventFeed 共享；对事件流生成逻辑的任何修改都必须保证两条调用路径产出完全一致。
@@ -502,15 +516,14 @@ public class EventFeedService {
             Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
 
             OffsetDateTime endedDt = startDt.plus(durationDelta);
-            OffsetDateTime frozenDt = (freezeDelta.isZero() || freezeDelta.isNegative())
-                    ? null : endedDt.minus(freezeDelta);
-            OffsetDateTime finalizedDt = endedDt.plusMinutes(1);
+            boolean freezeEnabled = !freezeDelta.isZero() && !freezeDelta.isNegative();
+            OffsetDateTime frozenDt = freezeEnabled ? endedDt.minus(freezeDelta) : null;
 
             Map<String, Object> stateData = new LinkedHashMap<>();
             stateData.put("started", formatIsoDatetime(startDt));
             stateData.put("frozen", frozenDt != null ? formatIsoDatetime(frozenDt) : null);
             stateData.put("ended", formatIsoDatetime(endedDt));
-            stateData.put("finalized", formatIsoDatetime(finalizedDt));
+            stateData.put("finalized", formatIsoDatetime(endedDt.plusMinutes(1)));
             result.setFinalizedSnapshot(true);
             result.setFinalizedSource("user_confirmed_snapshot");
             return stateData;
@@ -603,6 +616,13 @@ public class EventFeedService {
     /**
      * 生成 submissions 和 judgements 事件 — 对应 _build_submissions_and_judgements。
      * 按 contest_time 排序。正式模式下所有 submission 必须有 judgement。
+     *
+     * <p><b>冻结期语义（A 修复，2026-10-04）</b>：滚榜（Resolver / 本地引擎）的全部意义在于
+     * "逐步揭晓冻结期内的提交"。若给每条提交都生成 judgement，Resolver 会报
+     * {@code Resolving 0 pending submissions} —— 没有任何事可揭晓，滚榜是空转。
+     * 因此：<b>冻结时刻及之后的提交不生成 judgement</b>（保持 pending），冻结点之前的照常判定。
+     * 冻结时刻 = started + duration − freeze_duration；freeze 为空或 ≤0 时视为无冻结期
+     * （此时全部提交照常判定，属于"不滚榜只出终榜"场景）。
      */
     private void buildSubmissionsAndJudgements(List<String> events,
                                                List<OjScoreboardBase.SubmissionRun> submissions,
@@ -614,12 +634,38 @@ public class EventFeedService {
         List<OjScoreboardBase.SubmissionRun> sortedSubs = new ArrayList<>(submissions);
         sortedSubs.sort(Comparator.comparing(s -> parseReltimeToDuration(s.contestTime())));
 
-        // 校验：正式模式下检查是否有 pending
+        // 校验：正式模式下检查是否有 pending（OJ 侧尚未判题完成的提交）
         long pendingCount = sortedSubs.stream().filter(s -> "pending".equals(s.status())).count();
         if (!testMode && pendingCount > 0) {
             throw new IllegalArgumentException(
                     "正式模式下有 " + pendingCount + " 个未判题的提交，请等待所有提交判题完成或使用测试模式");
         }
+
+        // A 修复：算出冻结时刻。freeze 为空/≤0 → 无冻结期（freezeEnabled=false），全部提交照常判定。
+        // 注意：不能用 freezeAtSec==0 当"无冻结期"的哨兵 —— contest time 为 0 的提交
+        // （开场瞬间就提交）会与它混淆，导致该提交被误判为冻结内。必须用显式 boolean。
+        Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
+        Duration durationDelta = parseReltimeToDuration(contest.getDuration());
+        boolean freezeEnabled = !freezeDelta.isZero() && !freezeDelta.isNegative();
+        long freezeAtSec = 0L;
+        if (freezeEnabled) {
+            // 冻结点不得早于 0，也不得晚于结束时刻
+            freezeAtSec = Math.max(0L, durationDelta.getSeconds() - freezeDelta.getSeconds());
+        }
+        result.setFreezeAtContestTimeSec(freezeAtSec);
+        result.setFreezeEnabled(freezeEnabled);
+
+        // 计数冻结期内提交（用于 UI 提示"可揭晓 N 步"）
+        int hiddenCount = 0;
+        if (freezeEnabled) {
+            for (OjScoreboardBase.SubmissionRun sub : sortedSubs) {
+                if (!"pending".equals(sub.status())
+                        && parseReltimeToDuration(sub.contestTime()).getSeconds() >= freezeAtSec) {
+                    hiddenCount++;
+                }
+            }
+        }
+        result.setHiddenForResolveCount(hiddenCount);
         result.setDiscardedUnjudgedCount((int) pendingCount);
 
         // 建立有效 team_id 和 problem_id 集合用于引用完整性校验
@@ -676,9 +722,24 @@ public class EventFeedService {
             }
             events.add(makeEvent("submissions", subId, subData));
 
-            // judgement 事件（仅为有最终 judgement 的 submission 生成）
+            // judgement 事件：<b>全量给出</b>，包括冻结期内的提交。
+            //
+            // <b>2026-10-04 修正</b>：第一版修复曾把冻结期内的 judgement 删掉（让它们保持 pending），
+            // 实测这是错的 —— ICPC Resolver 的 pending 判定<b>不看 judgement 是否缺失</b>，
+            // 而<b>只看 state.frozen 时间戳</b>：落在 [frozen, ended] 区间的提交才是待揭晓的。
+            //
+            // 删 judgement 的实测后果（两条路都走不通）：
+            //   <pre>
+            //   E Could not load complete contest
+            //   E 6 unjudged submissions! Use --test if running against an incomplete contest
+            //   E Test mode cannot be used on contests that are finalized.   ← 改 finalized=null 后
+            //   </pre>
+            // 即：finalized 要求"全部已判定"，缺 judgement 直接拒收；而 --test 又拒收 finalized。
+            //
+            // <b>正确做法</b>：judgement 全量 + state.frozen 正确 → Resolver 自行算出 pending。
+            // 参见 verify：Resolving 2 pending submissions out of the 13 total submissions。
             if ("pending".equals(sub.status())) {
-                // 测试模式下 pending 的 submission 已写入但不生成 judgement
+                // OJ 侧尚未判题完成（test 模式可能）：无最终结果，不生成 judgement
                 continue;
             }
 

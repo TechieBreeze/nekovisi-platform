@@ -9,9 +9,14 @@ import java.time.LocalDateTime;
 /**
  * 比赛列表项 DTO（替代 ContestsController.listContests 返回的 Map<String, Object>）。
  *
- * Round 7 m2：列表端点瘦化为 7 字段 DTO，与前端 types/contest.ts ContestListItem 完全对齐。
+ * Round 7 m2：列表端点瘦化为 DTO，与前端 types/contest.ts ContestListItem 完全对齐。
  *
  * 字段命名严格 snake_case 兼容前端。
+ *
+ * 2026-10-04：加 freeze_duration / duration。滚榜设置页要按状态分组选比赛，
+ * 并当场标出「无封榜期」的比赛（没设冻结时长的比赛滚榜是空转，见
+ * RollcallDataAssembler 的告警）。这两个字段本来就在已查出的 Contest 实体上，
+ * 加进 DTO 不产生额外 SQL。
  */
 @Data
 public class ContestListItemResponse {
@@ -28,6 +33,13 @@ public class ContestListItemResponse {
     @JsonProperty("created_at")
     private LocalDateTime createdAt;
 
+    /** 比赛时长，如 "5:00:00" */
+    private String duration;
+
+    /** 封榜时长，如 "1:00:00"；空/0 = 无封榜期，滚榜无内容可揭晓 */
+    @JsonProperty("freeze_duration")
+    private String freezeDuration;
+
     /** 静态工厂：纯字段映射 + 表单名（避免 N+1 必传 formName null） */
     public static ContestListItemResponse fromContest(Contest c, String formName, long registrationCount) {
         ContestListItemResponse r = new ContestListItemResponse();
@@ -37,6 +49,8 @@ public class ContestListItemResponse {
         r.formName = formName == null ? "" : formName;
         r.registrationCount = registrationCount;
         r.createdAt = c.getCreatedAt();
+        r.duration = c.getDuration();
+        r.freezeDuration = c.getFreezeDuration();
         return r;
     }
 

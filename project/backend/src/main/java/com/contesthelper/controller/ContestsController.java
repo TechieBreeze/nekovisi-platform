@@ -1095,6 +1095,13 @@ public class ContestsController {
             out.put("source", "draft");
             out.put("scoreboard", payload);
             out.put("warnings", warnings);
+            // A 修复：回传冻结期诊断信息。
+            // freeze_enabled=false 且 hidden_for_resolve_count=0 意味着 Resolver 会报
+            // "Resolving 0 pending submissions"（滚榜空转）—— 前端据此提示用户设置 freeze_duration，
+            // 而不是让操作者对着不动的榜单猜原因。
+            out.put("freeze_enabled", rendered.get("freeze_enabled"));
+            out.put("freeze_at_contest_time_sec", rendered.get("freeze_at_contest_time_sec"));
+            out.put("hidden_for_resolve_count", rendered.get("hidden_for_resolve_count"));
             return out;
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
@@ -1497,6 +1504,28 @@ public class ContestsController {
     @GetMapping("/{contestId}/resolver/status")
     public Map<String, Object> getContestResolverStatus(@PathVariable Long contestId) {
         return resolverService.getResolverStatus();
+    }
+
+    /**
+     * 外部 ICPC Resolver 的环境诊断（2026-10-04）。
+     *
+     * <p>供滚榜配置页判断「外部 Resolver」入口是否可用、以及为什么不可用。
+     * Resolver 是 Java/SWT 桌面程序，在无头服务器/容器里有三个已实测的阻塞点
+     * （无 X 显示、google.com 探测无超时、缺 GUI 共享库），本端点把它们显式化，
+     * 避免用户点了「启动滚榜」只看到空窗口却在猜原因。
+     *
+     * <p>注意：这是<b>全局</b>诊断（依赖运行环境而非某场比赛），路径挂在 contest 下
+     * 只是为了复用既有路由前缀。
+     */
+    @GetMapping("/{contestId}/resolver/environment")
+    public Map<String, Object> getResolverEnvironment(@PathVariable Long contestId) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("installed", resolverService.isInstalled());
+        out.put("blockers", resolverService.diagnoseEnvironment());
+        out.put("font", resolverService.resolveFont());
+        out.put("usable", resolverService.isInstalled()
+                && resolverService.diagnoseEnvironment().isEmpty());
+        return out;
     }
 
     // ==================== 辅助方法 ====================

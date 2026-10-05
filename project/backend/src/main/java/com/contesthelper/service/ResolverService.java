@@ -26,6 +26,7 @@ import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Comparator;
+import java.util.Enumeration;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -115,20 +116,73 @@ public class ResolverService {
      * 优先检查 tools/resolver（开发模式），其次 data/tools/resolver，最后打包模式（data 同级 tools/resolver）。
      */
     private Path getResolverDir() throws FileNotFoundException {
-        List<Path> candidates = new ArrayList<>();
-        // 开发模式：相对工作目录
-        candidates.add(Paths.get("tools", "resolver").toAbsolutePath());
-        candidates.add(Paths.get("backend", "tools", "resolver").toAbsolutePath());
-        // 数据目录下的工具目录
-        candidates.add(props.toolsDir().resolve("resolver"));
-        // 打包模式：data 目录同级的 tools/resolver
-        candidates.add(props.dataDirPath().getParent().resolve("tools").resolve("resolver"));
-        for (Path p : candidates) {
+        for (Path p : resolverDirCandidates()) {
             if (Files.isDirectory(p)) {
                 return p;
             }
         }
         throw new FileNotFoundException("ICPC Resolver 未找到，请确认 tools/resolver 目录存在");
+    }
+
+    /** Resolver 目录的全部候选路径（getResolverDir 的可测试版本） */
+    private List<Path> resolverDirCandidates() {
+        List<Path> candidates = new ArrayList<>();
+        // 开发模式：相对工作目录
+        candidates.add(Paths.get("tools", "resolver").toAbsolutePath());
+        candidates.add(Paths.get("backend", "tools", "resolver").toAbsolutePath());
+        // 数据目录下的工具目录（Docker 部署：./data bind mount 到 /app/data）
+        candidates.add(props.toolsDir().resolve("resolver"));
+        // 打包模式：data 目录同级的 tools/resolver
+        candidates.add(props.dataDirPath().getParent().resolve("tools").resolve("resolver"));
+        return candidates;
+    }
+
+    /**
+     * Resolver 是否已安装 — 供 UI 决定「外部 Resolver」按钮是否置灰。
+     * 未安装时不应让用户点了才报错。
+     */
+    public boolean isInstalled() {
+        try {
+            getResolverDir();
+            return true;
+        } catch (FileNotFoundException e) {
+            return false;
+        }
+    }
+
+    /**
+     * 检测 Resolver 能否在当前环境真正启动，返回阻塞原因（可启动时返回空串）。
+     *
+     * <p><b>2026-10-04 实测</b>：Resolver 是 Java/SWT 桌面程序，在无头环境（服务器、容器）
+     * 有三个必须处理的阻塞点，缺一个都表现为「启动了但没有任何窗口」：
+     * <ol>
+     *   <li><b>无 X 显示</b>：{@code DISPLAY} 为空且无 X server 时抛
+     *       {@code HeadlessException}。需要外部 Xvfb（{@code xvfb-run}）或真实显示器。</li>
+     *   <li><b>google.com 探测卡死</b>：{@code NetworkUtil.getLocalAddress()} 会 connect
+     *       {@code google.com:80} 反查出口 IP 且<b>不设超时</b>；网络不可达时启动会挂约 2 分钟。
+     *       解法：环境变量 {@code ICPC_TOOLS_IP} 直接指定出口 IP 绕过探测。</li>
+     *   <li><b>缺少 GUI 共享库</b>：缺 {@code libGLU.so.1} / {@code libgtk-4.so.1} / {@code libjawt.so}
+     *       （后者需完整 JDK，headless JDK 不含）时 SWT 静默回退 headless 模式。
+     *       解法：安装对应运行时库，或干脆用浏览器方案（本地滚榜引擎）。</li>
+     * </ol>
+     * 这些都是<b>环境问题而非代码问题</b>，本项目自研的浏览器端滚榜引擎不受任何影响。
+     */
+    public List<String> diagnoseEnvironment() {
+        List<String> blockers = new ArrayList<>();
+        if (!isInstalled()) {
+            blockers.add("ICPC Resolver 未安装（tools/resolver 目录不存在）");
+            return blockers;
+        }
+        String display = System.getenv("DISPLAY");
+        if (display == null || display.isBlank()) {
+            blockers.add("无 X 显示环境（DISPLAY 未设置）：Resolver 是 GUI 程序，"
+                    + "需要 xvfb-run 虚拟显示或真实显示器；也可改用本项目自研的浏览器滚榜");
+        }
+        if (System.getenv("ICPC_TOOLS_IP") == null || System.getenv("ICPC_TOOLS_IP").isBlank()) {
+            blockers.add("未设置 ICPC_TOOLS_IP：Resolver 启动时会 connect google.com 反查出口 IP，"
+                    + "网络不可达时会卡住约 2 分钟（该探测无超时）");
+        }
+        return blockers;
     }
 
     // ==================== Java 查找 ====================
@@ -600,9 +654,12 @@ public class ResolverService {
                 eventFeedPath));
 
         // --test 只在 event feed 未 finalized 时添加（Resolver 不允许 finalized + --test 同时使用）
-        // mock 模式下默认视为 finalized，不加 --test。
+        //
+        // 2026-10-04 A 修复后：启用冻结期时 EventFeedService 会把 finalized 置为 null
+        // （finalized_snapshot=false，finalized_source="frozen_awaiting_resolve"），
+        // 因此冻结场景下 test 标志可以正常透传，不再被这里吞掉。
         boolean actualTestMode;
-        if ("mock".equals(source) || feedResult == null) {
+        if (feedResult == null) {
             actualTestMode = false;
         } else {
             actualTestMode = testMode && !feedResult.isFinalizedSnapshot();
@@ -646,11 +703,26 @@ public class ResolverService {
             pb.redirectOutput(ProcessBuilder.Redirect.DISCARD);
             pb.redirectError(ProcessBuilder.Redirect.DISCARD);
 
-            // 设置 ICPC_FONT 环境变量，使用支持中文的字体
-            String font = findFont(resolverDir);
+            // ICPC_FONT：必须是字体<b>族名</b>（java 字体名），不是文件路径。
+            // 传路径不生效 → 中文渲染成方框（2026-10-04 实测）。
+            String font = resolveFont();
             if (font != null) {
                 pb.environment().put("ICPC_FONT", font);
-                System.out.println("[Resolver] 使用字体: " + font);
+                System.out.println("[Resolver] 使用字体族: " + font);
+            } else {
+                System.out.println("[Resolver] 未找到可用中文字体，中文队名可能显示为方框");
+            }
+
+            // ICPC_TOOLS_IP：绕过 NetworkUtil.getLocalAddress() 对 google.com:80 的
+            // 无超时 connect 探测。该探测在受限网络下会让启动挂起约 2 分钟。
+            // 取值：外部已设 > 本机首个非回环 IPv4。
+            if (isBlankEnv("ICPC_TOOLS_IP")) {
+                String localIp = detectLocalIpv4();
+                if (localIp != null) {
+                    pb.environment().put("ICPC_TOOLS_IP", localIp);
+                    System.out.println("[Resolver] 设置 ICPC_TOOLS_IP=" + localIp
+                            + "（避免 google.com 探测超时）");
+                }
             }
 
             Set<Path> existingResolverLogs = snapshotResolverLogs(resolverDir);
@@ -853,22 +925,96 @@ public class ResolverService {
 
     // ==================== 私有辅助 ====================
 
-    /** 查找中文字体候选 — 对应启动流程中的 font_candidates */
-    private String findFont(Path resolverDir) {
-        // 优先使用 Resolver 自带字体，其次 data/fonts，最后系统字体
-        List<Path> candidates = List.of(
-                resolverDir.resolve("fonts").resolve("msyh.ttc"),
-                resolverDir.resolve("fonts").resolve("NotoSansSC-Regular.ttf"),
-                props.dataDirPath().resolve("fonts").resolve("NotoSansSC-Regular.ttf"),
-                Paths.get("C:\\Windows\\Fonts\\msyh.ttc"),
-                Paths.get("C:\\Windows\\Fonts\\simsun.ttc"));
-        for (Path p : candidates) {
-            if (Files.isRegularFile(p)) {
-                return p.toString();
+    /** 环境变量是否未设置或空白 */
+    private static boolean isBlankEnv(String name) {
+        String v = System.getenv(name);
+        return v == null || v.isBlank();
+    }
+
+    /**
+     * 探测本机首个非回环 IPv4 地址，供 ICPC_TOOLS_IP 使用。
+     * 只查网卡枚举（不发任何网络请求），因此瞬时返回、不会引入任何延迟。
+     * 找不到返回 null（此时 Resolver 会走它自己的 google.com 探测）。
+     */
+    private static String detectLocalIpv4() {
+        try {
+            Enumeration<java.net.NetworkInterface> nics = java.net.NetworkInterface.getNetworkInterfaces();
+            if (nics == null) {
+                return null;
+            }
+            while (nics.hasMoreElements()) {
+                java.net.NetworkInterface nic = nics.nextElement();
+                if (!nic.isUp() || nic.isLoopback()) {
+                    continue;
+                }
+                Enumeration<java.net.InetAddress> addrs = nic.getInetAddresses();
+                while (addrs.hasMoreElements()) {
+                    java.net.InetAddress addr = addrs.nextElement();
+                    if (addr instanceof java.net.Inet4Address && !addr.isLoopbackAddress()
+                            && !addr.isAnyLocalAddress()) {
+                        return addr.getHostAddress();
+                    }
+                }
+            }
+        } catch (Exception ignored) {
+            // 探测失败不阻断启动，Resolver 会自行尝试
+        }
+        return null;
+    }
+
+    /**
+     * 解析 ICPC_FONT 的取值 — 供 UI/配置页展示"当前会用哪个字体渲染"。
+     *
+     * <p><b>取值优先级</b>：外部已设 {@code ICPC_FONT} → 本机可用的中文字体族名 → null。
+     * 不再自动探测字体<b>文件</b>：ICPC_FONT 要的是字体族名（java 字体名），
+     * 传文件路径不会生效，中文会渲染成方框（2026-10-04 实测）。
+     */
+    public String resolveFont() {
+        String fromEnv = System.getenv("ICPC_FONT");
+        if (fromEnv != null && !fromEnv.isBlank()) {
+            return fromEnv;
+        }
+        for (String family : CJK_FONT_FAMILIES) {
+            if (isFontFamilyAvailable(family)) {
+                return family;
             }
         }
         return null;
     }
+
+    /**
+     * 探测字体族是否在本机可用。
+     * 用 AWT GraphicsEnvironment 查询（不依赖 fontconfig 命令，容器内同样有效）；
+     * headless 环境下该查询仍可工作，只是不涉及绘图。
+     */
+    private static boolean isFontFamilyAvailable(String family) {
+        try {
+            // 注意：返回的是 String[]，不是 List —— 不能用 .contains()
+            for (String name : java.awt.GraphicsEnvironment.getLocalGraphicsEnvironment()
+                    .getAvailableFontFamilyNames()) {
+                if (family.equalsIgnoreCase(name)) {
+                    return true;
+                }
+            }
+            return false;
+        } catch (Throwable t) {
+            // headless 或 AWT 不可用时无法探测，交由上层"不设 ICPC_FONT"处理
+            return false;
+        }
+    }
+
+    /**
+     * 本机常见中文字体族名候选（按优先级）。
+     * 覆盖 Windows / Linux(Desktop) / macOS 三类部署。
+     */
+    private static final List<String> CJK_FONT_FAMILIES = List.of(
+            "Microsoft YaHei",        // Windows 默认
+            "Noto Sans CJK SC",       // Ubuntu/Debian 桌面版
+            "Source Han Sans SC",     // Adobe / 部分发行版
+            "WenQuanYi Micro Hei",    // 老 Linux
+            "PingFang SC",            // macOS
+            "SimHei",                 // Windows 备选
+            "SimSun");                // Windows 备选
 
     /** 终止进程（destroy → 等 3 秒 → destroyForcibly）— 对应 Python terminate/kill 流程 */
     private static void terminateProcess(Process proc) {
