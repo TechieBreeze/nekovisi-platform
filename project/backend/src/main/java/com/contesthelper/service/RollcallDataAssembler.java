@@ -284,6 +284,25 @@ public class RollcallDataAssembler {
                     "name", firstNonBlank(str(t.get("display_name")), str(t.get("name")), tid),
                     "org", orgId == null ? "" : (orgs.containsKey(orgId) ? str(orgs.get(orgId).get("name")) : orgId),
                     "label", shortLabel(firstNonBlank(str(t.get("name")), str(t.get("display_name")), tid)),
+                    /* 队员名单：始终为空，这是**数据源的限制**而不是待补的 TODO。
+                       ICPC Contest API 的 `person` 是顶层事件，由 Contest Data
+                       导入（报名 CSV / 队伍管理）产生；本项目的 event feed 是
+                       EventFeedService 从 OJ scoreboard 反推的（见该类
+                       "EVENT 7: teams"，只取 name / display_name /
+                       organization_id），OJ 侧根本不导出队员名单。实测所有
+                       缓存 feed 的 person 事件数均为 0。
+
+                       本地库里也没有可映射的来源：contest_accounts 是 OJ
+                       **登录账号**（username/password），registrations 是
+                       报名表且没有 team_id 字段，group_room_mappings 只按
+                       group 映射房间。
+
+                       所以颁奖卡的 #awPeople 会是空的。要显示队员名，需要先
+                       有一条 person 事件的来源（导入 Contest Data，或在
+                       EventFeedService 里接 OJ 的队伍详情接口）。届时把它
+                       解析成字符串数组塞这里即可 —— 内核已按「每人一条、
+                       教练名以 (coach) 结尾」消费（见 resolverKernel.ts
+                       的 awPeople 渲染）。 */
                     "members", List.of()));
         }
 

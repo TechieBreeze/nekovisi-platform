@@ -111,14 +111,6 @@ const routes: RouteRecordRaw[] = [
     // 数据本身仍由后端 API 的鉴权决定。
     meta: { title: '滚榜播放', fullscreen: true },
   },
-  // 滚榜播放台开发探针：不需要后端数据，用内置假数据验证 ResolverBoard
-  // 内核的渲染与步进。
-  {
-    path: '/__probe/resolver',
-    name: 'probe-resolver',
-    component: () => import('@/views/ResolverProbeView.vue'),
-    meta: { title: '滚榜探针', public: true },
-  },
   // ── Phase 3 全屏页（独立于 AppShell，完整视口） ───────────────
   {
     path: '/tools/:toolId',

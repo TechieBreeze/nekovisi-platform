@@ -83,6 +83,20 @@ const selectedHasFreeze = computed(() => {
   return !!f && f.trim() !== '' && !/^0+(:0+)*$/.test(f.trim())
 })
 
+/**
+ * 播的是**数据源**，不是比赛下拉。选槽位 N 播的就是槽位 N 里存的那份数据，
+ * 它的封榜与否由后端随槽位元数据一起给回（`freeze_enabled`）—— 后端一直
+ * 在返回这个字段，前端之前从没读过，于是提示挂在了比赛下拉上：选一场
+ * 没封榜期的比赛、播一个有封榜的槽位时会谎报「不会有揭晓步骤」，反过来
+ * 该提示时一句没有。两种错都在实测里出现过。
+ */
+const sourceHasFreeze = computed<boolean | null>(() => {
+  if (dataSource.value === 'live') return selectedHasFreeze.value
+  const s = slots.value[Number(dataSource.value) - 1]
+  if (!s?.occupied) return null          // 空槽谈不上封榜，别提前下结论
+  return s.freeze_enabled
+})
+
 /* ── Select 组件的 modelValue 是 string，ref 里存的是 number/null ── */
 const contestIdStr = computed({
   get: () => (contestId.value == null ? '' : String(contestId.value)),
@@ -222,10 +236,15 @@ const canStart = computed(() => {
   return !!s?.occupied
 })
 
-/** 选槽位时自动把它记录的比赛补上（只在未选比赛时补，不覆盖用户的选择） */
-watch(dataSource, (ds) => {
+/**
+ * 选槽位时自动把它记录的比赛补上（只在未选比赛时补，不覆盖用户的选择）。
+ * 同时盯住 `slots`：槽位是异步 loadSlots() 回来的，只 watch dataSource 的话，
+ * 首次进入页面时 slots 还是空数组，回填永远不会发生，`contestId` 就一直是
+ * null。
+ */
+watch([dataSource, slots], ([ds, list]) => {
   if (ds === 'live') return
-  const s = slots.value[Number(ds) - 1]
+  const s = list[Number(ds) - 1]
   if (s?.occupied && s.contest_id != null && !contestId.value) {
     contestId.value = s.contest_id
   }
@@ -239,11 +258,16 @@ function openPlayer() {
     return
   }
   dataError.value = ''
+  // 兜底：watch 应该已经回填过了，但 contestId 为空时 URL 里的 contest=''
+  // 会让播放台在 live 模式下无从判断该拉哪场比赛（slot 模式下无碍）。
+  const effContest = contestId.value
+    ?? (dataSource.value !== 'live'
+      ? slots.value[Number(dataSource.value) - 1]?.contest_id
+      : null)
   const q = new URLSearchParams({
-    contest: contestId.value != null ? String(contestId.value) : '',
+    contest: effContest != null ? String(effContest) : '',
     // 'live' 或 '1'..'4' —— 播放台据此决定读槽位还是实时拉
     slot: dataSource.value,
-    view: view.value,
     awards: String(settings.value.giveAwards),
   })
   // noopener：播放台不需要反向操作设置页窗口
@@ -325,16 +349,16 @@ watch(pb, (s) => {
             :options="contestOptions"
             :placeholder="contestGroups.length ? '选择比赛…' : '没有可用的比赛'"
           />
-          <span
-            v-if="contestId && !selectedHasFreeze"
-            class="text-xs text-amber-600 dark:text-amber-400"
-          >
-            这场比赛没设封榜时长，滚榜只能扫榜、不会有揭晓步骤
-          </span>
         </div>
         <div class="flex flex-col gap-1.5">
           <span class="text-sm text-muted-foreground">滚榜数据</span>
           <Select v-model="slotStr" :options="slotOptions" placeholder="选择数据源…" />
+          <span
+            v-if="sourceHasFreeze === false"
+            class="text-xs text-amber-600 dark:text-amber-400"
+          >
+            这份数据没设封榜时长，滚榜只能扫榜、不会有揭晓步骤
+          </span>
         </div>
       </div>
 

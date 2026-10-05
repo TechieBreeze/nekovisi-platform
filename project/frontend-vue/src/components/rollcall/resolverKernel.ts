@@ -1231,9 +1231,13 @@ export function mountResolverKernel(
     q('awRegion').textContent = REGION_NAMES[t.org] || t.org;
     q('awMeta').style.fontSize = (inch*0.26) + 'px';
 
-    // contestants: the person feed, coach last and visually de-emphasised
+    // contestants: the person feed, coach last and visually de-emphasised.
+    // The array is always empty with the current data source (the event feed
+    // carries no `person` events — see RollcallDataAssembler's `members`
+    // note), so hide the block rather than leave its .9em top margin behind.
     const ppl = q('awPeople');
     const members = t.members || [];
+    ppl.style.display = members.length ? '' : 'none';
     ppl.innerHTML = members.map(m => {
       const coach = /\(coach\)/i.test(m);
       const nm = m.replace(/\s*\([^)]*\)\s*$/, '');
