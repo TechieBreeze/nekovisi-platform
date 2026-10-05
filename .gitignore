@@ -69,3 +69,8 @@ project/data/tools/
 project/backend.jar
 project/backend/target/
 *.jar
+
+# 滚榜内核测试的生成物（由 scripts/prepare-kernel-test.sh 产出）
+docs/设计/2026-10-04-本地化滚榜与颁奖缓存区/scripts/resolverKernel.cjs
+docs/设计/2026-10-04-本地化滚榜与颁奖缓存区/scripts/resolverBody.html
+docs/设计/2026-10-04-本地化滚榜与颁奖缓存区/scripts/slot1.json

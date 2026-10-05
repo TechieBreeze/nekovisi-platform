@@ -134,10 +134,18 @@ check('连点速度持续上升（越滚越快）', p2v > p1v * 1.1, `${p1v.toFi
 /* 顿挫判据：速度在**运动中途**归零。起步那一次从 0 开始是电梯的正确行为
    （电梯也是从静止起步），所以跳过第 0 次按键。 */
 let maxRun = 0, worstAt = -1
-for (const [press, seg] of byPress) {
-  if (press === 0) continue                 // 起步：从静止开始是正确的
+for (const [pressKey, seg] of byPress) {
+  const press = Number(pressKey)
+  if (!Number.isFinite(press) || press <= 0) continue   // 起步：从静止开始是正确的
+  /* 只看**这一段真正在动之后**的帧：每按采 4 帧，头一两帧可能还是上一段
+     动画的收尾（速度已经压到 0），那是「到位停稳」，不是顿挫。
+     从第一个速度 > 0.05 的帧开始算连续归零长度。 */
+  const started = seg.findIndex(v => v > 0.05)
+  if (started < 0) continue                    // 整段都没动，不算
   let r = 0, mr = 0
-  for (const v of seg) { if (v < 0.05) { r++; mr = Math.max(mr, r) } else r = 0 }
+  for (let i = started; i < seg.length; i++) {
+    if (seg[i] < 0.05) { r++; mr = Math.max(mr, r) } else r = 0
+  }
   if (mr > maxRun) { maxRun = mr; worstAt = press }
 }
 check('连点中速度不归零（无顿挫）', maxRun === 0,

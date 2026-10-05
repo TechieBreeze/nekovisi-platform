@@ -11,6 +11,8 @@ export interface ResolverKernelState {
   view: string
   auto: boolean
   speed: number
+  /** 镜头当前聚焦的队/题（null = 还没开始）。回归脚本靠它判断焦点。 */
+  cur: { team: string; problem: string } | null
 }
 
 export interface ResolverPlanStep {
@@ -35,7 +37,10 @@ export interface ResolverKernel {
   getPlan(): ResolverPlanStep[]
   /** 调试信息：当前名次表 + 规则自检结果 */
   getDebug(): {
-    order: Array<{ rank: number; id: string; solved: number; penalty: number }>
+    order: Array<{ rank: number; id: string; solved: number; penalty: number; lastSolve: number }>
+    /** plan 末尾自检发现的漏揭晓数量（正常必须为 0） */
+    planRevealGap: number
+    planRevealMissing: string[]
     violation: null | { at: number; prev: unknown; cur: unknown }
     step: number
     planLength: number

@@ -42,6 +42,7 @@ python3 make-big-feed.py > /tmp/big-feed.ndjson
 | `verify-elevator.mjs` | 电梯式移动：速度在目标切换时连续、越滚越快、到位前减速停稳 |
 | `verify-reveal-complete.mjs` | 每条待揭晓都有 reveal step（无蓝格子残留）、名次无错序、无瞬移 |
 | `verify-autoplay.mjs` | 自动播放节奏：不是 60 步/秒瞬放，speed 档位等比缩放停顿 |
+| `verify-step-semantics.mjs` | 四条步进语义（见下）—— 6/6 |
 | `verify-fastclick.mjs` | 快速连点后镜头能收敛、行精确排开 |
 | `verify-40teams.mjs` | 40 队数据能从槽位加载并播放、跨标签页同步 |
 | `verify-menu-entry.mjs` | 侧边栏「功能 → 滚榜」入口、设置页可点 |
@@ -70,3 +71,36 @@ window.__resolver.order()     // 当前名次顺序
 
 测速度曲线直接读 `scrollVel`（行/秒），别用帧差分 —— 40ms 采样在 30fps 下会
 混入锯齿，测不出真实曲线。
+
+## 内核步进语义（改 plan 用这个）
+
+`verify-step-semantics.mjs` 在 Node（jsdom）里**直接 mount 生产内核**跑滚榜计划，
+不经过浏览器。改一次 `plan()` 迭代周期 1~2 秒，而不是 build + docker cp 一轮
+（~3 分钟），出错时还能看到「哪一行、哪支队」的明细而不只是一个结果数字。
+
+```bash
+./prepare-kernel-test.sh        # 编译内核 + 导出 body 骨架 + 拉槽位数据
+node verify-step-semantics.mjs
+```
+
+输入产物（`resolverKernel.cjs` / `resolverBody.html` / `slot1.json`）是生成的，
+已 gitignore。跑之前先 `npm install`（需要 `jsdom`）。
+
+它守的四条现场反馈：
+
+| 断言 | 对应反馈 |
+|---|---|
+| 名次变动后镜头让位（不追着同一支队反复扫） | ① 继续揭晓的是被挤下来的队 |
+| 队内按题号逐步揭晓（不一步跨队） | ② 揭晓完最后一条不立刻跳下一队 |
+| 一血与奖牌分两次停顿 | ③ 既有一血也有奖牌时 |
+| 有待揭晓的队都被揭晓 | ④ 名次变动后不跳过 |
+| plan 无漏揭晓 | 封榜后没 AC 的提交也必须揭晓 |
+| 有颁奖停顿 | 颁奖环节存在 |
+
+### 判据为什么不用「镜头焦点」
+
+镜头焦点 `S.cur` 是「教练正在念的那支队」，与「这一步揭晓了谁」在名次已经
+升到顶端的队上会分离（008 升到名次 3 时揭晓它，镜头却停在名次 10 那行）。
+早期版本从焦点反推语义，误报了 4 处。①②④ 改成**直接查 plan 的结构**，
+用与内核相同的排序规则模拟一遍 plan 逐步走，这才是官方的
+`run.team === teams[currentRow]` 不变量。

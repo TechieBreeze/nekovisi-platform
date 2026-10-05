@@ -51,7 +51,7 @@ export function mountResolverKernel(
         scrollVel: Math.round(S.scrollAnim.velocity * 100) / 100,
         focusedTeam: S.cur ? S.cur.team : null,
         /** plan 末尾兜底补了多少条漏揭晓（0 = 正常，非 0 说明内层循环有漏） */
-        planRevealGap, planRevealMissing,
+        planRevealGap, planRevealMissing, planDiag,
       }
     },
     /** 每支队伍的动画位置与目标：gap=|xTarget-value| 就是"跟不上"的量 */
@@ -84,6 +84,9 @@ export function mountResolverKernel(
   }
   const getState = (): ResolverKernelState => ({
     step: S.step, total: S.total, view: S.view, auto: S.auto, speed: S.speed,
+    /* cur = 镜头当前聚焦的队/题。回归脚本要靠它判断「这一秒在念哪支队」，
+       没有它就只能看到名次变化，看不出焦点有没有跟着队伍跑。 */
+    cur: S.cur ? { team: S.cur.team, problem: S.cur.problem } : null,
   })
 
 
@@ -474,13 +477,18 @@ export function mountResolverKernel(
      so the disc carries a tinted monogram). NOT used on the scoreboard rows. */
   const hue = id => [...id].reduce((h,c)=>(h*31+c.charCodeAt(0))>>>0,7) % 360;
 
+    /* lastSolve = 最后一次 AC 的比赛时间（官方 Standing.lastSolution），
+     是排序的第三级 tiebreak，0 解时为 -1。 */
   function standing(id){
-    let solved = 0, penalty = 0;
+    let solved = 0, penalty = 0, lastSolve = -1;
     for (const p of D.problems){
       const r = S.results[id][p];
-      if (r && r.status === 'SOLVED'){ solved++; penalty += r.time + 20*(r.attempts-1); }
+      if (r && r.status === 'SOLVED'){
+        solved++; penalty += r.time + 20*(r.attempts-1);
+        if (r.time > lastSolve) lastSolve = r.time;
+      }
     }
-    return {solved, penalty};
+    return {solved, penalty, lastSolve};
   }
   /** 只重排名次。**不动 animator** ——
    *  动画目标是 applyUpTo() 的职责（它在推演完所有 step 后统一处理）。
@@ -488,12 +496,21 @@ export function mountResolverKernel(
    *  setTarget → 动画被反复重启（t 归零），队伍卡在半路永远到不了位
    *  （实测 20 队第 9 步：6 支队 value 停在 12~17，xTarget 正确）。
    *  官方 ResolverLogic 同样只更新 order，动画由 ScrollStep 驱动。 */
+  /* 稳定排序：同解题数同罚时时保持原有相对顺序（官方 getOrderedTeams 的语义）。
+     ★ 不能加队名 tiebreak —— 那会凭空"重排"同分队伍，让 plan 推演的行号
+     锚点和画面实际顺序对不上（实测 40 队只揭晓 1 条）。
+     V8 的 sort 是稳定的，只按两项比较即等价于"保持原序"。 */
+  /* 与 plan() 里的 cmp() 必须**逐字一致** —— 画面顺序和推演顺序一旦不同，
+     currentRow 行号锚点就对不上 getNextResolve()，40 队只揭晓 19 条。
+     官方 Ranking.sort() 的比较链：解题数降 → 罚时升 → 最后 AC 升 → 队名。 */
   function recomputeOrder(){
-    S.order = [...D.teams.map(t=>t.id)].sort((a,b)=>{
-      const x = standing(a), y = standing(b);
-      return y.solved - x.solved || x.penalty - y.penalty
-          || TEAMS.get(a).name.localeCompare(TEAMS.get(b).name);
-    });
+    /* 与 plan() 的 reorder() 必须**逐字一致**（解题数降 → 罚时升 → 最后 AC 升）。
+       画面顺序和推演顺序一旦不同，currentRow 行号锚点就对不上
+       getNextResolve()，40 队只揭晓 1 条。不加队名 tiebreak。 */
+    S.order.sort((a, b) => {
+      const x = standing(a), y = standing(b)
+      return (y.solved - x.solved) || (x.penalty - y.penalty) || (x.lastSolve - y.lastSolve)
+    })
   }
 
   /* =================================================================
@@ -703,160 +720,212 @@ export function mountResolverKernel(
   let planRevealGap = 0
   /** 漏揭晓的具体条目（诊断用，正常为空） */
   let planRevealMissing: string[] = []
+  /** plan 结构诊断（开发期） */
+  let planDiag: any = null
 
+  /* 步进语义严格照官方 ResolverLogic.resolveEverything()：锚点是**行号**
+     不是队伍。每一步 row 记录「当前这一行（第几行）站的是哪支队」，因为
+     队往上爬之后同一个行号会换成被挤下来的另一支 —— 这正是「被挤下来的队
+     接着被揭晓」这个观感的来源。 */
   type Step =
     | { k: 'reveal'; team: string; problem: string; solved: boolean }
     | { k: 'row'; team: string }
-    | { k: 'award'; team: string }
+    | { k: 'award'; team: string; why: 'first' | 'medal' | 'both' }
+
+  /** 每步附带的行号与语义标记（不入 Step 联合类型，避免消费端到处判空） */
+  type StepMeta = { row: number; fts?: boolean }
 
   const key = (team: string, problem: string) => team + '\u0000' + problem
 
-  /** pending 队列 → 每条待揭晓提交的最终对错 */
-  const pendingSolved = new Map<string, boolean>(
-    D.pending.map(p => [key(p.team, p.problem), p.solved]))
+  /* pending 队列 → 每格待揭晓的最终对错。
+     ★ 同一题在冻结期可能交多次（队 035 的 F 题 attempts 1/4），后端把它们
+     合并成格子的最终态。判「最终是否 AC」要取**任一 solved**，不是取最后一条 ——
+     队 035 的 F 交过 4 次，其中一次 AC，最终态就是 SOLVED。
+     D.pending 顺序不保证 AC 在后，所以用 some() 而不是后者覆盖。 */
+  const pendingSolved = new Map<string, boolean>()
+  for (const p of D.pending) {
+    const k = key(p.team, p.problem)
+    pendingSolved.set(k, (pendingSolved.get(k) === true) || p.solved === true)
+  }
 
   /**
    * 预生成滚榜计划。严格按官方 getNextResolve 的双层循环推演。
    * 用独立模拟态，不污染真实状态。
    */
+  /**
+   * 预生成滚榜计划 —— 官方 ResolverLogic.resolveEverything() 的直译。
+   *
+   * ★ 锚点是**行号**（currentRow），不是队伍。
+   *
+   * 官方的 getNextResolve() 每次都从榜尾重扫所有队，返回榜尾第一个还有
+   * 待揭晓格的队；主循环 while (currentRow >= 0) 里的内层条件是
+   *     runInfo.team == team && contest.getOrderOf(team) == currentRow
+   * 也就是说：**只有当「榜尾下一条待揭晓」恰好属于本行这支队、且它还没被
+   * 挤下去，才继续揭晓**。一旦本队往上爬（orderOf 变了）或榜尾换成别人，
+   * 就让出当前行，镜头去 currentRow - 1 —— 那行上站着的是被挤下来的队。
+   *
+   * 这就是四条现场反馈的共同根因。之前的实现按「队伍」推进（rowed 集合），
+   * 队往上爬后镜头还跟着它往上跑，于是：跟着上去揭晓完再回头、把队跳过了、
+   * 挤下来的队再也没被揭晓。
+   */
   function plan(giveAwards: boolean): Step[] {
     const out: Step[] = []
-    const sim = JSON.parse(JSON.stringify(S.results)) as typeof S.results
-    const order = [...S.order]
+    /* 起点：封榜那一刻的状态。D.results 是封榜时的格位（含 PENDING），
+       D.initialOrder 是封榜时的名次。都用副本，绝不碰 S。 */
+    const sim = JSON.parse(JSON.stringify(D.results)) as typeof S.results
+    const order = [...D.initialOrder]
 
     const score = (id: string) => {
-      let n = 0, pen = 0
+      let n = 0, pen = 0, last = -1
       for (const p of D.problems) {
         const r = sim[id][p]
-        if (r && r.status === 'SOLVED') { n++; pen += r.time + 20 * (r.attempts - 1) }
+        if (r && r.status === 'SOLVED') {
+          n++
+          pen += r.time + 20 * (r.attempts - 1)
+          if (r.time > last) last = r.time
+        }
       }
-      return { n, pen }
+      return { n, pen, last }
     }
-    const rankOf = (id: string) => order.indexOf(id)
-    /* 「该题要不要揭晓」必须看**初始数据有没有待揭晓记录**，而不是看
-       sim 里的 status === 'PENDING'。
-
-       原因：同一题在冻结期可能交了多次（例：队 035 的 F 题 attempts 1/4
-       两次），后端把多次提交合并成格子的**最终**态（FAILED），于是
-       sim[id][p].status 是 'FAILED' 而非 'PENDING' —— 按 status 判就会
-       永远扫不到这一格，滚完仍有蓝格子没揭晓（现场症状）。
-       pendingSolved 是从 D.pending 建的、每队每题一条，与后端的 pending
-       队列一一对应，才是权威判据。 */
-    /** 本次 plan 里该格是否还有待揭晓（同一题多次冻结期提交只揭晓一次） */
-    const stillUnrevealed = new Set<string>(pendingSolved.keys())
-    const isPending = (id: string, p: string) => stillUnrevealed.has(key(id, p))
-
-    /**
-     * 官方 getNextResolve() 的直译：**队内按题号顺序**取第一个 PENDING。
-     *
-     * 官方原函数是「榜尾→榜首 扫所有队，队内再按题号」，返回全局下一条。
-     * 我们按「队」推进（见下方 rowed 说明），每轮只为当前这支队取下一条，
-     * 语义等价但省掉了每轮重扫全表。
-     */
-    const nextIn = (team: string): { team: string; problem: string } | null => {
-      for (const p of D.problems) if (isPending(team, p)) return { team, problem: p }
-      return null
-    }
-
+    /* 官方 Ranking：解题数降 → 罚时升 → 最后 AC 升。
+       ★ 解题数必须降序。不加队名 tiebreak：同分队保持封榜时的相对顺序。 */
     const reorder = () => {
       order.sort((a, b) => {
         const x = score(a), y = score(b)
-        return y.n - x.n || x.pen - y.pen ||
-               (TEAMS.get(a)?.name || '').localeCompare(TEAMS.get(b)?.name || '')
+        return (y.n - x.n) || (x.pen - y.pen) || (x.last - y.last)
       })
+    }
+    const rankOf = (id: string) => order.indexOf(id)
+
+    /* 「这格要不要揭晓」看初始 pending 队列，不看 sim 里的 status ——
+       同一题冻结期可能交多次，后端合并成格子的最终态，按 status 判会漏。 */
+    const stillUnrevealed = new Set<string>(pendingSolved.keys())
+    const isPending = (id: string, p: string) => stillUnrevealed.has(key(id, p))
+
+    /* 官方 getNextResolve()：从榜尾往上扫，返回第一个还有待揭晓格的队，
+       队内取题号最小的。不划名次边界 —— 靠 order[currentRow] === run.team
+       这个匹配来保证「这一行揭得到的才揭」。 */
+    const nextFromBottom = (): { team: string; problem: string } | null => {
+      for (let i = order.length - 1; i >= 0; i--) {
+        const t = order[i]
+        for (const p of D.problems) if (isPending(t, p)) return { team: t, problem: p }
+      }
+      return null
     }
 
     const ftsGiven = new Set<string>(D.firstToSolve ? Object.keys(D.firstToSolve) : [])
     const awarded = new Set<string>()
-    const rowed = new Set<string>()     // 已经扫过的队伍
+    const ftsAwarded = new Set<string>()
 
-    /* 官方是 for (currentRow = len-1; currentRow >= 0; currentRow--) 走**行号**，
-       队往上爬后行号对应的队会变，于是同支队被扫两次、另一支被挤到已走过的
-       行下面而永不出现（实测 20 队只覆盖 14 支）。
-
-       这里改成按**队伍**推进：每一轮取「当前榜尾还没扫过的队」——
-         · 覆盖完整：每支队恰好一次，零解题的队同样有 row step
-         · 顺序一致：仍是自榜尾往榜首（nextResolve 也是这个方向）
-         · 队往上爬不影响推进 —— 锚点是「还没扫过的队」而不是「第几行」
-    */
-    const nextUnrowedFromBottom = (): string | null => {
-      for (let i = order.length - 1; i >= 0; i--) {
-        if (!rowed.has(order[i])) return order[i]
-      }
-      return null
-    }
-
-    let team = nextUnrowedFromBottom()
+    let run = nextFromBottom()
+    let currentRow = order.length - 1
     let guard = 0
-    while (team != null && guard++ < 10000) {
-      // ★ 每一支队都被镜头扫到并停留（官方 ScrollStep + TeamSelectionStep）
-      rowed.add(team)
-      out.push({ k: 'row', team })
 
-      // 官方内层条件：run 属于本队，且本队还停在这一行（没往上爬）。
-      // nextResolve() 永远从榜尾取，所以 run.team === team 时它就是当前队
-      // 下一条要揭晓的提交；揭晓后若本队往上爬，本轮就结束（官方
-      // `orderOf(team) == currentRow` 的等价条件）。
-      let inner = 0
-      let run = nextIn(team)
-      while (run != null && inner++ < 500) {
-        const r = sim[team][run.problem]
-        r.status = pendingSolved.get(key(team, run.problem)) ? 'SOLVED' : 'FAILED'
-        let isFts = false
-        if (r.status === 'SOLVED') {
-          let best = true
-          for (const other of D.teams) {
-            if (other.id === team) continue
-            const o = sim[other.id][run.problem]
-            if (o && o.status === 'SOLVED' && o.time < r.time) { best = false; break }
-          }
-          if (best && !ftsGiven.has(run.problem)) { isFts = true; ftsGiven.add(run.problem) }
-        }
-        out.push({ k: 'reveal', team, problem: run.problem,
-                   solved: r.status === 'SOLVED' })
-        stillUnrevealed.delete(key(team, run.problem))
-        if (giveAwards && isFts) out.push({ k: 'award', team })
+    /* 官方 ResolverLogic.resolveEverything() 的直译，结构逐字对齐：
+         while (currentRow >= 0) {
+           steps.add(ScrollStep(currentRow));
+           boolean doneWithRow = false;
+           while (!doneWithRow) {
+             team = teams[currentRow];                       // 本行此刻站着谁
+             if (run == null || !run.team.equals(team)) doneWithRow = true;
+             else {
+               while (run != null && run.team.equals(team)
+                      && contest.getOrderOf(team) == currentRow) {
+                 resolveOneSubmission(run); run = getNextResolve();
+               }
+               doneWithRow = contest.getOrderOf(team) == currentRow
+                       && (run == null || !run.team.equals(team));
+             }
+           }
+           ... awards ...
+           currentRow--;
+         }
 
+       三个必须照搬的点，缺一个就漏揭晓（40 队实测：缺 ① 只揭 19 条，
+       缺 ② 结果相同但结构错，缺 ③ 会一直重试）：
+         ① 每轮开头 reorder() + 重新取 teams[currentRow] —— 别的队揭晓后
+            可能挤占这一行，不重排就会拿旧值
+         ② 用 if/else 而不是 break —— break 会跳过 doneWithRow 的重新求值
+         ③ doneWithRow 在揭晓循环之后按**最新**的 rankOf(team) 再算一次 */
+    while (currentRow >= 0 && guard++ < 20000) {
+      let doneWithRow = false
+      let retry = 0
+      while (!doneWithRow && retry++ < 4000) {
         reorder()
-        if (giveAwards && !isFts) {
-          const st = score(team)
-          const stillPending = D.problems.some(p => isPending(team, p))
-          if (!stillPending && !awarded.has(team) && st.n > 0 && rankOf(team) < 12) {
-            awarded.add(team)
-            out.push({ k: 'award', team })
-          }
-        }
-        /* 官方这里有 `if (orderOf(team) != currentRow) break` —— 本队一旦
-           往上爬就让出当前行，镜头转去下一支。
-           照搬会导致**漏揭晓**：该队可能还剩别的 PENDING，而它已经 rowed，
-           不会再被扫到，那些格永远停在 PENDING（现场表现是"滚完了还有一堆
-           蓝格子没揭晓"）。
+        const here = order[currentRow]
+        out.push({ k: 'row', team: here })
 
-           所以这里只在「本队还有 pending 没揭晓」时继续；一旦揭晓干净就
-           按官方语义让出当前行。顺序仍是从榜尾往榜首、队内按题号。 */
-        run = nextIn(team)
-        if (run == null) break
+        if (run == null || run.team !== here) {
+          doneWithRow = true
+        } else {
+          const team = here
+          let inner = 0
+          while (run != null && run.team === team && rankOf(team) === currentRow && inner++ < 600) {
+            const r = sim[team][run.problem]
+            r.status = pendingSolved.get(key(team, run.problem)) ? 'SOLVED' : 'FAILED'
+
+            /* 首杀：揭晓**之后**才判。揭晓前这格是 PENDING，别的队可能已
+               SOLVED 但更晚 —— 不揭晓就无法比较。 */
+            let isFts = false
+            if (r.status === 'SOLVED') {
+              let best = true
+              for (const other of D.teams) {
+                if (other.id === team) continue
+                const o = sim[other.id][run.problem]
+                if (o && o.status === 'SOLVED' && o.time < r.time) { best = false; break }
+              }
+              if (best && !ftsGiven.has(run.problem)) { isFts = true; ftsGiven.add(run.problem) }
+            }
+
+            out.push({ k: 'reveal', team, problem: run.problem, solved: r.status === 'SOLVED' })
+            stillUnrevealed.delete(key(team, run.problem))
+
+            reorder()
+            /* 颁奖在揭晓之后判（那时才拿到正确名次）。
+               一血和奖牌是**两次独立停顿**，即使同一支队两样都有。 */
+            const st = score(team)
+            const rank = rankOf(team)
+            const stillPending = D.problems.some(p => isPending(team, p))
+            if (giveAwards && !stillPending) {
+              const getsMedal = st.n > 0 && rank < 12
+              if (isFts && !ftsAwarded.has(team)) {
+                ftsAwarded.add(team)
+                out.push({ k: 'award', team, why: 'first' })
+              }
+              if (getsMedal && !awarded.has(team)) {
+                awarded.add(team)
+                out.push({ k: 'award', team, why: 'medal' })
+              }
+            }
+            run = nextFromBottom()
+          }
+          /* 官方原句（注意是 && 不是 ||）：
+               doneWithRow = orderOf(team) == currentRow
+                          && (run == null || !run.team.equals(team));
+             写成 || 就反了：本队上爬导致 rankOf != currentRow 时，
+             || 会判成「已完成」直接退出这一行；而官方的 && 判成「还没完成」，
+             继续 while 重试 —— 重新取 teams[currentRow]，此时那行站着的是
+             被挤下来的队，于是接着揭晓它。
+             这正是现场要的「被挤下来的队接着揭晓，不跳过、不回头」。
+             写成 || 的实测后果：40 队只揭晓 19 条、剩 21 条永远停在蓝格。 */
+          doneWithRow = rankOf(team) === currentRow && (run == null || run.team !== team)
+        }
       }
-      team = nextUnrowedFromBottom()
+      currentRow--
     }
-    if (guard >= 10000) {
-      // 防御：正常路径下不会到这里（rowed 覆盖全部队伍）。真出现时在末尾
-      // 补齐，但不打乱既有顺序。
-      for (const t2 of D.teams) if (!rowed.has(t2.id)) out.push({ k: 'row', team: t2.id })
+
+    if (guard >= 20000) {
+      for (const t2 of D.teams) {
+        if (!out.some(s => s.k === 'row' && s.team === t2.id)) out.push({ k: 'row', team: t2.id })
+      }
     }
 
     /* ── 自检：每条待揭晓提交都必须有对应的 reveal step ──
-       曾经的 bug：内层循环「本队一旦往上爬就让出当前行」，但该队可能还剩
-       别的 PENDING 没揭晓；而它已经 rowed，不会再被扫到 —— 那些格就永远
-       停在 PENDING 态。现场表现是「滚完了但还有很多蓝格子没揭晓」。
-       这里主动查一遍并兜底补齐，不指望等截图才发现。 */
+       漏揭晓的格子会永远停在蓝态，而「滚完了还有蓝格子」在画面上很难一眼
+       看出是漏了还是本来就该蓝。这里主动查一遍。 */
     const revealed = new Set(out.filter(s => s.k === 'reveal')
       .map(s => key(s.team, s.problem)))
     const missingReveals: Step[] = []
-    /* 判据要用**初始数据**，不能用 sim：内层循环已经把 sim 里该格的
-       PENDING 改写成了 SOLVED/FAILED，用 sim 判会漏掉绝大多数（实测
-       兜底数只报 1，实际漏的是别处）。pendingSolved 才是权威集合 ——
-       它在 plan() 开始前由 D.results 算出，覆盖全部待揭晓格。 */
     for (const t2 of D.teams) {
       for (const pr of D.problems) {
         if (!pendingSolved.has(key(t2.id, pr))) continue
@@ -871,15 +940,16 @@ export function mountResolverKernel(
     if (missingReveals.length) {
       planRevealGap = missingReveals.length
       planRevealMissing = missingReveals.map(s => `${s.team}/${s.problem}${s.solved ? '+AC' : ''}`)
-      // 兜底：按队伍聚在一起插到末尾，教练至少能念到
-      const byTeam = new Map<string, Step[]>()
-      for (const s of missingReveals) {
-        if (!byTeam.has(s.team)) byTeam.set(s.team, [])
-        byTeam.get(s.team)!.push(s)
-      }
-      for (const [, list] of byTeam) {
-        for (const s of list) out.push(s)
-      }
+      for (const s of missingReveals) out.push(s)
+    }
+
+    planDiag = {
+      totalSteps: out.length,
+      rows: out.filter(s => s.k === 'row').length,
+      reveals: out.filter(s => s.k === 'reveal').length,
+      awards: out.filter(s => s.k === 'award').length,
+      pendingKeys: pendingSolved.size,
+      stillLeft: stillUnrevealed.size,
     }
     return out
   }
@@ -891,15 +961,8 @@ export function mountResolverKernel(
    *           'jump' = 瞬移（begin / 切比赛 / giveAwards 重算时用）。
    */
   function applyUpTo(n: number, steps: Step[], mode: 'step' | 'jump' = 'step') {
-    S.results = JSON.parse(JSON.stringify(D.results))
-    S.queue.forEach(q => { q.done = false })
-    S.ftsGiven = new Set(D.firstToSolve ? Object.keys(D.firstToSolve) : [])
-    S.awarded = new Set()
-    S.order = [...D.teams.map(t => t.id)].sort((a, b) => {
-      const x = standing(a), y = standing(b)
-      return y.solved - x.solved || x.penalty - y.penalty ||
-             (TEAMS.get(a)?.name || '').localeCompare(TEAMS.get(b)?.name || '')
-    })
+    /* 从封榜状态起推（复用 begin 的重置，避免两处逻辑漂移） */
+    resetToFrozen()
     /* 注意：animator 的目标名次必须在下面推演**之后**再 jump。
        放前面的话它拿到的是 step 0 的名次，而 recomputeOrder() 已经把 S.order
        改到第 n 步的名次了 —— 帧循环按当前名次写 rank 文本和 z-index，
@@ -993,10 +1056,18 @@ export function mountResolverKernel(
     const s = S.plan[S.step]
     applyUpTo(S.step + 1, S.plan)
     if (s.k === 'reveal') flash(s.team, s.problem)
-    // 揭晓后若紧跟颁奖 step，就弹颁奖卡
-    if (s.k === 'award') { showAwardFor(s.team); return }
+    /* 颁奖停顿：pop 一张卡 → 用户/自动模式再按一次才继续。
+       why 决定卡面内容：'first' 只报一血，'medal' 只报奖牌，
+       'both' 也要分**两次**停顿（现场反馈第 4 条：既有一血也有奖牌时不能
+       一次带过，教练要先念一血再念奖牌）。 */
+    const popAward = (st: Step) => {
+      if (st.k !== 'award') return false
+      showAwardFor(st.team, st.why)
+      return true
+    }
+    if (popAward(s)) return
     const nx = S.plan[S.step]
-    if (nx && nx.k === 'award') { showAwardFor(nx.team); return }
+    if (nx && popAward(nx)) return
     if (S.step >= S.plan.length) say('All submissions resolved')
   }
 
@@ -1014,13 +1085,27 @@ export function mountResolverKernel(
     say(on ? 'Awards on' : 'Awards off')
   }
 
-  function showAwardFor(team: string) {
+  /* why 决定这一张卡只念什么：
+       'first' 一血      —— 卡上不放奖牌，避免和下一张重复
+       'medal' 奖牌      —— 一血已经在上一张念过了
+       'both'  兜底      —— 理论上 plan() 已拆成两张，这里防一手 */
+  function showAwardFor(team: string, why: 'first' | 'medal' | 'both' = 'medal') {
     const rank = S.order.indexOf(team)
     const st = standing(team)
-    const cites = citationsFor(team, rank)
-    if (!cites.length) cites.push({ kind: 'medal', text: 'Final Standing' })
+    const medal = rank < 4 ? 'gold' : rank < 8 ? 'silver' : 'bronze'
+    /* citationsFor 会同时给一血和奖牌；这里按 why 拆开，
+       让一血和奖牌各自成为**一次独立停顿**（现场反馈第 4 条）。 */
+    const all = citationsFor(team, rank)
+    const ftsC = all.filter(c => c.kind === 'fts')
+    const rest = all.filter(c => c.kind !== 'fts')
+    let cites = why === 'first' ? ftsC : why === 'medal' ? rest : all
+    if (!cites.length) {
+      cites = why === 'first'
+        ? [{ kind: 'fts', text: 'First to Solve' }]
+        : [{ kind: 'medal', text: 'Final Standing' }]
+    }
     awardQ.push({ id: team, rank, solved: st.solved, penalty: st.penalty,
-                  medal: rank < 4 ? 'gold' : rank < 8 ? 'silver' : 'bronze', cites })
+                  medal, cites })
     showNextAward()
   }
 
@@ -1032,12 +1117,37 @@ export function mountResolverKernel(
 
   function begin() {
     setAuto(false)
+    /* ★ 关键：plan 必须在**封榜时的原始状态**上推演。
+       S.results / S.order 是「上一次播放残留」—— 如果已经滚到过结尾，
+       所有待揭晓格都变成了 SOLVED/FAILED，plan() 里的 sim 就再也找不到
+       PENDING，于是整份 plan 退化成 40 个 row step（一个都不揭晓）。
+       这就是「第二次点开始就全是空滚、而且漏揭晓」的根因。
+       官方 resolveEverything 每次都从 finalContest 的初始状态出发。 */
+    resetToFrozen()
     S.plan = plan(opts.giveAwards !== false)   // 每次 begin 都重算
     S.total = S.plan.length
     awardQ.length = 0
     applyUpTo(0, S.plan, 'jump')       // 回到开头 = 瞬移
     setView('board')
     say('Scoreboard frozen — ' + S.plan.length + ' steps')
+  }
+
+  /* 回到「封榜那一刻」的可视状态。
+     ★ 名次用 **D.initialOrder**（后端在封榜时算好并随快照存下来的顺序），
+       不用 recomputeOrder() 重算。
+       原因：同解题数同罚时的队伍，先后取决于它们**封榜那一刻**已经在榜上的
+       位置。重算会把这类队伍按 (解题数, 罚时) 重新分桶，而 V8 的 sort 虽然
+       稳定，输入数组的原始顺序却是 D.teams 的声明顺序 —— 与封榜顺序不同。
+       实测榜尾两支 0 解队（019 / 030）就这样被调换，于是行号锚点与
+       getNextResolve() 返回的队错位，40 队只揭晓 1 条。
+
+       这是官方 getOrderedTeams() 语义的直译：初始顺序是给定的，不是算出来的。 */
+  function resetToFrozen() {
+    S.results = JSON.parse(JSON.stringify(D.results))
+    S.queue.forEach(q => { q.done = false })
+    S.ftsGiven = new Set(D.firstToSolve ? Object.keys(D.firstToSolve) : [])
+    S.awarded = new Set()
+    S.order = [...D.initialOrder]
   }
 
   /**
@@ -1555,6 +1665,8 @@ export function mountResolverKernel(
       order: S.order.map((id, i) => ({ rank: i + 1, id, ...standing(id) })),
       violation: orderViolation,
       planRevealGap,
+      planRevealMissing,
+      planDiag,
       step: S.step,
       planLength: S.plan.length,
       /* animator 快照：targetRank 是它要去的位置，value 是当前动画位置。
