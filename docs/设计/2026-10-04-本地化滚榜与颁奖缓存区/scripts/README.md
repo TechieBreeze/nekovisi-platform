@@ -24,16 +24,25 @@ export DJ_PASSWORD='<你的 DJ admin 密码>'
 
 ## 槽位
 
-多数脚本依赖**槽位 1 已有演示数据**（40 队 / 13 题 / 43 条待揭晓）。
+多数脚本依赖**槽位 1 已有演示数据**（校赛级：120 队 / 13 题 / 260 条待揭晓 /
+~1700 提交）。**532 步的完整回归要跑 15 分钟以上**（每步都要等动画到位），
+迭代时优先用 `verify-step-semantics.mjs`（jsdom 直跑内核，1~2 秒）。
 造数据：
 
 ```bash
-python3 make-big-feed.py > /tmp/big-feed.ndjson
-# 把 feed 放到容器的比赛缓存目录，再走官方端点入槽：
-#   sudo docker exec -i nekovisi-backend sh -c \
-#     'mkdir -p /app/data/<contestId>/resolver && cat > /app/data/<contestId>/resolver/last-good-event-feed.ndjson'
-#   POST /api/rollcall/snapshot-from-cache/<contestId>?slot=1&source=last_good&overwrite=true
+python3 make-big-feed.py --out /tmp/feed.ndjson          # 120 队校赛规模
+python3 make-big-feed.py --teams 200 --pending 400       # 更大
+python3 make-big-feed.py --problems 11                  # 11 题（A~K）
+
+# 灌进槽位（走正式端点，不新增写槽接口）
+sudo docker exec -i nekovisi-backend sh -c \
+  'mkdir -p /app/data/<contestId>/resolver && cat > /app/data/<contestId>/resolver/last-good-event-feed.ndjson' \
+  < /tmp/feed.ndjson
+curl -b cookies -X POST \
+  'http://127.0.0.1:8800/api/rollcall/snapshot-from-cache/<contestId>?slot=1&source=last_good&overwrite=true'
 ```
+
+固定 `--seed`（默认 20261004）→ 数据可复现。
 
 ## 脚本
 
@@ -54,7 +63,7 @@ python3 make-big-feed.py > /tmp/big-feed.ndjson
 | `verify-rollcall-semantics.mjs` | 完整榜单、失败 pending、罚时、首杀语义 |
 | `verify-standalone.mjs` | 单文件 demo（`file://` 双击可跑） |
 | `build-standalone-demo.py` | 用 esbuild 重新生成单文件 demo |
-| `make-big-feed.py` | 生成 40 队 / 709 提交的 ICPC event feed（固定随机种子） |
+| `make-big-feed.py` | 生成校赛级 event feed（默认 120 队 / ~1700 提交 / 260 条待揭晓）。参数：`--teams/--problems/--pending/--ac-ratio/--seed/--out` |
 
 `dj-*.mjs` 是 DOMjudge 建题流程探查脚本，完整操作说明见
 `docs/操作/2026-10-04-domjudge建题流程实测.md` 与 `domjudge-ops` skill。

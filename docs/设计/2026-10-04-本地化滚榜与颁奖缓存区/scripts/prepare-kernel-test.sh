@@ -8,9 +8,11 @@
 # 已在 .gitignore / 本地忽略，不进版本库。
 set -euo pipefail
 
+
 HERE="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO="$(cd "$HERE/../../../../.." && pwd)"
+REPO="$(cd "$HERE/../../../.." && pwd)"   # scripts → 滚榜目录 → 设计 → docs → 仓库根
 FRONTEND="$REPO/project/frontend-vue"
+[ -d "$FRONTEND" ] || { echo "找不到前端目录: $FRONTEND" >&2; exit 2; }
 CONTAINER="${CONTAINER:-nekovisi-backend}"
 SLOT="${SLOT:-1}"
 

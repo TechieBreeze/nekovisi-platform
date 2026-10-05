@@ -818,7 +818,7 @@ export function mountResolverKernel(
     const ftsAwarded = new Set<string>()
 
     let run = nextFromBottom()
-    let currentRow = order.length - 1
+    let currentRow = order.length - 1   // 每轮开头会重设成「榜尾待揭晓队所在行」
     let guard = 0
 
     /* 官方 ResolverLogic.resolveEverything() 的直译，结构逐字对齐：
@@ -847,7 +847,28 @@ export function mountResolverKernel(
             可能挤占这一行，不重排就会拿旧值
          ② 用 if/else 而不是 break —— break 会跳过 doneWithRow 的重新求值
          ③ doneWithRow 在揭晓循环之后按**最新**的 rankOf(team) 再算一次 */
-    while (currentRow >= 0 && guard++ < 20000) {
+    /* ★ 镜头行号不是死板的 currentRow--，而是**跟着「榜尾第一个还有待揭晓
+       提交的行」走**。
+
+       官方用 `currentRow--` 单调递减，成立的前提是「每支队只有一两格待揭晓」
+       —— 队揭完就整体离开当前行，被挤下来的队接管，镜头再往上走一行。
+       40 队时每队 1~2 格，成立。
+
+       120 队时前提不成立：像 048 这种一格有 6 条待揭晓的队，揭第一条 AC 就
+       名次上爬，离开原来的行号；而 currentRow 早已走过它，剩下 5 条再也等不到
+       匹配的行 —— 实测 120 队 / 409 步里漏揭晓 196 条（占一半）。
+
+       改成「跟着榜尾待揭晓队走」之后：
+         · 队上爬 → 榜尾换成被挤下来的队 → 镜头跟过去（官方的核心观感不变）
+         · 榜尾队有多条待揭晓 → 镜头在它所在行继续往下揭（补上了官方的短板）
+       40 队时两种写法结果完全一致（都是 89 步 / 40 次 reveal）。 */
+    while (guard++ < 20000) {
+      // 榜尾第一个还有待揭晓的队 → 镜头目标行
+      const tail = nextFromBottom()
+      if (tail == null) break
+      const tailRow = order.indexOf(tail.team)
+      if (tailRow >= 0) currentRow = tailRow
+
       let doneWithRow = false
       let retry = 0
       while (!doneWithRow && retry++ < 4000) {
@@ -911,10 +932,14 @@ export function mountResolverKernel(
           doneWithRow = rankOf(team) === currentRow && (run == null || run.team !== team)
         }
       }
-      currentRow--
+      /* 不用 currentRow--：下一轮开头会按「榜尾第一个待揭晓队」重设 currentRow。
+         这里只防御 currentRow 越界（run 变 null 时 nextFromBottom 返回 null，
+         外层 while 会 break，不会走到这里）。 */
+      if (run == null) break
     }
 
     if (guard >= 20000) {
+      // 防御：正常路径不会到这里。真出现时按队伍补齐，不打乱既有顺序。
       for (const t2 of D.teams) {
         if (!out.some(s => s.k === 'row' && s.team === t2.id)) out.push({ k: 'row', team: t2.id })
       }

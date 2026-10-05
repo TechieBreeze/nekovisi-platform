@@ -56,15 +56,24 @@ const settle = async () => {
 // ── 1. 找到会让镜头上移的步，再测那一步的速度曲线 ──
 console.log('=== 单步的速度曲线 ===')
 await reset()
+/* 找「镜头会上移」的那一步。★ 不能只看位移>0：120 队的数据里第 1 步是
+   row step（镜头落在榜尾队，行号恰好没变），位移为 0 却会被判成「有位移」。
+   判据改成「scrollTarget 变了」—— 目标变了才算真正的移动步，
+   位移只是结果。 */
 let step = -1
-for (let i = 0; i < 30; i++) {
-  const a = (await S()).scroll
+for (let i = 0; i < 40; i++) {
+  const a = await S()
   await page.keyboard.press('Space')
   await page.waitForTimeout(1800)
-  const b = (await S()).scroll
-  if (Math.abs(b - a) > 0.01) { step = i + 1; console.log(`  第 ${step} 步镜头上移 ${(b - a).toFixed(2)} 行`); break }
+  const b = await S()
+  if (Math.abs(b.scrollTarget - a.scrollTarget) > 0.01) {
+    step = i + 1
+    console.log(`  第 ${step} 步镜头目标 ${a.scrollTarget.toFixed(1)} → ${b.scrollTarget.toFixed(1)}` +
+                `（位移 ${(b.scroll - a.scroll).toFixed(2)} 行）`)
+    break
+  }
 }
-check('能找到会让镜头上移的步', step > 0, step > 0 ? `第 ${step} 步` : '30 步内镜头都没动')
+check('能找到会让镜头上移的步', step > 0, step > 0 ? `第 ${step} 步` : '40 步内镜头都没动')
 
 if (step > 0) {
   await reset()
