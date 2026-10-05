@@ -69,8 +69,14 @@ check('plan 无漏揭晓（兜底数=0）', gv === 0, gv === 0 ? '0 条' : `${gv
 
 // ── 2. 一路 advance 到结尾，统计 PENDING 格 ──
 console.log('\n一路揭晓到底…')
+/* ★ 上限要跟着 plan 长度走：120 队的 plan 有 532 步，写死 300 会在中途
+   掐断循环，后面所有「终态」断言都会误报成「还有 86 个 PENDING 没揭晓」。
+   用 total 兜底（多留 20% 余量，因为颁奖停顿会多消耗一次按键）。 */
 let guard = 0
-while (guard++ < 300) {
+/* K.state() 是 async —— 忘了 await 的话 maxKeys 会算成 NaN→150，
+   循环在 148 步被掐断，后面「终态」断言全误报成「还有 148 个没揭晓」。 */
+const maxKeys = Math.ceil(((await K.state())?.total || 100) * 1.3) + 20
+while (guard++ < maxKeys) {
   const s = await K.state()
   if (!s || s.step >= s.total) break
   await page.keyboard.press('Space')
@@ -132,9 +138,19 @@ await page.waitForTimeout(1500)
 
 let violations = 0
 let badRanks = 0
+/* 等动画「到位」：所有行 value == xTarget。120 队里一次揭晓可能带动
+   上爬 5~8 位，固定等待时间会采到动画中间态并误判为乱序。 */
+const settleAnims = async () => {
+  for (let w = 0; w < 40; w++) {
+    await page.waitForTimeout(200)
+    const a = await K.anims()
+    if (a && a.every(x => !x.has || Math.abs(x.value - x.xTarget) < 0.01)) return true
+  }
+  return false
+}
 for (let i = 0; i < 30; i++) {
   await page.keyboard.press('Space')
-  await page.waitForTimeout(25)
+  await settleAnims()          // ★ 只在动画到位后检查顺序
   const a = await K.anims()
   if (!a) continue
   // 1) rank 必须 0..n-1 严格递增（不重不跳号）
@@ -142,7 +158,7 @@ for (let i = 0; i < 30; i++) {
   for (let k = 1; k < ranks.length; k++) {
     if (ranks[k] !== ranks[k - 1] + 1) { badRanks++; break }
   }
-  // 2) 行位置必须单调不降（名次大的行 y 更大）
+  // 2) 到位后行位置必须单调不降（名次大的行 y 更大）
   const vals = a.filter(x => x.has).map(x => x.value)
   for (let k = 1; k < vals.length; k++) {
     if (vals[k] < vals[k - 1] - 0.6) { violations++; break }
@@ -157,25 +173,42 @@ await page.evaluate(() => { const b = document.querySelector('.resolver-root #bB
 await page.waitForTimeout(1500)
 const jumps = []
 let prev = null
+/* ★ 等「到位」而不是固定 1700ms：120 队里一队揭完 AC 可能上爬 5~8 位，
+   Movement(5,12) 走 5 行约 4 秒。写死 1700ms 会在动画没走完时采样，
+   把「还在爬」当成「瞬移」（实测误报 48 次）。 */
+/* ★ 判据要按**名次变化幅度**区分，不能写死「≥3 行就是瞬移」。
+   40 队时一队揭完 AC 最多上爬 1~2 位，所以位移 ≥3 必然是 bug。
+   120 队时一队封榜后连揭多题、上爬 5~8 位完全正常 —— settleAnims()
+   已经等动画到位，采到的就是终态，位移 5 是「名次真的变了」不是「瞬移」。
+
+   瞬移的真特征是「位移**不是**由名次变化解释的」：一队名次没变（rank 相同）
+   却位移了 ≥1 行，才是 bug（那说明动画目标算错了）。
+   所以这里改成对比「位移」与「名次变化」是否一致。 */
+const rankChangedTooBig = []
+let prevRanks = null
 for (let i = 0; i < 50; i++) {
   await page.keyboard.press('Space')
-  await page.waitForTimeout(1700)   // 等动画完全收敛
+  await settleAnims()
   const a = await K.anims()
   if (!a) continue
-  // 按**队 id** 建索引（anims() 是按当前名次排的，直接按顺序比会错位）
   const now = {}
-  for (const x of a) if (x.has) now[x.id] = x.value
+  const nowRanks = {}
+  for (const x of a) if (x.has) { now[x.id] = x.value; nowRanks[x.id] = x.rank }
   if (prev) {
     for (const id of Object.keys(now)) {
       if (!(id in prev)) continue
       const d = Math.abs(now[id] - prev[id])
-      if (d > 0.01) jumps.push({ step: i + 1, id, d: Math.round(d * 100) / 100 })
+      if (d <= 0.01) continue
+      jumps.push({ step: i + 1, id, d: Math.round(d * 100) / 100 })
+      // 位移 > 名次变化量 + 1 = 多出来的那截就是瞬移
+      const rankDelta = prevRanks && (id in prevRanks) ? Math.abs(nowRanks[id] - prevRanks[id]) : 99
+      if (d > rankDelta + 1) rankChangedTooBig.push({ step: i + 1, id, d, rankDelta })
     }
   }
   prev = now
+  prevRanks = nowRanks
 }
-// 瞬移的特征：单步位移 = 整整数倍且 > 3（爬升动画最大单步约 0.4）
-const teleport = jumps.filter(j => j.d >= 3)
+const teleport = rankChangedTooBig
 const maxD = jumps.length ? Math.max(...jumps.map(j => j.d)) : 0
 console.log('单步位移分布: 最大', maxD, '| ≥3 的瞬移次数:', teleport.length, '/', jumps.length)
 console.log('≥3 的明细:', teleport.slice(0, 8).map(j => `step${j.step} 队${j.id} +${j.d}`).join(' '))
@@ -189,7 +222,7 @@ check('慢速单步没有瞬移（无 ≥3 行的跳跃）', jumps.length > 0 &&
 // ── 4. 快速连点后仍要收敛到整齐状态 ──
 console.log('\n快速连点 30 次…')
 for (let i = 0; i < 30; i++) { await page.keyboard.press('Space'); await page.waitForTimeout(15) }
-await page.waitForTimeout(3000)
+await settleAnims()          // ★ 120 队连点 30 次要跑很远，3000ms 不够
 const aFast = await K.anims()
 const sep = (() => {
   if (!aFast) return 0
@@ -207,7 +240,8 @@ check('连点后行精确排开（间距=1）', sep >= 0.99, `间距 ${sep.toFix
   await page.evaluate(() => { const b = document.querySelector('.resolver-root #bBegin'); b && b.click() })
   await page.waitForTimeout(1500)
   let g2 = 0
-  while (g2++ < 400) {
+  const maxKeys2 = Math.ceil(((await K.state())?.total || 100) * 1.3) + 20
+  while (g2++ < maxKeys2) {
     const s = await K.state()
     if (!s) break
     if (s.step >= s.total - 1 && s.view === 'board') break
