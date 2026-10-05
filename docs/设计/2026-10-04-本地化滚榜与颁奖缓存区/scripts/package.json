@@ -1,0 +1,7 @@
+{
+  "name": "rollcall-verify-scripts",
+  "private": true,
+  "type": "module",
+  "description": "滚榜/颁奖功能的验证脚本依赖（playwright-core 复用系统 Chrome）",
+  "dependencies": { "playwright-core": "^1.49.0" }
+}
