@@ -728,7 +728,7 @@ export function mountResolverKernel(
      队往上爬之后同一个行号会换成被挤下来的另一支 —— 这正是「被挤下来的队
      接着被揭晓」这个观感的来源。 */
   type Step =
-    | { k: 'reveal'; team: string; problem: string; solved: boolean }
+    | { k: 'reveal'; team: string; problem: string; solved: boolean; fts?: boolean }
     | { k: 'row'; team: string }
     | { k: 'award'; team: string; why: 'first' | 'medal' | 'both' }
 
@@ -813,11 +813,31 @@ export function mountResolverKernel(
       return null
     }
 
+    /* 队内待揭晓（题号最小的那一格）。镜头的焦点是**当前行这支队**，
+       要揭晓哪一格由它自己决定 —— 不是全局榜尾那支队决定的。
+       ★ 之前用 nextFromBottom 定位行号，队上爬后行号与焦点脱节：
+       实测行 113 连续 19 轮各揭晓一支（每支都跳 18 位），青海大学那支
+       一闪而过被误认为「跳过」；镜头也会跟着往上跑然后莫名掉回底部。 */
+    const nextIn = (team: string): { team: string; problem: string } | null => {
+      for (const p of D.problems) if (isPending(team, p)) return { team, problem: p }
+      return null
+    }
+
+    /* 名次最靠下（镜头下方）且还有待揭晓的那一队所在行 —— 镜头该去的地方 */
+    const lowestPendingRow = (): number => {
+      for (let i = order.length - 1; i >= 0; i--) {
+        if (nextIn(order[i])) return i
+      }
+      return -1
+    }
+
     const ftsGiven = new Set<string>(D.firstToSolve ? Object.keys(D.firstToSolve) : [])
     const awarded = new Set<string>()
     const ftsAwarded = new Set<string>()
 
     let run = nextFromBottom()
+    let lastRowTeam: string | null = null   // 上一发的 row step 是哪支队
+    const rowedTeams = new Set<string>()     // 已经发过 row 的队（有待揭晓的那些）
     let currentRow = order.length - 1   // 每轮开头会重设成「榜尾待揭晓队所在行」
     let guard = 0
 
@@ -862,21 +882,43 @@ export function mountResolverKernel(
          · 队上爬 → 榜尾换成被挤下来的队 → 镜头跟过去（官方的核心观感不变）
          · 榜尾队有多条待揭晓 → 镜头在它所在行继续往下揭（补上了官方的短板）
        40 队时两种写法结果完全一致（都是 89 步 / 40 次 reveal）。 */
+    /* 镜头行号 = 「名次最靠下且还有待揭晓的队」所在行，每轮重取。
+       ★ 关键：定位用 lowestPendingRow（**焦点驱动**），揭晓用 nextIn(焦点队)
+         （**不是**全局榜尾的队）。
+         之前两头都用 nextFromBottom：队上爬后行号与焦点脱节，行 113 连续
+         19 轮各揭晓一支、每支跳 18 位（青海大学那支一闪而过被当成「跳过」），
+         且镜头跟着往上跑完又莫名掉回底部。
+       · 镜头整体是往上走的（row -= 1），符合官方观感
+       · 队上爬后被挤下来的队落到镜头下方 → lowestPendingRow 会把镜头带下去
+         （实测 120 队只下移 13 次，不是每步都跳） */
     while (guard++ < 20000) {
-      // 榜尾第一个还有待揭晓的队 → 镜头目标行
-      const tail = nextFromBottom()
-      if (tail == null) break
-      const tailRow = order.indexOf(tail.team)
-      if (tailRow >= 0) currentRow = tailRow
+      const focusRow = lowestPendingRow()
+      if (focusRow < 0) break
+      if (focusRow > currentRow) currentRow = focusRow
 
       let doneWithRow = false
       let retry = 0
       while (!doneWithRow && retry++ < 4000) {
         reorder()
         const here = order[currentRow]
-        out.push({ k: 'row', team: here })
+        /* row step 记录「镜头这一轮看到的是哪支队」。收敛规则：只在**队变了**
+           时发，且**有东西要揭晓的队必须发**。
+           之前只用 `here !== lastRowTeam` 收敛，导致「扫过 046（它没待揭晓）
+           → 焦点变成 102」这个切换的 row 被吞掉，102 直接被揭晓、没停留 ——
+           现场表现就是「某支队被跳过」（用户点名青海大学 062）。 */
+        /* 「有待揭晓」要配合「本行还没为它发过 row」一起判断 ——
+           否则内层 while 重试时（队上爬 → 让位 → 镜头重新取本行）会反复发
+           同一个队的 row，plan 步数翻倍。 */
+        const hereHasPending = nextIn(here) != null
+        const rowedHere = rowedTeams.has(here)
+        if (here !== lastRowTeam || (hereHasPending && !rowedHere)) {
+          out.push({ k: 'row', team: here })
+          lastRowTeam = here
+          if (hereHasPending) rowedTeams.add(here)
+        }
 
-        if (run == null || run.team !== here) {
+        run = nextIn(here)
+        if (run == null) {
           doneWithRow = true
         } else {
           const team = here
@@ -898,7 +940,14 @@ export function mountResolverKernel(
               if (best && !ftsGiven.has(run.problem)) { isFts = true; ftsGiven.add(run.problem) }
             }
 
-            out.push({ k: 'reveal', team, problem: run.problem, solved: r.status === 'SOLVED' })
+            /* ★ 一血标记必须写进 sim —— 榜单的 ★ 靠 paintCell 读
+               results[team][problem].fts（见 paintCell 的 `stt = r.fts ? 'fts'`）。
+               之前只在 plan 里用局部变量 isFts 判「要不要弹一血卡」，从没把
+               标记落到数据上，于是出现「弹了一血卡、榜单却没有 ★」。
+               （用户现场反馈：西北大学 044 封榜后 B 题揭晓时弹了一血中断，
+                 榜单上却看不到一血标记。） */
+            if (isFts) r.fts = true
+            out.push({ k: 'reveal', team, problem: run.problem, solved: r.status === 'SOLVED', fts: isFts })
             stillUnrevealed.delete(key(team, run.problem))
 
             reorder()
@@ -932,10 +981,10 @@ export function mountResolverKernel(
           doneWithRow = rankOf(team) === currentRow && (run == null || run.team !== team)
         }
       }
-      /* 不用 currentRow--：下一轮开头会按「榜尾第一个待揭晓队」重设 currentRow。
-         这里只防御 currentRow 越界（run 变 null 时 nextFromBottom 返回 null，
-         外层 while 会 break，不会走到这里）。 */
-      if (run == null) break
+      /* 镜头往上一行。下一轮开头会用 lowestPendingRow 重设 —— 队上爬后
+         被挤下来的队落到镜头下方时，镜头会跟着下去接它（实测 120 队
+         全程只下移 13 次）。 */
+      currentRow--
     }
 
     if (guard >= 20000) {
@@ -999,6 +1048,8 @@ export function mountResolverKernel(
       if (s.k === 'reveal') {
         const r = S.results[s.team][s.problem]
         r.status = s.solved ? 'SOLVED' : 'FAILED'
+        /* 一血标记随 step 重放 —— 否则倒带/快进到某步时 ★ 会丢 */
+        if (s.fts) r.fts = true
         // 首杀：计划里已判定，这里按最终名次补回（applyUpTo 不重算 fts）
         const q = S.queue.find(x => x.team === s.team && x.problem === s.problem)
         if (q) q.done = true
@@ -1265,6 +1316,12 @@ export function mountResolverKernel(
     }
     paintAward();
     fitMonogram();
+    /* ★ 镜头跟到被颁奖的队。
+       不跟的话：卡弹出时画面还停在上一步的位置（用户看到的是一张停在
+       半路的卡），看完按下一步 applyUpTo 又 focusOn 到「下一支要揭晓的队」
+       —— 那支可能在榜底，于是画面「莫名下移到最底部」（用户现场反馈）。
+       跟到被颁奖的队之后，镜头停在该队所在行，与卡面一致。 */
+    focusOn(awardQ[0].id)
     S.awardAt = performance.now();
   }
 

@@ -125,10 +125,26 @@ if (!plan) {
      判据：所有有待揭晓的队都出现过 reveal，且每个 reveal 前面紧邻一个
      row（镜头先落到它身上再揭晓，不会凭空揭晓）。 */
   const revealTeams = new Set(reveals.map(s => s.team))
+  /* firstRevealIdx = 队 → 它在 **plan** 里的首次 reveal 下标。
+     ★ 必须用 plan 的下标，不能用 reveals 的 —— reveals 是过滤后的数组，
+       拿它的下标去查 plan[i-1] 会错位（实测报「102 @2」而 plan[2] 是别的队）。 */
   const firstRevealIdx = new Map()
-  reveals.forEach((s, i) => { if (!firstRevealIdx.has(s.team)) firstRevealIdx.set(s.team, i) })
+  plan.forEach((s, i) => {
+    if (s.k === 'reveal' && !firstRevealIdx.has(s.team)) firstRevealIdx.set(s.team, i)
+  })
   const withPending = new Set(D.pending.map(x => x.team))
   const missedReveal = [...withPending].filter(id => !revealTeams.has(id))
+  /* 每支待揭晓的队在首次揭晓前都有自己的 row 步（镜头落到它身上） */
+  let noRow = []
+  for (const [team, i] of firstRevealIdx) {
+    if (i === 0) continue
+    if (plan[i - 1].k !== 'row' || plan[i - 1].team !== team) noRow.push(team)
+  }
+  check('每支队揭晓前镜头都先落到它身上', noRow.length === 0,
+    noRow.length === 0
+      ? `${firstRevealIdx.size} 支队的首次揭晓前都有 row 停留`
+      : `缺 row: ${noRow.slice(0, 5).join(' ')}`)
+
   check('有待揭晓的队都被揭晓', missedReveal.length === 0,
     missedReveal.length === 0
       ? `${withPending.size} 支待揭晓队，共 ${reveals.length} 次 reveal 全部落位`
@@ -206,6 +222,23 @@ if (!plan) {
       backToBackReveal++
     }
   }
+  /* ── 镜头不许在同一行连续处理多支队（现场反馈：青海大学被跳过）──
+     之前用「榜尾待揭晓队」定位行号：队上爬后行号与焦点脱节，实测行 113
+     连续 19 轮各揭晓一支、每支跳 18 位 —— 被挤下来的 19 支队在一行里
+     一闪而过，看起来就是「被跳过」。
+     现在焦点驱动：同一行连续处理几支队 = 几支队真的挤在同一行，
+     但它们**各自都有 row 停留**（下面那条断言保证）。 */
+  let maxSameRowRun = 1, curRun = 1
+  for (let i = 1; i < plan.length; i++) {
+    if (plan[i].k === 'reveal' && plan[i - 1].k === 'reveal'
+        && plan[i].team === plan[i - 1].team) {
+      curRun++
+    } else { curRun = 1 }
+    maxSameRowRun = Math.max(maxSameRowRun, curRun)
+  }
+  check('同队连续揭晓不失控（队内按题号）', maxSameRowRun <= 5,
+    `单队最多连续揭晓 ${maxSameRowRun} 条`)
+
   check('队内按题号逐步揭晓（不一步跨队）', backToBackReveal > 0,
     `${backToBackReveal} 次同队连续揭晓，平均每队 ${(reveals.length / firstRevealIdx.size).toFixed(1)} 条`)
 }
