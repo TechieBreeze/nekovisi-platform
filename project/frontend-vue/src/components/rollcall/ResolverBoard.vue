@@ -27,7 +27,7 @@ import '@/components/rollcall/resolver.css'
 
 export type ResolverCommandName =
   | 'advance' | 'reverse' | 'begin' | 'toggleAuto'
-  | 'speedUp' | 'speedDown' | 'toggleInfo' | 'toggleLegend' | 'view'
+  | 'speedUp' | 'speedDown' | 'toggleInfo' | 'toggleLegend'
   | 'setGiveAwards'
 
 export interface ResolverCommand {
@@ -48,6 +48,8 @@ const props = withDefaults(defineProps<{
   /** 是否插入颁奖停顿。会改变步数，改动需重开或下发 setGiveAwards 命令 */
   giveAwards?: boolean
   initialView?: 'splash' | 'board' | 'award'
+  /** 数据来源角标，挂在表头条 Name 右侧 */
+  sourceLabel?: string
   /** 外部下发命令（外层按钮 / 快捷键） */
   command?: ResolverCommand
   /** 状态回传（步数 / 视图 / 自动播放 / 速度），内核已节流 */
@@ -63,6 +65,7 @@ function doMount() {
     showHud: props.showHud,
     giveAwards: props.giveAwards,
     initialView: props.initialView,
+    sourceLabel: props.sourceLabel,
     onState: props.onState,
   })
 }
@@ -80,15 +83,6 @@ function dispatch(c: ResolverCommand | undefined) {
     case 'toggleInfo': kernel.toggleInfo(); break
     case 'toggleLegend': kernel.toggleLegend(); break
     case 'setGiveAwards': kernel.setGiveAwards(c.payload !== 'false'); break
-    case 'view': {
-      if (c.payload === 'toggle') {
-        const cur = kernel.getState().view
-        kernel.setView(cur === 'board' ? 'splash' : 'board')
-      } else if (c.payload === 'splash' || c.payload === 'board' || c.payload === 'award') {
-        kernel.setView(c.payload)
-      }
-      break
-    }
   }
 }
 

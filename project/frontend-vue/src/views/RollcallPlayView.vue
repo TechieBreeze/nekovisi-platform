@@ -38,7 +38,10 @@ const seq = ref(0)
 const command = ref<ResolverCommand | undefined>()
 
 const giveAwards = ref(q.awards !== 'false')
-const initialView = (q.view as 'board' | 'splash' | 'award') || 'board'
+/* 播放台永远以榜单开场。封面视图只能从内核内部进入（`?view=splash` 曾是
+   外部入口，而它指向的精简 splash body 缺 spHost/spTech，会让内核中途抛错
+   变死屏）。要插封面就绪到比赛之间用 Space 一步步揭晓，或用 Award 按钮。 */
+const initialView = 'board' as const
 
 const board = ref<InstanceType<typeof ResolverBoard> | null>(null)
 
@@ -112,6 +115,7 @@ onBeforeUnmount(() => {
       :show-hud="false"
       :initial-view="initialView"
       :give-awards="giveAwards"
+      :source-label="sourceLabel"
       :command="command"
       :on-state="reportRollcallState"
     />

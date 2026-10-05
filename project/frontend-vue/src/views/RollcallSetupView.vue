@@ -169,8 +169,7 @@ const settings = ref({
   speed: 1,
 })
 
-/** 乐观值：命令发出后立刻更新，播放台回传 state 只会覆盖 speed/view/step */
-const view = ref<'board' | 'splash' | 'award'>('board')
+/** 乐观值：命令发出后立刻更新，播放台回传 state 只会覆盖 speed/step */
 const step = ref(0)
 const total = ref(0)
 const auto = ref(false)
@@ -265,8 +264,6 @@ function onKey(e: KeyboardEvent) {
   else if (k === 'l' || k === 'L') { settings.value.showLegend = !settings.value.showLegend; send('toggleLegend') }
   else if (k === '+' || k === '=') { settings.value.speed = Math.min(8, settings.value.speed * 1.5); send('speedUp') }
   else if (k === '-' || k === '_') { settings.value.speed = Math.max(0.25, settings.value.speed / 1.5); send('speedDown') }
-  else if (k === 's' || k === 'S') { view.value = view.value === 'splash' ? 'board' : 'splash'; send('view', view.value) }
-  else if (k === 'a' || k === 'A') { view.value = view.value === 'award' ? 'board' : 'award'; send('view', view.value) }
 }
 
 onMounted(() => window.addEventListener('keydown', onKey))
@@ -277,7 +274,6 @@ watch(pb, (s) => {
   if (!s) return
   step.value = s.step
   total.value = s.total
-  view.value = s.view as typeof view.value
   auto.value = s.auto
   settings.value.speed = s.speed
 })
@@ -448,22 +444,6 @@ watch(pb, (s) => {
       </div>
     </section>
 
-    <!-- 视图切换 -->
-    <section class="rounded-lg border p-4">
-      <h2 class="mb-3 text-sm font-semibold">视图</h2>
-      <div class="flex gap-2">
-        <Button
-          v-for="v in (['board', 'splash', 'award'] as const)" :key="v"
-          :variant="view === v ? 'default' : 'outline'"
-          size="sm"
-          class="capitalize"
-          @click="view = v; send('view', v)"
-        >
-          {{ { board: '榜单', splash: '封面', award: '颁奖' }[v] }}
-        </Button>
-      </div>
-    </section>
-
     <!-- 快捷键 -->
     <section class="rounded-lg border p-4">
       <h2 class="mb-3 text-sm font-semibold">快捷键</h2>
@@ -478,7 +458,7 @@ watch(pb, (s) => {
         <div class="flex justify-between gap-2"><dt><kbd>+</kbd> / <kbd>−</kbd></dt><dd class="text-muted-foreground">调速</dd></div>
         <div class="flex justify-between gap-2"><dt><kbd>I</kbd></dt><dd class="text-muted-foreground">what-if 框</dd></div>
         <div class="flex justify-between gap-2"><dt><kbd>L</kbd></dt><dd class="text-muted-foreground">图例</dd></div>
-        <div class="flex justify-between gap-2"><dt><kbd>S</kbd> / <kbd>A</kbd></dt><dd class="text-muted-foreground">封面 / 颁奖</dd></div>
+        <div class="flex justify-between gap-2"><dt><kbd>H</kbd></dt><dd class="text-muted-foreground">隐藏控制条</dd></div>
       </dl>
     </section>
   </div>

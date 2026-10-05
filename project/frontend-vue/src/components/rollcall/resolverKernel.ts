@@ -1377,7 +1377,6 @@ export function mountResolverKernel(
   function bindInput(){
     q('bFwd').onclick   = () => advance();
     q('bBack').onclick  = () => reverse();
-    q('bSplash').onclick= () => setView(S.view === 'splash' ? 'board' : 'splash');
     q('bAward').onclick = () => setView(S.view === 'award' ? 'board' : 'award');
     q('bBegin').onclick = () => { setAuto(false); begin(); };
     q('bAuto').onclick  = () => setAuto(!S.auto);
@@ -1395,7 +1394,6 @@ export function mountResolverKernel(
       else if (k === 'l' || k === 'L') toggleLegend();
       else if (k === 'p' || k === 'P') setAuto(!S.auto);
       else if (k === 'h' || k === 'H') hud.classList.toggle('hide');
-      else if (k === 's' || k === 'S') setView(S.view === 'splash' ? 'board' : 'splash');
     });
     // clicking advances, like the real presenter's mouse listener; on the award
     // screen the click hands out the award and returns to the scoreboard
@@ -1462,7 +1460,7 @@ export function mountResolverKernel(
 
   if (opts.initialView === 'award')      setView('award');
   else if (opts.initialView === 'board') setView('board');
-  else { paintSplash(); setView('splash'); }
+  else if (opts.initialView === 'splash'){ paintSplash(); setView('splash'); }
 
   if (!opts.showHud) hud.style.display = 'none';
   bindInput();

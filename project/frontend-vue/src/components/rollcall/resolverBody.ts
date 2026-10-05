@@ -18,7 +18,9 @@ export const RESOLVER_BODY_HTML = `<div id="stage">
       <span id="hRank">Rank</span>
       <span id="hName">Name</span>
       <span id="hSolved">Solved</span>
-      <span id="hTime">Time</span>
+      <span id="hTime">Penalty</span>
+      <span id="hSrc"></span>
+      <span id="hFts"></span>
     </div>
     <div id="rows"><div id="rowsInner"></div></div>
     <div id="probhead"></div>
@@ -73,7 +75,6 @@ export const RESOLVER_BODY_HTML = `<div id="stage">
   <button id="bBegin">&#124;&#9664; Begin</button>
   <button id="bBack">&#9664; Reverse</button>
   <button id="bFwd">Advance &#9654;</button>
-  <button id="bSplash">Splash</button>
   <button id="bAward">Award</button>
   <button id="bAuto">Auto</button>
   <button id="bInfo" aria-pressed="true">What-if box</button>
