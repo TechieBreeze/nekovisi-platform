@@ -54,85 +54,11 @@ export interface MountOptions {
    */
   giveAwards?: boolean
   initialView?: 'splash' | 'board' | 'award'
+  /**
+   * 数据来源角标，显示在表头条 Name 右侧。投屏时观众需要知道屏幕上这份榜
+   * 来自哪个槽位/哪场比赛 —— 40 支队同屏时队名本身不携带这个信息。
+   */
+  sourceLabel?: string
   /** 状态变化回调（已做节流，签名不变才触发） */
   onState?: (s: ResolverKernelState) => void
 }
-
-/** 内核 DOM 骨架 —— 原样搬运，文案改为运行时填充。 */
-const RESOLVER_BODY_HTML = `<div id="stage">
-
-  <!-- ============================ SCOREBOARD ====================== -->
-  <div class="view on" id="board">
-    <div id="head">
-      <span id="hRank">Rank</span>
-      <span id="hName">Name</span>
-      <span id="hSolved">Solved</span>
-      <span id="hTime">Time</span>
-    </div>
-    <div id="rows"><div id="rowsInner"></div></div>
-    <div id="probhead"></div>
-    <div id="ifbox"></div>
-    <div id="legend">
-      <div class="li"><i class="fts"></i><span>First to Solve</span></div>
-      <div class="li"><i class="solved"></i><span>Solved Problem</span></div>
-      <div class="li"><i class="failed"></i><span>Rejected Submission</span></div>
-      <div class="li"><i class="pending"></i><span>Pending Submission</span></div>
-      <div class="li"><i class="none">-</i><span>No Submission</span></div>
-    </div>
-  </div>
-
-  <!-- ============================= SPLASH ========================= -->
-  <div class="view" id="splash">
-    <div class="wrap">
-      <div id="spTitle"></div>
-      <div id="spPending"></div>
-      <div id="spBanner"></div>
-      <div id="spCols">
-        <div class="col">
-          <div id="spTag">主办</div>
-          <div class="names" id="spHost"></div>
-        </div>
-        <div class="col right">
-          <div id="spTag">技术支持</div>
-          <div class="names" id="spTech"></div>
-        </div>
-      </div>
-    </div>
-    <div id="spVer"></div>
-  </div>
-
-  <!-- ============================= AWARD ========================== -->
-  <div class="view" id="award">
-      <div id="awPhoto"><div id="awMonogram"></div></div>
-      <div id="awPanel">
-        <div id="awCite"></div>
-        <div id="awName"></div>
-        <div id="awMeta"><span id="awScore"></span><span id="awRegion"></span></div>
-        <div id="awPeople"></div>
-      </div>
-      <div id="awMedals">
-        <i class="g" id="mG"></i><i class="s" id="mS"></i><i class="b" id="mB"></i>
-      </div>
-    </div>
-
-  <div id="msg"></div>
-</div>
-
-<div id="hud">
-  <button id="bBegin">&#124;&#9664; Begin</button>
-  <button id="bBack">&#9664; Reverse</button>
-  <button id="bFwd">Advance &#9654;</button>
-  <button id="bSplash">Splash</button>
-  <button id="bAward">Award</button>
-  <button id="bAuto">Auto</button>
-  <button id="bInfo" aria-pressed="true">What-if box</button>
-  <button id="bLegend" aria-pressed="true">Legend</button>
-  <button id="bSpeed">Speed 1.0&#215;</button>
-  <div class="st" id="stStep"></div>
-  <div class="sp"></div>
-  <div class="st">
-    <kbd>Space</kbd>/<kbd>click</kbd> step &middot; <kbd>R</kbd> reverse &middot;
-    <kbd>0</kbd> begin &middot; <kbd>I</kbd> box &middot; <kbd>H</kbd> hud
-  </div>
-</div>`
-

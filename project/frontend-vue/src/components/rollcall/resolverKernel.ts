@@ -133,7 +133,11 @@ export function mountResolverKernel(
     '--rb-rowBg': '#000',
     '--rb-stripe': 'rgb(60,60,60)',
     '--rb-cube-bg': 'rgb(40,40,40)',
-    '--rb-cube-label': 'rgba(196,196,196,175)',
+    /* Unsubmitted-cell letter. Kept as a variable so the CSS can style
+       `.cube.empty`; the previous alpha (175/255) washed the letter into the
+       rgb(40,40,40) cell background — readable up close but "I" read as a
+       stray rule on a projector. */
+    '--rb-cube-label': 'rgba(214,214,214,235)',
     '--rb-sel': 'rgba(92,138,231,240)',
     '--rb-fts-outline': 'rgb(0,230,0)',
     '--rb-team-list': 'rgb(40,192,192)',
@@ -318,7 +322,16 @@ export function mountResolverKernel(
        still fit without the legend ever covering a row. */
     const size0 = (H / TEAMS_PER_SCREEN) * 36 * 0.95 / dpi;
     const probStrip = Math.max(0, Math.round(size0 * 0.62));
-    const legendBand = S.showLegend ? Math.round(Math.min(148, Math.max(96, H * 0.135))) : 0;
+    /* The legend is a single horizontal strip, so its height is exactly
+       `clamp(9px, 1.05vh, 16px) + 18px` (one 1em line box + 8px padding top and
+       bottom + 1px border top and bottom). The old `H*0.135` was a guess that
+       drifted from the real box: it over-reserved 16px at 1080 (rows ended
+       early) and under-reserved 12px at 768 (the legend covered the last row).
+       Deriving the value keeps the two from ever diverging again. */
+    const legendFont = Math.min(16, Math.max(9, H * 0.0105));
+    /* +18 = the box itself, +6 = its `bottom:6px` offset, +4 = a little slack so
+       sub-pixel rounding can never make the legend kiss the last row. */
+    const legendBand = S.showLegend ? Math.ceil(legendFont + 18 + 6 + 4) : 0;
     const rowHeight = (H - headerHeight - probStrip - legendBand) / TEAMS_PER_SCREEN;
     const size = size0;
     const rowFont = size * 1.25;
@@ -532,8 +545,10 @@ export function mountResolverKernel(
   function paintRow(id){
     const e = el[id], t = TEAMS.get(id), st = standing(id);
     e.name.textContent = t.name;
-    e.solved.textContent = st.solved > 0 ? st.solved : '';
-    e.time.textContent = st.penalty > 0 ? st.penalty : '';
+    /* A projected screen must show "0", not a blank cell: 0 solved / 0 penalty
+       is exactly the information a presenter needs at step 0. */
+    e.solved.textContent = String(st.solved);
+    e.time.textContent = String(st.penalty);
     e.cubes.forEach((c,i) => {
       const p = D.problems[i], r = S.results[id][p];
       const label = c.textContent;
@@ -542,7 +557,10 @@ export function mountResolverKernel(
         if (r.status === 'SOLVED'){
           stt = r.fts ? 'fts' : 'solved';
           cls += ' ' + stt;
-          txt = r.attempts + ' - ' + r.time;
+          /* A first-to-solve is signalled only by a 2px inset green outline,
+             which is easy to miss on a projected board with 13 columns. The
+             star rides in the cell itself so it survives at any size. */
+          txt = (r.fts ? '★ ' : '') + r.attempts + ' - ' + r.time;
         } else if (r.status === 'PENDING'){
           cls += ' pending'; stt = 'pending';
           txt = r.attempts + ' - ' + r.time;
@@ -550,6 +568,12 @@ export function mountResolverKernel(
           cls += ' failed'; stt = 'failed';
           txt = r.attempts + ' - ' + r.time;
         }
+      } else {
+        /* No submission yet: keep the problem letter visible. The letter is
+           already the label, but without `.empty` the cell had no styling hook
+           and rendered as a blank block — the rule existed in resolver.css but
+           the class was never added, so it was dead. */
+        cls += ' empty';
       }
       // `blink` is set by setBlink() for the run about to be revealed; paintRow
       // rewrites className for the status, so re-apply it afterwards
@@ -1246,11 +1270,25 @@ export function mountResolverKernel(
     const scr = S.scrollAnim.value;
     if (Math.abs(scr - S.scroll) > 0.01 || S.scroll !== scr){
       S.scroll = scr;
-      rowsInner.style.transform = `translateY(${-scr*M.rowHeight}px)`;
+      /* Snap the applied offset to a whole row. `scr` is the animator's
+         continuous value and the "settled" test (EPS 0.004) accepts anything
+         within that tolerance, so a board left at rest after a step showed
+         translateY(-31.61px) against a 74.42px row — 0.42 of a row, i.e. a
+         meaningless slice of the next team's name cut off by #rows'
+         overflow:hidden. Rounding only at paint time keeps the camera motion
+         smooth while guaranteeing rows always land flush. */
+      const snapped = Math.round(scr * M.rowHeight) / M.rowHeight;
+      rowsInner.style.transform = `translateY(${-snapped * M.rowHeight}px)`;
     }
     S.order.forEach((id,i) => {
       const a = S.anims.get(id);
-      if (a) el[id].row.style.transform = `translateY(${a.value*M.rowHeight}px)`;
+      if (a) {
+        /* Same whole-row snapping as the camera above: a.value is the team's
+           continuous rank position, so without this a row settles a fraction
+           of a row below its slot while the band it sits in is flush. */
+        const av = Math.round(a.value * M.rowHeight) / M.rowHeight;
+        el[id].row.style.transform = `translateY(${av * M.rowHeight}px)`;
+      }
       // the rank number tracks the animated position, not the DOM row order
       const txt = String(i+1);
       if (el[id].rank.textContent !== txt) el[id].rank.textContent = txt;
@@ -1345,6 +1383,20 @@ export function mountResolverKernel(
     q('stStep').innerHTML =
       `step <b>${S.step}</b> / ${S.total}` +
       (S.cur ? ` &nbsp;·&nbsp; <b>${S.cur.team}</b> problem ${S.cur.problem}` : '');
+    /* First-to-solve summary. S.ftsGiven is the set of problems whose first
+       solve the plan has already attributed, which begin() seeds from
+       D.firstToSolve — so this is the full first-to-solve board, not a
+       progress cue. Times use the same bare-minute form as the cells, so
+       nothing is invented here. */
+    const seen = D.problems.filter(p => S.ftsGiven.has(p));
+    const hFts = q('hFts');
+    const want = seen.length
+      ? seen.map(p => {
+          const t = D.firstToSolve?.[p]?.time
+          return t == null ? `${p}\u2605` : `${p}\u2605${t}`
+        }).join('  ')
+      : '';
+    if (hFts.textContent !== want) hFts.textContent = want;
   }
   function setAuto(on){
     S.auto = on;
@@ -1462,6 +1514,7 @@ export function mountResolverKernel(
   else if (opts.initialView === 'board') setView('board');
   else if (opts.initialView === 'splash'){ paintSplash(); setView('splash'); }
 
+  if (opts.sourceLabel) q('hSrc').textContent = opts.sourceLabel;
   if (!opts.showHud) hud.style.display = 'none';
   bindInput();
   addEventListener('resize', layout);

@@ -68,6 +68,16 @@
   font-size:var(--rb-headFont);font-weight:700;line-height:1;
 }.resolver-root #head>span{
   position:absolute;top:0;height:var(--rb-hdr);display:flex;align-items:center;
+}.resolver-root #hSrc{
+  /* 数据来源角标：紧跟 Name 表头右侧，插在那 1/4 屏的空档里。字号必须显式
+     压到 0.5em —— 继承 --rb-headFont（22.7px@1080）会撑出表头条。 */
+  left:calc(var(--rb-indent) + 34%);font-size:0.5em;font-weight:400;
+  color:#8a8a8a;letter-spacing:.02em;
+}
+.resolver-root #hFts{
+  /* 各题首杀摘要，右端对齐但给 hSolved 留出 --rb-colW 的位置。 */
+  right:calc(var(--rb-colW)*2 + 28px);font-size:0.46em;font-weight:400;
+  color:#6f9c6f;letter-spacing:.04em;white-space:nowrap;
 }.resolver-root #hRank{left:var(--rb-border);width:var(--rb-rankCol);justify-content:center}.resolver-root #hName{left:var(--rb-indent)}.resolver-root #hSolved{right:calc(var(--rb-colW) + 14px);width:var(--rb-colW);justify-content:center}.resolver-root #hTime{right:var(--rb-border);width:var(--rb-colW);justify-content:center}.resolver-root #stats{
   position:absolute;left:0;right:0;height:var(--rb-rowH);
   transform:translateY(0);will-change:transform;z-index:1;
@@ -85,11 +95,18 @@
   font-size:var(--rb-statusFont);font-weight:700;color:#9a9a9a;
 }.resolver-root #probhead span{width:var(--rb-cubeW);text-align:center;flex:none}.resolver-root #legend{
   position:absolute;right:var(--rb-border);bottom:6px;
-  background:rgba(0,0,0,.82);border:1px solid #fff;padding:10px 12px;
-  font-size:clamp(10px,1.2vh,17px);font-weight:700;line-height:1;
+  background:rgba(0,0,0,.82);border:1px solid #fff;padding:8px 11px;
+  font-size:clamp(9px,1.05vh,16px);font-weight:700;line-height:1;
+  display:flex;align-items:center;gap:9px;
   pointer-events:none;
-}.resolver-root #legend .li{display:flex;align-items:center;margin-top:11px;gap:9px}.resolver-root #legend .li:first-child{margin-top:0}.resolver-root #legend i{
-  width:2em;height:1em;border-radius:7px;display:block;flex:none;font-style:normal;
+}
+/* One horizontal strip instead of five stacked rows: the stacked form cost a
+   fixed 44px of margins + 5 line boxes, which on a 768px-tall screen left the
+   legend 18px taller than the band reserved for it and it covered the last
+   row. Laying the five entries out sideways cuts the box to a single line. */
+.resolver-root #legend .li{display:flex;align-items:center;gap:6px;flex:none}
+.resolver-root #legend .li + .li{border-left:1px solid rgba(255,255,255,.28);padding-left:9px}.resolver-root #legend i{
+  width:1.7em;height:1em;border-radius:6px;display:block;flex:none;font-style:normal;
 }.resolver-root #legend i.fts{background:var(--rb-fts);box-shadow:inset 0 0 0 3px var(--rb-fts-outline)}.resolver-root #legend i.solved{background:var(--rb-solved)}.resolver-root #legend i.failed{background:var(--rb-failed)}.resolver-root #legend i.pending{background:var(--rb-pending)}.resolver-root #legend i.none{background:var(--rb-cube-bg);color:var(--rb-cube-label);text-align:center;
   font-size:.9em;line-height:1em}.resolver-root #ifbox{
   position:absolute;z-index:5;
