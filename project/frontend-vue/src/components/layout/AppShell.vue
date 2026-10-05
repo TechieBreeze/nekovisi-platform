@@ -9,6 +9,7 @@ import {
   FileText,
   FolderOpen,
   LayoutDashboard,
+  ListOrdered,
   Monitor,
   Radar,
   Settings,
@@ -60,6 +61,7 @@ const navGroups: NavGroup[] = [
     items: [
       { to: '/lottery', label: '抽奖', icon: Dices as Component },
       { to: '/award', label: '颁奖', icon: Award as Component },
+      { to: '/rollcall', label: '滚榜', icon: ListOrdered as Component },
     ],
   },
   {

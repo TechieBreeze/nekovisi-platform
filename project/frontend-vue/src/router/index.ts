@@ -92,7 +92,32 @@ const routes: RouteRecordRaw[] = [
         component: () => import('@/views/AwardPickerView.vue'),
         meta: { title: '颁奖', group: '功能' },
       },
+      {
+        path: 'rollcall',
+        name: 'rollcall-setup',
+        component: () => import('@/views/RollcallSetupView.vue'),
+        meta: { title: '滚榜', group: '功能' },
+      },
     ],
+  },
+  // 滚榜播放台：设置页「开始滚榜」新标签页打开，独立全屏、无导航。
+  // 所有控制都在设置页（/rollcall），这里只渲染 + 执行来自设置页的远程命令。
+  {
+    path: '/rc-play',
+    name: 'rollcall-play',
+    component: () => import('@/views/RollcallPlayView.vue'),
+    // fullscreen（而非 public）：投屏页常在另一台机器/另一个浏览器打开，
+    // 也常是已登录态的浏览器 —— 两个方向都要放行，见守卫注释。
+    // 数据本身仍由后端 API 的鉴权决定。
+    meta: { title: '滚榜播放', fullscreen: true },
+  },
+  // 滚榜播放台开发探针：不需要后端数据，用内置假数据验证 ResolverBoard
+  // 内核的渲染与步进。
+  {
+    path: '/__probe/resolver',
+    name: 'probe-resolver',
+    component: () => import('@/views/ResolverProbeView.vue'),
+    meta: { title: '滚榜探针', public: true },
   },
   // ── Phase 3 全屏页（独立于 AppShell，完整视口） ───────────────
   {
@@ -134,11 +159,19 @@ setUnauthorizedHandler(() => {
   void router.replace({ path: '/login', query: { redirect: current.fullPath } })
 })
 
-// 路由守卫：
-// - 受保护路由：未登录先尝试 fetchMe() 恢复会话，仍失败则重定向 /login（带 redirect）
+// 路由守卫：- 受保护路由：未登录先尝试 fetchMe() 恢复会话，仍失败则重定向 /login（带 redirect）
 // - 公开路由：已登录（含通过 fetchMe 恢复的会话）访问 /login 重定向 /
+//
+// ⚠️ meta.fullscreen（如 /rc-play 滚榜播放台）**两个方向都放行**：
+//   · 未登录可进 —— 投屏大屏常是另一台机器/另一个浏览器，不该被登录挡住
+//   · 已登录也进 —— 原设计里「已登录访问 public 路由 → 重定向 /」，
+//     而投屏大屏往往就是开着登录态的浏览器，一进去就被弹回首页，
+//     画面变成导航栏（实测：URL 变 /、播放台 DOM 为空）。
 router.beforeEach(async (to) => {
   const auth = useAuthStore()
+
+  // 投屏/全屏页：登录与否都直接放行
+  if (to.meta.fullscreen) return true
 
   if (to.meta.public) {
     if (auth.isAuthenticated) return { path: '/' }

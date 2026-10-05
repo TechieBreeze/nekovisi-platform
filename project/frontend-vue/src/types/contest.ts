@@ -45,6 +45,10 @@ export interface ContestListItem {
   form_name: string
   registration_count: number
   created_at: string
+  /** 比赛时长，如 "5:00:00"（2026-10-04 加，供滚榜设置页显示） */
+  duration?: string
+  /** 封榜时长，如 "1:00:00"；空 = 无封榜期，滚榜无内容可揭晓 */
+  freeze_duration?: string
 }
 
 export interface ContestCreate {

@@ -18,6 +18,11 @@ interface Option {
   value: string
   label: string
   disabled?: boolean
+  /**
+   * 所属分组名。同一 group 的选项在下拉里会聚在一起并带分组标题。
+   * 不传则不分组（保持原有扁平行为，现有调用方无需改动）。
+   */
+  group?: string
 }
 
 const props = withDefaults(
@@ -49,6 +54,28 @@ const selectedLabel = computed(() => {
 const isPlaceholder = computed(
   () => !props.modelValue || !props.options.some((o) => o.value === props.modelValue),
 )
+
+/**
+ * 按 group 字段把 options 分组，保持原顺序。
+ * 没有 group 的选项归到空组（渲染时不带标题，等价于原来的扁平列表）。
+ * 这样既支持分组（滚榜设置页按比赛状态分组），又不影响现有调用方。
+ */
+const groupedOptions = computed(() => {
+  const out: Array<{ group: string; items: Option[] }> = []
+  const byName = new Map<string, { group: string; items: Option[] }>()
+  for (const opt of props.options) {
+    const name = opt.group ?? ''
+    let bucket = byName.get(name)
+    if (!bucket) {
+      bucket = { group: name, items: [] }
+      byName.set(name, bucket)
+      out.push(bucket)
+    }
+    bucket.items.push(opt)
+  }
+  return out
+})
+const hasGroups = computed(() => groupedOptions.value.some((g) => g.group !== ''))
 </script>
 
 <template>
@@ -87,7 +114,30 @@ const isPlaceholder = computed(
         class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-md border bg-popover text-popover-foreground"
       >
         <SelectViewport class="max-h-64 p-1">
+          <template v-if="hasGroups">
+            <div v-for="bucket in groupedOptions" :key="bucket.group">
+              <div
+                v-if="bucket.group"
+                class="px-2.5 py-1.5 text-xs font-medium text-muted-foreground"
+              >
+                {{ bucket.group }}
+              </div>
+              <SelectItem
+                v-for="opt in bucket.items"
+                :key="opt.value"
+                :value="opt.value"
+                :disabled="opt.disabled"
+                class="relative flex cursor-pointer select-none items-center gap-2 rounded-sm px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
+              >
+                <span class="flex-1 truncate">{{ opt.label }}</span>
+                <SelectItemIndicator>
+                  <Check class="size-4 text-primary" />
+                </SelectItemIndicator>
+              </SelectItem>
+            </div>
+          </template>
           <SelectItem
+            v-else
             v-for="opt in options"
             :key="opt.value"
             :value="opt.value"
