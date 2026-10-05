@@ -81,6 +81,31 @@ public class AccountsController {
         return new ApiException(502, OJ_UNAVAILABLE);
     }
 
+    /**
+     * 把 OJ 返回的 HTTP 状态码翻译成本服务的响应码。
+     *
+     * <p>为什么不能原样透传 401/403：前端 {@code http.ts} 的全局 401 处理器
+     * （{@code setUnauthorizedHandler}）把**任何** 401 都当成「本系统会话过期」，
+     * 于是清空会话并跳 /login；而 /login 的路由守卫又会 {@code fetchMe()} 复查，
+     * 发现 httpOnly cookie 仍在 → 已登录 → 重定向回 {@code /}。
+     * 于是「OJ 密码错了」被渲染成「莫名其妙被踢回首页」——
+     * 这正是 OJ 概览页（默认视图就是 teams）连不上时自动跳转首页的成因。
+     *
+     * <p>本服务自己的 401 只由 {@link AuthSessionFilter} 产生（路径 {@code /api/auth/*}
+     * 与 {@code /api/health} 之外），而这条 proxy 链路在过滤器之后执行，
+     * 因此「到达这里的上游 401」必然来自 OJ，与本系统会话无关。
+     *
+     * <p>其余 4xx（404 / 400 / 409 …）是 DJ 明确告诉调用方「该改什么」的业务错误，
+     * 继续透传（保留 truncate 限长），别把它们也吞成 502。
+     */
+    private ApiException upstreamHttpError(DomjudgeClient.HttpStatusException e) {
+        if (e.statusCode == 401 || e.statusCode == 403) {
+            log.warn("OJ 认证失败（上游 {}），转 502: {}", e.statusCode, e.body);
+            return new ApiException(502, "OJ 认证失败，请检查 OJ 配置中的账号与密码");
+        }
+        return new ApiException(e.statusCode, truncate(e.body, 300));
+    }
+
     // ==================== OJ 配置 CRUD ====================
 
     private OjConfigResponse toOjResponse(OjConfig c) {
@@ -428,7 +453,7 @@ public class AccountsController {
         try {
             return domjudge.getJson(c.getBaseUrl(), c.getUsername(), c.getPassword(), path, 30);
         } catch (DomjudgeClient.HttpStatusException e) {
-            throw new ApiException(e.statusCode, truncate(e.body, 300));
+            throw upstreamHttpError(e);
         } catch (Exception e) {
             throw badGateway(e);
         }
@@ -506,7 +531,7 @@ public class AccountsController {
             return domjudge.postForm(c.getBaseUrl(), c.getUsername(), c.getPassword(), "/api/users",
                     toStringMap(payload), 30);
         } catch (DomjudgeClient.HttpStatusException e) {
-            throw new ApiException(e.statusCode, truncate(e.body, 300));
+            throw upstreamHttpError(e);
         } catch (Exception e) {
             throw badGateway(e);
         }
@@ -519,7 +544,7 @@ public class AccountsController {
             return domjudge.postForm(c.getBaseUrl(), c.getUsername(), c.getPassword(), "/api/teams",
                     toStringMap(payload), 30);
         } catch (DomjudgeClient.HttpStatusException e) {
-            throw new ApiException(e.statusCode, truncate(e.body, 300));
+            throw upstreamHttpError(e);
         } catch (Exception e) {
             throw badGateway(e);
         }

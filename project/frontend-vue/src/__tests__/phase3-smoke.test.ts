@@ -22,6 +22,7 @@ const router = createRouter({
     { path: '/tools/:toolId', component: ToolView },
     { path: '/lottery', component: LotteryView },
     { path: '/award/:contestId', component: AwardView },
+    { path: '/award', component: { template: '<div />' } },
     { path: '/contests/:contestId', component: { template: '<div />' } },
   ],
 })
@@ -428,7 +429,7 @@ describe('Phase 3 颁奖 /award/:contestId', () => {
     expect(t).toContain('铜奖')
     expect(t).toContain('正式组')
     expect(t).toContain('队C')
-    expect(w.findAll('button').some((b) => b.text().includes('返回比赛详情'))).toBeTruthy()
+    expect(w.findAll('button').some((b) => b.text().includes('返回颁奖列表'))).toBeTruthy()
     // 3 个奖牌页 → 3 个圆点
     expect(w.findAll('button[aria-label^="第"]').length).toBe(3)
   })
@@ -453,6 +454,82 @@ describe('Phase 3 颁奖 /award/:contestId', () => {
     }
     const w = await mountView(AwardView, '/award/2')
     expect(w.text()).toContain('暂无获奖数据，请先配置奖牌并拉取榜单')
-    expect(w.findAll('button').some((b) => b.text().includes('返回比赛详情'))).toBeTruthy()
+    expect(w.findAll('button').some((b) => b.text().includes('返回颁奖列表'))).toBeTruthy()
+  })
+
+  // 回归：OJ 拉不到时颁奖页整页空白（实测 http://…:8800/award/421）
+  // 颁奖是赛后动作，OJ 常已关闭/凭据回收，但快照还在磁盘上。
+  it('实时榜单失败 → 退回缓存快照颁奖', async () => {
+    delete fixtures['GET /api/contests/2/scoreboard']
+    // fetch mock 对未命中的 GET 返回 404 {detail:'not found'}，等价于 OJ 不可用
+    fixtures['GET /api/contests/2/scoreboard/cache'] = {
+      has_draft: true, has_last_good: true, current_default: 'last_good',
+      draft: null, last_good: null, scoreboard: scoreboardData,
+    }
+
+    const w = await mountView(AwardView, '/award/2')
+    const t = w.text()
+    // 缓存里的队伍应当渲染出来，而不是只剩一句红字。
+    // 首页是铜奖（MEDAL_DEFS 顺序 bronze→silver→gold），故断言队C；
+    // 金奖那页用圆点数间接证明（同 3 页说明三档奖牌都从缓存构出来了）。
+    expect(t).toContain('队C')
+    expect(w.findAll('button[aria-label^="第"]').length).toBe(3)
+  })
+
+  it('实时失败且无缓存 → 才显示错误态（兜底不能吞掉真实错误）', async () => {
+    delete fixtures['GET /api/contests/2/scoreboard']
+    fixtures['GET /api/contests/2/scoreboard/cache'] = {
+      has_draft: false, has_last_good: false, current_default: 'none',
+      draft: null, last_good: null, scoreboard: null,
+    }
+
+    const w = await mountView(AwardView, '/award/2')
+    expect(w.text()).toContain('not found')
+  })
+
+  // 回归：OJ 请求 200 但全员 0 解（刚比完 / 无提交）时不能只给空页。
+  // 奖牌只发给 num_solved>0 的队伍，所以 live 有 rows 也构不出任何奖项。
+  it('实时返回全员 0 解 → 也要退回有奖牌的缓存快照', async () => {
+    fixtures['GET /api/contests/2/scoreboard'] = {
+      rows: [
+        { rank: 1, team_id: 'T1', team_name: '队A', organization: '', num_solved: 0, total_time: 0, problems: [], registration_data: {}, medal: null, group: '正式组' },
+        { rank: 2, team_id: 'T2', team_name: '队B', organization: '', num_solved: 0, total_time: 0, problems: [], registration_data: {}, medal: null, group: '正式组' },
+      ],
+      problems: [], contest_time: '05:00:00', state: {}, medal_config: null,
+    }
+    fixtures['GET /api/contests/2/scoreboard/cache'] = {
+      has_draft: true, has_last_good: true, current_default: 'draft',
+      draft: null, last_good: null, scoreboard: scoreboardData,
+    }
+
+    const w = await mountView(AwardView, '/award/2')
+    const t = w.text()
+    expect(t).not.toContain('暂无获奖数据')
+    expect(t).toContain('铜奖')
+  })
+
+  it('实时全员 0 解且缓存也无奖牌 → 才显示空态', async () => {
+    const empty = {
+      rows: [
+        { rank: 1, team_id: 'T1', team_name: '队A', organization: '', num_solved: 0, total_time: 0, problems: [], registration_data: {}, medal: null, group: '正式组' },
+      ],
+      problems: [], contest_time: '05:00:00', state: {}, medal_config: null,
+    }
+    fixtures['GET /api/contests/2/scoreboard'] = empty
+    fixtures['GET /api/contests/2/scoreboard/cache'] = {
+      has_draft: true, has_last_good: false, current_default: 'draft',
+      draft: null, last_good: null, scoreboard: empty,
+    }
+
+    const w = await mountView(AwardView, '/award/2')
+    expect(w.text()).toContain('暂无获奖数据，请先配置奖牌并拉取榜单')
+  })
+
+  // 返回应回「颁奖」列表（/award），不是从未去过的比赛详情页
+  it('返回按钮与 Esc 都回颁奖列表 /award', async () => {
+    const w = await mountView(AwardView, '/award/2')
+    await clickButton(w, '返回颁奖列表')
+    await flushPromises()
+    expect(router.currentRoute.value.path).toBe('/award')
   })
 })

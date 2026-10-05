@@ -50,22 +50,33 @@ export function testOjConnection(id: number): Promise<TestConnectionResult> {
 }
 
 // ─── OJ 代理只读视图 ───────────────────────────────────────────────
+//
+// 全部带 skipAuthRedirect: true —— 这条链路的 401 来自 DOMjudge（账号密码不对），
+// 不是本站会话过期。实测 bug：OJ 概览页默认视图是 teams，OJ 鉴权失败时
+// 请求返回 401 → 前端全局处理器 clearSession() + 跳 /login → /login 的路由守卫
+// 又 fetchMe() 发现 cookie 还在（已登录）→ 重定向回 / → 表现为
+//「OJ 概览页自己弹回首页」。skipAuthRedirect 让 401 按普通错误由页面 ErrorState
+// 展示，而不是踢会话。
+// 后端 AccountsController.upstreamHttpError 也已把上游 401/403 转 502，两端一致。
 
 export function ojProxyContests(configId: number): Promise<OjProxyContest[]> {
-  return request<OjProxyContest[]>(`/api/oj-proxy/${configId}/contests`)
+  return request<OjProxyContest[]>(`/api/oj-proxy/${configId}/contests`, {
+    skipAuthRedirect: true,
+  })
 }
 
 export function ojProxyTeams(configId: number): Promise<OjProxyTeam[]> {
-  return request<OjProxyTeam[]>(`/api/oj-proxy/${configId}/teams`)
+  return request<OjProxyTeam[]>(`/api/oj-proxy/${configId}/teams`, { skipAuthRedirect: true })
 }
 
 export function ojProxyUsers(configId: number): Promise<OjProxyUser[]> {
-  return request<OjProxyUser[]>(`/api/oj-proxy/${configId}/users`)
+  return request<OjProxyUser[]>(`/api/oj-proxy/${configId}/users`, { skipAuthRedirect: true })
 }
 
 export function ojProxyCategories(configId: number, contestId: string): Promise<OjProxyCategory[]> {
   return request<OjProxyCategory[]>(
     `/api/oj-proxy/${configId}/categories?contest_id=${encodeURIComponent(contestId)}`,
+    { skipAuthRedirect: true },
   )
 }
 
@@ -75,5 +86,6 @@ export function ojProxyOrganizations(
 ): Promise<OjProxyOrganization[]> {
   return request<OjProxyOrganization[]>(
     `/api/oj-proxy/${configId}/organizations?contest_id=${encodeURIComponent(contestId)}`,
+    { skipAuthRedirect: true },
   )
 }

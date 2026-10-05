@@ -356,16 +356,47 @@ class AccountsControllerValidationAndLeakTest {
     }
 
     @Test
-    @DisplayName("S1 边界: HttpStatusException 分支仍透传 DJ 状态码（不能被我的 502 逻辑误伤）")
-    void httpStatusExceptionBranchUnchanged() throws Exception {
+    @DisplayName("OJ 鉴权失败（上游 401）→ 转 502，绝不透传 401 给前端")
+    void upstream401Becomes502() throws Exception {
         Harness h = harness();
         stubConfig(h);
         when(h.domjudge().getJson(anyString(), anyString(), anyString(), anyString(), anyInt()))
                 .thenThrow(new DomjudgeClient.HttpStatusException(401, "Invalid credentials"));
 
+        // 透传 401 会让前端 http.ts 的全局处理器当成「本站会话过期」：
+        // clearSession() + 跳 /login，而 /login 守卫 fetchMe() 发现 cookie 还在
+        // → 重定向回 /。实测症状就是「OJ 概览页自己弹回首页」。
+        String body = h.mockMvc().perform(get("/api/oj-proxy/1/users"))
+                .andExpect(status().isBadGateway())
+                .andReturn().getResponse().getContentAsString();
+        assertFalse(body.contains("Invalid credentials"),
+                "上游 body 不应直接回显给客户端: " + body);
+        assertTrue(body.contains("OJ"), "应给出可读的固定文案，实际=" + body);
+    }
+
+    @Test
+    @DisplayName("OJ 权限不足（上游 403）→ 同样转 502（403 也可能被误当会话问题）")
+    void upstream403Becomes502() throws Exception {
+        Harness h = harness();
+        stubConfig(h);
+        when(h.domjudge().getJson(anyString(), anyString(), anyString(), anyString(), anyInt()))
+                .thenThrow(new DomjudgeClient.HttpStatusException(403, "Forbidden"));
+
+        h.mockMvc().perform(get("/api/oj-proxy/1/teams"))
+                .andExpect(status().isBadGateway());
+    }
+
+    @Test
+    @DisplayName("S1 边界: 其余上游 4xx 仍原样透传状态码（404 是 DJ 的业务错误，别吞成 502）")
+    void nonAuth4xxStillPassesThrough() throws Exception {
+        Harness h = harness();
+        stubConfig(h);
+        when(h.domjudge().getJson(anyString(), anyString(), anyString(), anyString(), anyInt()))
+                .thenThrow(new DomjudgeClient.HttpStatusException(404, "No such contest"));
+
         h.mockMvc().perform(get("/api/oj-proxy/1/users"))
-                .andExpect(status().isUnauthorized())
-                .andExpect(content().string(org.hamcrest.Matchers.containsString("Invalid credentials")));
+                .andExpect(status().isNotFound())
+                .andExpect(content().string(org.hamcrest.Matchers.containsString("No such contest")));
     }
 
     @Test

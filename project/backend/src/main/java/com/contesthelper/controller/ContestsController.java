@@ -1039,6 +1039,13 @@ public class ContestsController {
             return data;
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
+        } catch (ApiException e) {
+            // 业务异常（未关联 OJ / OJ 比赛 ID 为空 / 比赛不存在…）必须原样透出。
+            // 它本身就是 RuntimeException，会被下面这个 catch (Exception) 吃掉并
+            // 统一转成 "OJ 服务不可用" —— 而「没配 OJ 比赛 ID」和「OJ 连不上」
+            // 是两件完全不同的事，前者被报成后者会让人白排查网络（实测：颁奖页
+            // oj_contest_id 为空却提示 "OJ 服务不可用"，而 OJ 本身完全正常）。
+            throw e;
         } catch (Exception e) {
             throw ApiException.badGateway(e, log);
         }
@@ -1105,6 +1112,9 @@ public class ContestsController {
             return out;
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
+        } catch (ApiException e) {
+            // 同 getScoreboard：业务异常原样透出，不被泛化的 502 掩盖
+            throw e;
         } catch (Exception e) {
             throw ApiException.badGateway(e, log);
         }
@@ -1131,6 +1141,9 @@ public class ContestsController {
             return scoreboardService.buildResolverData(contestId);
         } catch (IllegalArgumentException e) {
             throw ApiException.badRequest(e.getMessage());
+        } catch (ApiException e) {
+            // 同 getScoreboard：业务异常原样透出
+            throw e;
         } catch (Exception e) {
             throw ApiException.badGateway(e, log);
         }
