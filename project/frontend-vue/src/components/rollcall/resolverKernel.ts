@@ -378,6 +378,10 @@ export function mountResolverKernel(
     s.setProperty('--rb-colW', M.colW+'px');
     s.setProperty('--rb-rowFont', M.rowFont+'px');
     s.setProperty('--rb-nameH', M.rowHeight*0.6+'px');
+    /* #probhead (the A–M strip) is sized with height:var(--rb-probStrip) in
+       resolver.css — it must be a real CSS variable, not just a JS number, or
+       the strip collapses to `auto` and covers the first row. */
+    s.setProperty('--rb-probStrip', M.probStrip+'px');
     /* the rows band starts below the header and the A–M strip, and stops above
        the legend band */
     s.setProperty('--rb-probTop', (M.headerHeight + M.probStrip)+'px');
@@ -1146,8 +1150,12 @@ export function mountResolverKernel(
     // 换成数据里带的（缺省用 nekovisi 自己的名字），避免冒认原项目。
     banner.textContent = (D.contest as any).banner || 'ICPC Resolver';
     q('spVer').textContent = (D.contest as any).footer || 'ICPC Resolver';
-    const host = q('spHost');
-    const tech = q('spTech');
+    /* spHost / spTech only exist in the full splash body. q() throws on a
+       missing node, which used to abort paintSplash() mid-way and leave the
+       kernel dead (no input, no rAF) whenever the splash body was the slim
+       one. Both are decorative credits, so look them up softly. */
+    const host = rootEl.querySelector<HTMLElement>('#spHost');
+    const tech = rootEl.querySelector<HTMLElement>('#spTech');
     if (host) host.textContent = (D.contest as any).host || '';
     if (tech) tech.textContent = (D.contest as any).tech || '';
     q('spTitle').textContent = title;
