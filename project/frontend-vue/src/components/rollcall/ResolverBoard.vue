@@ -28,7 +28,7 @@ import '@/components/rollcall/resolver.css'
 export type ResolverCommandName =
   | 'advance' | 'reverse' | 'begin' | 'toggleAuto'
   | 'speedUp' | 'speedDown' | 'toggleInfo' | 'toggleLegend'
-  | 'setGiveAwards'
+  | 'setGiveAwards' | 'applySettings'
 
 export interface ResolverCommand {
   name: ResolverCommandName
@@ -37,6 +37,7 @@ export interface ResolverCommand {
   /**
    * 命令载荷。视图切换用 'splash'|'board'|'award'|'toggle'；
    * setGiveAwards 用字符串 'true'/'false'（IPC 通道传的是字符串）。
+   * applySettings 用 JSON：{"showInfo":bool,"showLegend":bool,"speed":number}
    */
   payload?: string
 }
@@ -83,6 +84,21 @@ function dispatch(c: ResolverCommand | undefined) {
     case 'toggleInfo': kernel.toggleInfo(); break
     case 'toggleLegend': kernel.toggleLegend(); break
     case 'setGiveAwards': kernel.setGiveAwards(c.payload !== 'false'); break
+    // 载荷是 JSON 字符串（跨标签页只能传可结构化克隆的值）。
+    // 解析失败就整个忽略：半套设置比不改更糟（图例关了但速度还是 1×，
+    // 观众看不出来，操作者却以为已经切过去了）。
+    case 'applySettings': {
+      if (!c.payload) break
+      try {
+        const o = JSON.parse(c.payload) as {
+          showInfo?: boolean; showLegend?: boolean; speed?: number
+        }
+        kernel.applySettings(o)
+      } catch {
+        // 忽略：内核保持原状
+      }
+      break
+    }
   }
 }
 
@@ -112,6 +128,9 @@ defineExpose({
   getState: () => kernel?.getState(),
   getPlan: () => kernel?.getPlan(),
   getDebug: () => kernel?.getDebug(),
+  /** 播放台用它在挂载后把持久化设置一次性套上去 */
+  applySettings: (o: { showInfo?: boolean; showLegend?: boolean; speed?: number }) =>
+    kernel?.applySettings(o),
 })
 </script>
 

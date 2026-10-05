@@ -32,6 +32,15 @@ export interface ResolverKernel {
   toggleLegend(): void
   speedUp(): void
   speedDown(): void
+  /**
+   * 显式设置「图例 / what-if / 速度」。
+   *
+   * 与 toggle 系列、speedUp 系列的区别：那几个是**翻转/递进**语义（内部状态
+   * 单向推导），只能用于「用户点了一下」。要把持久化下来的值套到重开的
+   * 播放台上必须用这个 —— 用 toggle 的话重开一次就翻转一次，刷新两次
+   * 又翻回去了。
+   */
+  applySettings(o: { showInfo?: boolean; showLegend?: boolean; speed?: number }): void
   getState(): ResolverKernelState
   /** 预生成的滚榜计划（用于配置页预览步数 / 校验覆盖率） */
   getPlan(): ResolverPlanStep[]

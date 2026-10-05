@@ -12,7 +12,7 @@
  *
  * 加载失败必须**一眼看出来**：投屏现场白屏会让人以为滚榜卡住了。
  */
-import { onBeforeUnmount, onMounted, ref } from 'vue'
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useRoute } from 'vue-router'
 
 import ResolverBoard from '@/components/rollcall/ResolverBoard.vue'
@@ -22,6 +22,7 @@ import {
 } from '@/composables/useRollcallChannel'
 import type { RollcallState } from '@/composables/useRollcallChannel'
 import { previewRollcall, readRollcallSlot } from '@/api/rollcall'
+import { loadSetup } from '@/composables/rollcallSetupPersist'
 import { DEMO_ROLLCALL_DATA } from '@/data/demoRollcallData'
 import type { ResolverContestData } from '@/types/rollcall'
 
@@ -38,12 +39,43 @@ const seq = ref(0)
 const command = ref<ResolverCommand | undefined>()
 
 const giveAwards = ref(q.awards !== 'false')
+
+/* 播放台是**另一个标签页**：直接刷新它（F5 / 投影重连）时，URL 里只有
+   awards，没有图例/what-if/速度。所以这里从设置页持久化的那份里恢复。
+   用 applySettings 显式下发而不是 toggle —— toggle 是翻转语义，刷新一次
+   翻一次，刷新两次就翻回去了（而用户并没有动那个开关）。 */
+const persisted = loadSetup()
+const wantShowInfo = persisted.showInfo ?? true
+const wantShowLegend = persisted.showLegend ?? true
+const wantSpeed = persisted.speed ?? 1
+
 /* 播放台永远以榜单开场。封面视图只能从内核内部进入（`?view=splash` 曾是
    外部入口，而它指向的精简 splash body 缺 spHost/spTech，会让内核中途抛错
    变死屏）。要插封面就绪到比赛之间用 Space 一步步揭晓，或用 Award 按钮。 */
 const initialView = 'board' as const
 
 const board = ref<InstanceType<typeof ResolverBoard> | null>(null)
+
+/**
+ * 内核挂载后把恢复出来的设置一次性套上去。
+ *
+ * 不能只依赖设置页下发：播放台可能是**先开着、设置页后关掉**（或反过来），
+ * 中途没有任何设置页推送时，内核就一直停在 showLegend=true、speed=1 的
+ * 初始值上，与设置页显示的不一致。
+ */
+let appliedOnce = false
+function applyPersisted() {
+  if (appliedOnce || !board.value) return
+  appliedOnce = true
+  board.value.applySettings?.({
+    showInfo: wantShowInfo,
+    showLegend: wantShowLegend,
+    speed: wantSpeed,
+  })
+}
+
+// board 是 template ref：数据加载完才挂载，所以要 watch 而不是直接调
+watch(board, applyPersisted)
 
 function push(name: ResolverCommand['name'], payload?: string) {
   seq.value += 1

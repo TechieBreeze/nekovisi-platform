@@ -1161,6 +1161,39 @@ export function mountResolverKernel(
     say(on ? 'Awards on' : 'Awards off')
   }
 
+  /**
+   * 一次性把内核设成设置页持久化下来的样子。
+   *
+   * 为什么必须是 setter 而不是 toggle：toggleInfo/toggleLegend 是「翻转」，
+   * speedUp/speedDown 是「按 1.5 倍递进」，两者都依赖旧状态推导新状态。
+   * 播放台刷新后要恢复用户上次的选择，若用 toggle 实现，刷新一次翻一次、
+   * 刷新两次就翻回去了 —— 而用户根本没动过那个开关。
+   */
+  function applySettings(o: { showInfo?: boolean; showLegend?: boolean; speed?: number }) {
+    if (o.showInfo !== undefined && o.showInfo !== S.showInfo) {
+      S.showInfo = o.showInfo
+      paintIfBox()
+    }
+    if (o.showLegend !== undefined && o.showLegend !== S.showLegend) {
+      S.showLegend = o.showLegend
+      // 必须自己同步 DOM：#legend 的 display 只有 setView('board') 和
+      // toggleLegend 会设，而后者是翻转语义、这里要的是显式赋值。
+      // 少了这一行会出现「内核已经按无图例重算了行高，图例却还显示在屏幕上」
+      // —— 行带少留了 legendBand 的高度，图例压在最后一行队伍上。
+      const lg = rootEl.querySelector('#legend')
+      if (lg) lg.style.display = S.showLegend ? '' : 'none'
+      // 图例带是行高预算的一部分（legendBand），所以必须让内核重算布局
+      layout()
+    }
+    if (o.speed !== undefined && Number.isFinite(o.speed)) {
+      // 夹取区间与 speedUp/speedDown 一致：脏值不能把停顿算成 0 或负数
+      S.speed = Math.min(8, Math.max(0.25, o.speed))
+    }
+    // HUD 隐藏时 #bSpeed 不在文档流，但仍在 DOM 里，照常同步文案
+    const bSpeed = rootEl.querySelector('#bSpeed')
+    if (bSpeed) bSpeed.textContent = 'Speed ' + S.speed.toFixed(1) + '×'
+  }
+
   /* why 决定这一张卡只念什么：
        'first' 一血      —— 卡上不放奖牌，避免和下一张重复
        'medal' 奖牌      —— 一血已经在上一张念过了
@@ -1731,6 +1764,7 @@ export function mountResolverKernel(
     setAuto,
     setView: (v) => setView(v),
     toggleInfo, toggleLegend, speedUp, speedDown,
+    applySettings,
     getState,
     /* 暴露预生成的计划。plan 里记的是「生成那一刻的队」—— 播放时队会往上
        爬，所以验证覆盖率必须看 plan，不能看播放态的 .row.focus。 */

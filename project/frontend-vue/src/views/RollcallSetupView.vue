@@ -15,28 +15,21 @@ import { useRouter } from 'vue-router'
 import {
   isPlaybackLive, playback, rollcallChannelAvailable, sendRollcallCommand,
 } from '@/composables/useRollcallChannel'
+import { usePersistentSetup } from '@/composables/rollcallSetupPersist'
 import type { ResolverCommandName } from '@/components/rollcall/ResolverBoard.vue'
 import {
-  listRollcallSlots, snapshotRollcall, type RollcallSlotMeta,
+  listRollcallSlots, type RollcallSlotMeta,
 } from '@/api/rollcall'
-import { listContests } from '@/api/contests'
-import type { ContestListItem } from '@/types/contest'
 import { Button } from '@/components/ui/button'
-import { Select } from '@/components/ui/select'
 import { Checkbox } from '@/components/ui/checkbox'
 
 const router = useRouter()
 
 /* ── 数据源 ── */
 const slots = ref<RollcallSlotMeta[]>([])
-const contests = ref<ContestListItem[]>([])
-const dataSource = ref<'live' | '1' | '2' | '3' | '4'>('1')
+const dataSource = ref<'1' | '2' | '3' | '4'>('1')
 const contestId = ref<number | null>(null)
-const saving = ref(false)
 const dataError = ref('')
-const dataNotice = ref('')
-/** 等待二次确认的槽位：非 null 时，下一次点「存入槽位 N」就是覆盖 */
-const overwritePending = ref<number | null>(null)
 
 async function loadSlots() {
   try {
@@ -47,141 +40,126 @@ async function loadSlots() {
 }
 
 /**
- * 比赛按「能否拉滚榜数据」分组。
- *
- * 分组依据是 ContestPushService.cleanupContestEntities 的注释：
- * 归档会按 user → team → group → organization → contest 的顺序**删掉
- * DOMjudge 上的全部实体**，oj_contest_id 也不再可用。所以：
- *
- *   preparing  OJ 上还没建赛        → 不可用
- *   running    进行中，未封榜        → 可拉，但通常没有可揭晓的提交（仅供预演）
- *   finished   oj_contest_id 还在    → **主用**（滚榜的正常来源）
- *   archiving  正在删除 OJ 实体      → 不可用（数据正在消失）
- *   archived   OJ 实体已删          → 不可用
- *
- * 前两项之外的一律不列出：让操作员选一个明知拉不到数据的比赛没有意义。
- */
-const USABLE_STATUS = ['finished', 'running'] as const
-
-const contestGroups = computed(() => {
-  const usable = contests.value
-    .filter(c => (USABLE_STATUS as readonly string[]).includes(c.status))
-    .sort((a, b) => b.id - a.id)
-  const finished = usable.filter(c => c.status === 'finished')
-  const running = usable.filter(c => c.status === 'running')
-  return [
-    { label: '已结束（推荐）', items: finished },
-    { label: '进行中（未封榜，仅供预演）', items: running },
-  ].filter(g => g.items.length > 0)
-})
-
-/** 选中的比赛是否设了封榜时长 —— 没封榜期的比赛滚榜是空转 */
-const selectedContest = computed(() =>
-  contests.value.find(c => c.id === contestId.value) ?? null)
-const selectedHasFreeze = computed(() => {
-  const f = selectedContest.value?.freeze_duration
-  return !!f && f.trim() !== '' && !/^0+(:0+)*$/.test(f.trim())
-})
-
-/**
- * 播的是**数据源**，不是比赛下拉。选槽位 N 播的就是槽位 N 里存的那份数据，
- * 它的封榜与否由后端随槽位元数据一起给回（`freeze_enabled`）—— 后端一直
- * 在返回这个字段，前端之前从没读过，于是提示挂在了比赛下拉上：选一场
- * 没封榜期的比赛、播一个有封榜的槽位时会谎报「不会有揭晓步骤」，反过来
- * 该提示时一句没有。两种错都在实测里出现过。
+ * 播的是**数据源**。选槽位 N 播的就是槽位 N 里存的那份数据，它的封榜与否
+ * 由后端随槽位元数据一起给回（`freeze_enabled`）—— 后端一直在返回这个字段，
+ * 前端之前从没读过，于是提示挂在了比赛下拉上：选一场没封榜期的比赛、播一个
+ * 有封榜的槽位时会谎报「不会有揭晓步骤」。空槽不下结论。
  */
 const sourceHasFreeze = computed<boolean | null>(() => {
-  if (dataSource.value === 'live') return selectedHasFreeze.value
   const s = slots.value[Number(dataSource.value) - 1]
-  if (!s?.occupied) return null          // 空槽谈不上封榜，别提前下结论
+  if (!s?.occupied) return null
   return s.freeze_enabled
 })
 
-/* ── Select 组件的 modelValue 是 string，ref 里存的是 number/null ── */
-const contestIdStr = computed({
-  get: () => (contestId.value == null ? '' : String(contestId.value)),
-  set: (v: string) => { contestId.value = v ? Number(v) : null },
-})
-const slotStr = computed({
-  get: () => dataSource.value,
-  set: (v: string) => { dataSource.value = v as typeof dataSource.value },
-})
-
-/** 比赛下拉的选项：按状态分组，归档/建赛前的不列（OJ 上已删或还没建） */
-const contestOptions = computed(() =>
-  contestGroups.value.flatMap(g =>
-    g.items.map(c => ({
-      value: String(c.id),
-      label: c.freeze_duration ? c.name : `${c.name}（无封榜期）`,
-      group: g.label,
-    }))))
-
-/** 槽位下拉的选项：空槽禁用，避免选了才知道没数据 */
-const slotOptions = computed(() => [
-  { value: 'live', label: '实时拉取（每次播放都连 OJ）' },
-  ...slots.value.map(s => ({
-    value: String(s.slot),
-    label: s.occupied
-      ? `槽位 ${s.slot} · ${s.contest_name}（${s.team_count} 队 / ${s.pending_count} 步）`
-      : `槽位 ${s.slot} · 空`,
-    disabled: !s.occupied,
-  })),
-])
-
-async function loadContests() {
-  try {
-    contests.value = await listContests()
-  } catch (e) {
-    dataError.value = e instanceof Error ? e.message : String(e)
-  }
+/* ── 卡片化的数据源 ──
+   下拉框在这个场景是纯负担：选项文案被截断（「槽位 1 · 滚榜验证·有封榜（40 队
+   / 43 步）」在 320px 里只能看到前半段），而「这份数据能不能滚、有没有封榜、
+   什么时候存的」正是要一眼看完的东西 —— 全都塞不进一个下拉行。
+   改成卡片：点哪张播哪张，空槽显示为不可选（aria-disabled + 无 pointer），
+   而不是选中后再弹「槽位是空的」错误。 */
+interface SourceCard {
+  key: string
+  slot: number | null
+  title: string
+  subtitle: string
+  meta: RollcallSlotMeta | null
+  disabled: boolean
+  badge: string | null
+  /** 卡片主指标：播放时最该先看的那几个数 */
+  stats: { label: string; value: string }[]
+  note: string | null
 }
 
-/** 把当前比赛的实时数据存进指定槽位（快照） */
-async function saveSnapshot(slot: number) {
-  if (!contestId.value) {
-    dataError.value = '请先选择比赛'
-    return
-  }
-  // 二次点击 = 显式覆盖
-  const overwrite = overwritePending.value === slot
-  overwritePending.value = null
-  saving.value = true
-  dataError.value = ''
-  dataNotice.value = ''
-  try {
-    const r = await snapshotRollcall(contestId.value, slot, overwrite)
-    dataNotice.value = `已存入槽位 ${slot}：${r.slot.team_count} 队 / ${r.slot.problem_count} 题，`
-      + `${r.pending_count} 条待揭晓`
-    if (r.warnings.length) dataNotice.value += `（告警：${r.warnings.join('；')}）`
-    await loadSlots()
-    // 存完直接切到该槽位：用户接着就能点「开始滚榜」滚这一份
-    dataSource.value = String(slot) as typeof dataSource.value
-    overwritePending.value = null
-  } catch (e) {
-    const msg = e instanceof Error ? e.message : String(e)
-    // 409 = 槽位已占用。转成「再点一次即覆盖」，而不是弹原生 confirm
-    // （部分内嵌浏览器禁用了 window.confirm，会静默返回 false）。
-    if (msg.includes('占用')) {
-      overwritePending.value = slot
-      dataError.value = `槽位 ${slot} 已被「${slots.value[slot - 1]?.contest_name ?? '其他比赛'}」占用。`
-        + '再点一次「存入槽位」即覆盖（原快照会丢失）。'
-    } else {
-      dataError.value = msg
-    }
-  } finally {
-    saving.value = false
-  }
+const FREEZE_BADGE = '有封榜'
+
+/** 存快照的时间 → 「2 天前」这种相对表述（列表里比绝对时间好扫） */
+function relativeTime(iso: string | null): string {
+  if (!iso) return ''
+  const then = new Date(iso).getTime()
+  if (Number.isNaN(then)) return ''
+  const mins = Math.floor((Date.now() - then) / 60000)
+  if (mins < 1) return '刚刚'
+  if (mins < 60) return `${mins} 分钟前`
+  const hours = Math.floor(mins / 60)
+  if (hours < 24) return `${hours} 小时前`
+  const days = Math.floor(hours / 24)
+  return days < 30 ? `${days} 天前` : new Date(iso).toLocaleDateString('zh-CN')
 }
 
-onMounted(() => { loadSlots(); loadContests() })
+/** 有几个槽位已存过数据。空槽提示只在真的一个都没有时给。 */
+const occupiedCount = computed(() => slots.value.filter(s => s.occupied).length)
 
-/* ── 设置项：全部走同一条下发通道 ── */
+const sourceCards = computed<SourceCard[]>(() => {
+  // 只有槽位卡。此前还有一张「实时拉取」卡（连 OJ 现场取数），但它和
+  // 「先把数据存进槽位」是两条互相冲突的路径：存快照的入口已经移到
+  // 比赛详情 → 榜单（那才是拉数据的地方，比赛上下文在那里最完整），
+  // 设置页就只负责「播哪一份」。5 张卡里 4 张是槽位、1 张是别的模式，
+  // 反而让「点哪张播哪张」这件事不纯粹。
+  const cards: SourceCard[] = []
+  for (const s of slots.value) {
+    const occupied = !!s.occupied
+    cards.push({
+      key: String(s.slot),
+      slot: s.slot,
+      title: `槽位 ${s.slot}`,
+      subtitle: occupied ? (s.contest_name ?? '（无标题）') : '空槽位',
+      meta: s,
+      disabled: !occupied,
+      badge: occupied && s.freeze_enabled ? FREEZE_BADGE : null,
+      stats: occupied
+        ? [
+            { label: '队伍', value: String(s.team_count) },
+            { label: '题目', value: String(s.problem_count) },
+            { label: '待揭晓', value: String(s.pending_count) },
+          ]
+        : [],
+      note: occupied
+        ? (s.saved_at ? `存入于 ${relativeTime(s.saved_at)}` : null)
+        : '在比赛详情 → 榜单 存入',
+    })
+  }
+  return cards
+})
+
+/** 点卡片 = 选数据源。空槽不可点（disabled），live 卡在没选比赛时也不可点。 */
+function pickSource(key: string) {
+  const s = slots.value[Number(key) - 1]
+  if (!s?.occupied) return
+  dataSource.value = key as typeof dataSource.value
+}
+
+onMounted(() => { loadSlots() })
+
+/* ── 设置项 + 本地持久化 ──
+   上一版这四项全在内存 ref 里，刷新即丢。滚榜是现场操作：设置页会被刷新、
+   关掉重开、甚至换一台机接投影 —— 每次开场前重设一遍「插入颁奖停顿」和
+   「图例」是真实会发生的。持久化的读写与校验见 rollcallSetupPersist.ts
+   （播放台读的是同一份，两个标签页必须共用一个实现）。 */
 const settings = ref({
   showLegend: true,
   showInfo: true,
   giveAwards: true,
   speed: 1,
 })
+
+/* 恢复必须在 watch([dataSource, slots]) 注册**之前**：那个 watch 会在
+   immediate 时把槽位的 contest_id 回填进 contestId，先恢复就会被覆盖
+   （首次进页面 slots 还是空数组，回填不发生，于是永远是默认值）。 */
+usePersistentSetup(
+  () => ({
+    dataSource: dataSource.value,
+    contestId: contestId.value,
+    ...settings.value,
+  }),
+  (s) => {
+    dataSource.value = s.dataSource as typeof dataSource.value
+    contestId.value = s.contestId
+    settings.value.showLegend = s.showLegend
+    settings.value.showInfo = s.showInfo
+    settings.value.giveAwards = s.giveAwards
+    settings.value.speed = s.speed
+  },
+)
 
 /** 乐观值：命令发出后立刻更新，播放台回传 state 只会覆盖 speed/step */
 const step = ref(0)
@@ -231,7 +209,6 @@ const pb = computed(() => playback.value)
  * 反过来据此补上 contestId（播放台要拿它当 key，跨标签页也要按比赛隔离）。
  */
 const canStart = computed(() => {
-  if (dataSource.value === 'live') return !!contestId.value
   const s = slots.value[Number(dataSource.value) - 1]
   return !!s?.occupied
 })
@@ -243,7 +220,6 @@ const canStart = computed(() => {
  * null。
  */
 watch([dataSource, slots], ([ds, list]) => {
-  if (ds === 'live') return
   const s = list[Number(ds) - 1]
   if (s?.occupied && s.contest_id != null && !contestId.value) {
     contestId.value = s.contest_id
@@ -252,21 +228,17 @@ watch([dataSource, slots], ([ds, list]) => {
 
 function openPlayer() {
   if (!canStart.value) {
-    dataError.value = dataSource.value === 'live'
-      ? '请先选择比赛'
-      : `槽位 ${dataSource.value} 是空的，请先「存入槽位 ${dataSource.value}」或换一个槽位`
+    dataError.value = `槽位 ${dataSource.value} 是空的，请换一个槽位`
     return
   }
   dataError.value = ''
   // 兜底：watch 应该已经回填过了，但 contestId 为空时 URL 里的 contest=''
-  // 会让播放台在 live 模式下无从判断该拉哪场比赛（slot 模式下无碍）。
+  // 会让播放台拿不到 key（跨标签页要按比赛隔离）。
   const effContest = contestId.value
-    ?? (dataSource.value !== 'live'
-      ? slots.value[Number(dataSource.value) - 1]?.contest_id
-      : null)
+    ?? slots.value[Number(dataSource.value) - 1]?.contest_id ?? null
   const q = new URLSearchParams({
     contest: effContest != null ? String(effContest) : '',
-    // 'live' 或 '1'..'4' —— 播放台据此决定读槽位还是实时拉
+    // '1'..'4' —— 播放台据此决定读哪个槽位
     slot: dataSource.value,
     awards: String(settings.value.giveAwards),
   })
@@ -323,7 +295,7 @@ watch(pb, (s) => {
         </span>
         <Button
           :disabled="!canStart"
-          :title="canStart ? '' : '请先选择比赛并把数据存入槽位'"
+          :title="canStart ? '' : '所选槽位是空的，请先在比赛详情的榜单页存入快照'"
           @click="openPlayer"
         >
           开始滚榜
@@ -338,60 +310,101 @@ watch(pb, (s) => {
       当前浏览器不支持 BroadcastChannel，设置改动无法自动同步到播放台，请手动刷新播放页。
     </p>
 
-    <!-- 数据源 -->
+    <!-- 滚榜数据 -->
     <section class="rounded-lg border p-4">
-      <h2 class="mb-3 text-sm font-semibold">数据源</h2>
-      <div class="grid gap-3 sm:grid-cols-2">
-        <div class="flex flex-col gap-1.5">
-          <span class="text-sm text-muted-foreground">比赛</span>
-          <Select
-            v-model="contestIdStr"
-            :options="contestOptions"
-            :placeholder="contestGroups.length ? '选择比赛…' : '没有可用的比赛'"
-          />
-        </div>
-        <div class="flex flex-col gap-1.5">
-          <span class="text-sm text-muted-foreground">滚榜数据</span>
-          <Select v-model="slotStr" :options="slotOptions" placeholder="选择数据源…" />
-          <span
-            v-if="sourceHasFreeze === false"
-            class="text-xs text-amber-600 dark:text-amber-400"
-          >
-            这份数据没设封榜时长，滚榜只能扫榜、不会有揭晓步骤
-          </span>
-        </div>
-      </div>
-
-      <!-- 存快照：现场断网 / OJ 关掉时靠它兜底 -->
-      <div class="mt-4">
-        <span class="mb-2 block text-sm text-muted-foreground">
-          把当前比赛的实时数据存入槽位
-        </span>
-        <div class="flex flex-wrap gap-2">
-          <Button
-            v-for="n in 4" :key="n"
-            variant="outline"
-            size="sm"
-            :disabled="saving || !contestId"
-            @click="saveSnapshot(n)"
-          >
-            存入槽位 {{ n }}
-            <span
-              v-if="slots[n-1]?.occupied"
-              class="ml-1 text-xs text-muted-foreground"
-            >（将覆盖：{{ slots[n-1].contest_name }}）</span>
-          </Button>
-        </div>
-      </div>
-
-      <p v-if="dataNotice" class="mt-2 text-xs text-emerald-600 dark:text-emerald-400">
-        {{ dataNotice }}
+      <h2 class="mb-1 text-sm font-semibold">播放哪份数据</h2>
+      <p class="mb-3 text-xs text-muted-foreground">
+        点卡片选中要播的那份。这里只管「播哪一份」；拉数据、存快照在
+        <RouterLink to="/contests" class="underline underline-offset-2 hover:text-foreground">
+          比赛管理
+        </RouterLink>
+        → 比赛详情 → 榜单。
       </p>
+
+      <div
+        role="radiogroup"
+        aria-label="滚榜数据源"
+        class="grid auto-rows-fr grid-cols-2 gap-2.5 lg:grid-cols-4"
+      >
+        <button
+          v-for="c in sourceCards"
+          :key="c.key"
+          type="button"
+          role="radio"
+          :aria-checked="dataSource === c.key"
+          :aria-disabled="c.disabled || undefined"
+          :disabled="c.disabled"
+          class="flex flex-col items-start gap-1.5 rounded-lg border p-3 text-left transition-[transform,box-shadow,border-color] duration-150 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+          :class="[
+            c.disabled
+              ? 'cursor-not-allowed border-dashed opacity-55'
+              : 'cursor-pointer hover:-translate-y-px hover:shadow-md',
+            dataSource === c.key
+              ? 'border-primary bg-primary-muted shadow-sm'
+              : 'border-border bg-card hover:border-primary/50',
+          ]"
+          @click="pickSource(c.key)"
+        >
+          <span class="flex w-full items-center gap-1.5">
+            <!-- 选中标记放在标题左侧而不是替换掉右侧徽标：
+                 「有封榜」是数据属性，「使用中」是当前操作状态，
+                 两者要同时可见，不能二选一。形状标记让选中态不只靠颜色。 -->
+            <span
+              v-if="dataSource === c.key"
+              class="inline-flex items-center gap-1 text-[10px] font-medium text-primary"
+            >
+              <span aria-hidden="true">●</span>使用中
+            </span>
+            <span class="text-sm font-semibold">{{ c.title }}</span>
+            <span
+              v-if="c.badge"
+              class="ml-auto rounded-full bg-success-muted px-1.5 py-0.5 text-[10px] font-medium text-success"
+            >
+              {{ c.badge }}
+            </span>
+          </span>
+
+          <span
+            class="line-clamp-2 w-full text-xs text-foreground/80"
+            :class="{ 'italic text-muted-foreground': c.disabled }"
+          >{{ c.subtitle }}</span>
+
+          <!-- mt-auto：统计行与提示行各自贴住卡片底部，
+               配合 auto-rows-fr 让同一行的卡片底部信息对齐。 -->
+          <span v-if="c.stats.length" class="mt-auto flex flex-wrap gap-x-3 gap-y-1 pt-1">
+            <span
+              v-for="s in c.stats"
+              :key="s.label"
+              class="flex items-baseline gap-1 text-xs"
+            >
+              <b class="font-mono text-sm text-foreground">{{ s.value }}</b>
+              <span class="text-muted-foreground">{{ s.label }}</span>
+            </span>
+          </span>
+          <span v-else class="mt-auto" />
+
+          <span
+            v-if="c.note"
+            class="text-[11px] leading-tight text-muted-foreground"
+          >{{ c.note }}</span>
+          <span v-else class="text-[11px] leading-tight" aria-hidden="true">&nbsp;</span>
+        </button>
+      </div>
+
+      <p
+        v-if="sourceHasFreeze === false"
+        class="mt-2.5 text-xs text-amber-600 dark:text-amber-400"
+      >
+        选中的这份数据没设封榜时长，滚榜只能扫榜、不会有揭晓步骤
+      </p>
+
       <p v-if="dataError" class="mt-2 text-xs text-amber-600 dark:text-amber-400">
         {{ dataError }}
       </p>
-      <p class="mt-2 text-xs text-muted-foreground">
-        实时拉取适合赛前调试；正式滚榜建议先存入槽位 —— 现场网络出问题也能照常进行。
+      <!-- 仅在真的一个都没存过时提示。有数据的槽位已经在卡片上写清楚了，
+           无条件显示这句会和卡片矛盾（槽位 1 有数据时仍说「全部是空的」）。 -->
+      <p v-if="occupiedCount === 0" class="mt-2 text-xs text-muted-foreground">
+        四个槽位都是空的。选一场比赛，在它的「榜单」页里存一份快照就能播了。
       </p>
     </section>
 

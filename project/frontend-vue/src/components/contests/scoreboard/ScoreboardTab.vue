@@ -21,6 +21,7 @@ import type { Contest, MedalConfig, ScoreboardCacheResponse, ScoreboardData, Sco
 
 import MedalConfigPanel from './MedalConfigPanel.vue'
 import LiveControlPanel from './LiveControlPanel.vue'
+import RollcallSnapshotPanel from './RollcallSnapshotPanel.vue'
 import ScoreboardTable from './ScoreboardTable.vue'
 import ScoreboardToolbar from './ScoreboardToolbar.vue'
 
@@ -244,6 +245,7 @@ async function handleStopResolver() {
       @start-resolver="handleStartResolver"
       @stop-resolver="handleStopResolver"
     />
+    <RollcallSnapshotPanel :contest="contest" />
     <MedalConfigPanel
       :medal-config="medalConfig"
       :is-saving="savingMedal"
