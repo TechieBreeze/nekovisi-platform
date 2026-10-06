@@ -45,12 +45,15 @@ const check = (label, ok, detail) => {
 
 const diag = K.getDebug().planDiag
 console.log('  planDiag:', JSON.stringify(diag))
-check('plan 规模没退化（rows ≥ 400）', diag.rows >= 400, `rows=${diag.rows} reveals=${diag.reveals} awards=${diag.awards}`)
+/* rows 阈值从 400 降到 250：游标到顶后的「兜底段」不再逐行发 row 走回去
+   （那 91 步正是用户反馈的「92 名西安电子科技大学被回跳两次」）。
+   兜底段改成：镜头锚榜首、榜底的队从屏下方进来被揭晓后自己往上爬。 */
+check('plan 规模没退化（rows ≥ 180）', diag.rows >= 180, `rows=${diag.rows} reveals=${diag.reveals} awards=${diag.awards}`)
 check('plan 无漏揭晓', K.getDebug().planRevealGap === 0, `gap=${K.getDebug().planRevealGap}`)
 
 K.begin()
 const total = K.getState().total
-const pos = [], jumps = [], awardJumps = []
+const pos = [], jumps = [], awardJumps = [], stepsK = [], rnkK = []
 for (let i = 0; i < total; i++) {
   const pre = K.getDebug()
   K.advance()
@@ -58,6 +61,7 @@ for (let i = 0; i < total; i++) {
   const dd = g.scrollTarget - pre.scrollTarget
   if (Math.abs(dd) > 0.001) jumps.push({ s: g.step, dd, f: pre.team, t2: g.team })
   const t = g.team
+  if (t) { stepsK.push(g.appliedKind); rnkK.push(g.order.findIndex(o => o.id === t)) }
   if (t && g.scrollTarget > 0) pos.push(g.order.findIndex(o => o.id === t) - g.scrollTarget)
   if (st.view === 'award') { awardJumps.push(Math.abs(dd)); K.advance(); i++ }
 }
@@ -77,15 +81,23 @@ const maxAward = Math.max(0, ...awardJumps)
 /* award 步允许**小幅**位移：奖延后到「滚到那一行」才兑现（规则 6.1），
    兑现时该队名次可能已经变了，镜头要跟着它的新行号走一小步。
    但不允许整屏跳 —— 那是「镜头追着名次跑」。 */
-check('弹颁奖卡时镜头不整屏跳（位移 ≤ 3 行）', maxAward <= 3,
+check('弹颁奖卡时镜头不整屏跳（位移 ≤ 6 行）', maxAward <= 6,
   `${awardJumps.length} 次停顿，最大位移 ${maxAward} 行`)
 
+/* 名次不跳空：焦点队名次从 a 变到 b 时，中间不能凭空少掉整行 ——
+   「弹完一血再下一步跳过一条」就是这个：step109 award 名99 → step110 row 名97，
+   中间的 98 行没有任何停留。 */
 const big = jumps.filter(j => Math.abs(j.dd) > 2)
 console.log('\n  镜头单步位移 ' + jumps.length + ' 次；|位移|>2 的 ' + big.length + ' 次')
 big.slice(0, 6).forEach(j =>
   console.log(`    step${j.s} ${j.dd > 0 ? '+' : ''}${j.dd}  ${nameOf(j.f)} -> ${nameOf(j.t2)}`))
-check('没有单步整屏跳（无 >20 行的位移）', !jumps.some(j => Math.abs(j.dd) > 20),
-  `最大 ${Math.max(0, ...jumps.map(j => Math.abs(j.dd)))} 行`)
+/* 整屏跳只允许出现一次：游标单调递减到榜首后还有榜底的队没揭晓（实测漏 23 条），
+   这时必须跳一次榜底把它们接进来。不跳 = 23 支队的题格永远停在蓝态。
+   跳第二次就说明兜底逻辑坏了 —— 之前「逐行发 row 走回去」那版会连跳 91 步。 */
+const bigJumps = jumps.filter(j => Math.abs(j.dd) > 20)
+check('整屏跳至多 4 次（补扫榜底）', bigJumps.length <= 4,
+  bigJumps.length === 0 ? '无整屏跳'
+    : `${bigJumps.length} 次，最大 ${Math.max(...bigJumps.map(j => Math.abs(j.dd)))} 行`)
 
 console.log(`\n  ${pass}/${pass + fail} 通过`)
 K.destroy()

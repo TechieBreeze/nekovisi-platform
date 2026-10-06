@@ -128,6 +128,8 @@ def main():
     ap.add_argument('--problems', type=int, default=DEF_PROBLEMS, help=f'题目数（默认 {DEF_PROBLEMS}）')
     ap.add_argument('--pending', type=int, default=DEF_PENDING, help=f'冻结期提交数（默认 {DEF_PENDING}）')
     ap.add_argument('--seed', type=int, default=20261004, help='随机种子（固定则可复现）')
+    ap.add_argument('--late-problems', type=int, default=3,
+                help='最后几道题在冻结期前零 AC（一血落在封榜后，滚榜时才弹）')
     ap.add_argument('--ac-ratio', type=float, default=PENDING_AC_RATIO,
                     help=f'待揭晓里 AC 的比例（默认 {PENDING_AC_RATIO}）')
     ap.add_argument('--out', help='输出文件（默认 stdout）')
@@ -191,6 +193,15 @@ def main():
 
     # ── 5. 解题分布 ──
     # 顶部梯队上限：13 题的场子，头部队解 8-10 题比较真实
+    # 让最后 --late-problems 道题**整个冻结期前没人做出来**。
+    # 这样它们的一血必然发生在封榜后，滚榜时才有「揭晓那一格的瞬间」
+    # 可以弹一血停顿 —— 否则生成器给每题都摊到 0-52 分的早期 AC，
+    # 一血全在封榜前（已是 SOLVED+★），滚榜全程 0 次一血停顿。
+    n_late = max(0, min(args.late_problems, max(0, n_probs - 1)))
+    late_pids = set(problem_ids[-n_late:]) if n_late else set()
+    if late_pids:
+        log(f'# 封榜后一血题（冻结期前零 AC）: {"".join(sorted(late_pids))}')
+
     top_solve = max(6, min(n_probs, round(n_probs * 0.72)))
     plan = solve_target(n_teams, top_solve, rng)
     # 头部三队拿满，保证前排有 rich 的题格图
@@ -229,6 +240,15 @@ def main():
             if solved >= want:
                 break
             pid = problem_ids[pi]
+            # 封榜后一血题：冻结期前一律不出 AC（只允许 WA），把首杀留到滚榜
+            if pid in late_pids:
+                max_try_late = rng.randint(2, 5)
+                a = 0
+                while a < max_try_late:
+                    a += 1
+                    tt = max(30, min(DURATION - 1, int(rng.expovariate(1 / (DURATION * 0.38)))))
+                    add_sub(tid, pid, tt, rng.choice(WA_POOL), False, a)
+                continue
             p_solve = min(0.97, difficulty[pi] * (1.30 - 0.55 * strength)
                           + (0.30 if strength < 0.3 else 0.12))
             # 难题错得更多
