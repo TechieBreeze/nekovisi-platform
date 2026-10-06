@@ -204,9 +204,12 @@ class RollcallDataAssemblerTest {
     }
 
     @Test
-    @DisplayName("封榜后的 AC 不提前标首杀（滚榜揭晓时才判）")
+    @DisplayName("封榜后的 AC：不提前标 ★，但首杀事实要留给内核判停顿")
     void postFreezeSolveDoesNotLeakFirstToSolve() {
-        // T1 在封榜后 4:10 解出 B —— 此刻还没揭晓，不能标 fts（那是剧透）
+        // T1 在封榜后 4:10 解出 B —— 此刻还没揭晓，不能标 fts（那是剧透）。
+        // 但「B 的首杀是 T1」这个**事实**必须保留在 firstToSolve 里：
+        // 内核要在揭晓那一格为 SOLVED 且 firstToSolve[B].team == T1 时
+        // 弹一血停顿。少了它 → 该题滚榜全程零一血停顿。
         String ndjson = String.join("\n", header("2026-10-04T14:00:00+08:00", "2026-10-04T15:00:00+08:00"),
                 sub("s1", "T1", "A", "0:30:00"), jud("j1", "s1", "AC"),
                 sub("s2", "T1", "B", "4:10:00"), jud("j2", "s2", "AC"),
@@ -217,12 +220,44 @@ class RollcallDataAssemblerTest {
         Map<String, Object> t1b = (Map<String, Object>) cellAt(d, "T1", "B");
         assertEquals("PENDING", t1b.get("status"), "封榜后的格子还没揭晓");
         assertEquals(Boolean.FALSE, t1b.get("fts"),
-                "封榜后的 AC 不能提前标首杀（内核在揭晓时自行判定）");
+                "封榜后的 AC 不能提前标首杀（榜面此刻还是蓝的，标 ★ 等于剧透）");
 
         @SuppressWarnings("unchecked")
         Map<String, Object> fts = (Map<String, Object>) d.get("firstToSolve");
         assertTrue(fts.containsKey("A"), "A 是封榜前的首杀");
-        assertFalse(fts.containsKey("B"), "B 的首杀要等滚榜揭晓才产生");
+        assertTrue(fts.containsKey("B"), "B 的首杀事实要保留 —— 内核在揭晓时用它判一血停顿");
+        assertEquals("T1", ((Map<?, ?>) fts.get("B")).get("team"));
+    }
+
+    @Test
+    @DisplayName("封榜前已 AC、封榜后又提交的题：格子转 PENDING 后榜面不得残留 ★")
+    void solvedBeforeFreezeThenSubmittedAfterMustNotKeepFts() {
+        // T1 在封榜前 0:30 解出 B（→ firstToSolve[B] = T1）；
+        // 封榜后 4:10 又对 B 交了一次（AC 之后不再改状态，但该格会被置成
+        // PENDING 等揭晓）。此时不能出现「格子还是蓝的、榜上却亮着 ★」。
+        // 实测症状：滚榜全程 0 次一血停顿（该发不发），榜面却预先亮着 ★。
+        String ndjson = String.join("\n", header("2026-10-04T14:00:00+08:00", "2026-10-04T15:00:00+08:00"),
+                sub("s1", "T1", "A", "0:20:00"), jud("j1", "s1", "AC"),
+                sub("s2", "T1", "B", "0:30:00"), jud("j2", "s2", "AC"),
+                sub("s3", "T1", "B", "4:10:00"), jud("j3", "s3", "AC"),
+                "");
+
+        Map<String, Object> d = assembler.assemble(ndjson, null).data();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> t1b = (Map<String, Object>) cellAt(d, "T1", "B");
+        assertEquals("PENDING", t1b.get("status"),
+                "封榜后还有提交 → 该格要等揭晓");
+        assertEquals(Boolean.FALSE, t1b.get("fts"),
+                "还没揭晓的格子不能带 ★（否则榜面剧透，且内核的 award 判定会和榜面对不上）");
+
+        /* firstToSolve 要**保留**这一条：它是「谁先 AC」的权威事实，内核靠它在
+           揭晓瞬间判一血停顿。分工：firstToSolve = 事实，results[].fts = 当前榜面。 */
+        @SuppressWarnings("unchecked")
+        Map<String, Object> fts = (Map<String, Object>) d.get("firstToSolve");
+        assertTrue(fts.containsKey("A"), "A 的首杀照常");
+        assertTrue(fts.containsKey("B"),
+                "B 的首杀事实要保留（内核在揭晓时用它判一血），只是榜面此刻不该亮 ★");
+        assertEquals("T1", ((Map<?, ?>) fts.get("B")).get("team"));
     }
 
     @Test

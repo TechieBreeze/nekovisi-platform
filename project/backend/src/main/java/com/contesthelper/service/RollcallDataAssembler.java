@@ -232,10 +232,21 @@ public class RollcallDataAssembler {
                        注意：**失败的也要进队列**（教练要念）。
 
                        fts 一律留 false：这一格还没揭晓，提前标首杀等于剧透。
-                       滚榜揭晓时内核会重新判定（见 resolverKernel.ts 的
-                       plan()：best && !ftsGiven.has(problem)）。 */
+
+                       但 **firstSolve 必须记**：冻结期内的 AC 也可能是全场
+                       首个 AC（即「封榜后一血」）。内核要靠 firstToSolve
+                       在揭晓瞬间判一血停顿，否则这题滚榜全程一个一血都不发
+                       （实测 120 队数据：K/L/M 三题封榜后零一血停顿）。
+                       分工：firstSolve = 事实（谁先 AC），
+                             results[].fts = 当前榜面（★ 只给已揭晓的格）。 */
                     jr.put(pid, newCell(attempts, timeSec, "PENDING", false));
                     pending.add(pendingItem(tid, pid, attempts, timeSec, ac));
+                    if (ac) {
+                        long[] cur = firstSolve.get(pid);
+                        if (cur == null || timeSec < cur[0]) {
+                            firstSolve.put(pid, new long[]{ timeSec, teamIds.indexOf(tid) });
+                        }
+                    }
                 } else if (ac) {
                     if (!alreadySolved) {
                         jr.put(pid, newCell(attempts, timeSec, "SOLVED", false));
@@ -268,7 +279,13 @@ public class RollcallDataAssembler {
             @SuppressWarnings("unchecked")
             Map<String, Object> cell = ((Map<String, Object>) results.get(tid)).get(pid) instanceof Map<?, ?> m
                     ? (Map<String, Object>) m : null;
-            if (cell != null) {
+            /* ★ 该题若因**冻结期内的提交**被置成 PENDING（步骤 5 的 inFreeze 分支
+               会 newCell(..., "PENDING", false) 覆盖掉），榜面现在还是蓝的，
+               不能预先标 ★ —— 否则剧透，且内核的 award 判定会和榜面对不上。
+               但 firstToSolve 仍要保留这一条：它是「谁先 AC」的权威来源，
+               内核要靠它在揭晓瞬间判一血（官方 Resolver 也是这么做的）。
+               两者的分工：firstToSolve = 事实；results[].fts = 当前榜面。 */
+            if (cell != null && !"PENDING".equals(str(cell.get("status")))) {
                 cell.put("fts", true);
             }
             ftsOut.put(pid, Map.of("team", tid, "time", v[0] / 60));
