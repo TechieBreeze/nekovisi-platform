@@ -41,16 +41,28 @@ const checks = []
 const check = (n, ok, d) => checks.push({ n, p: !!ok, d })
 
 const S = () => page.evaluate(() => (window.__resolver ? window.__resolver.state : null))
-const reset = async () => {
-  await page.evaluate(() => { const b = document.querySelector('.resolver-root #bBegin'); b && b.click() })
-  await page.waitForTimeout(2000)
-}
+/* ★ reset 必须先把 award 卡消干净。上一轮播放可能停在颁奖视图，
+   此时按空格只是「把卡关掉」，镜头一步都不动 —— 连点提速测出来全是 0.00
+   （实测 elevator 4/8：「连点越多越快」0.00 → 0.00 → 0.00）。
+   所以先循环点空格直到 view 回到 board，再点「回到开头」。 */
 const settle = async () => {
   for (let w = 0; w < 30; w++) {
     await page.waitForTimeout(200)
     const s = await S()
     if (s && s.scrollGap < 0.01) return
   }
+}
+const reset = async () => {
+  for (let i = 0; i < 60; i++) {
+    const st = await S()
+    if (st && st.view !== 'award') break
+    await page.keyboard.press('Space')
+    await page.waitForTimeout(120)
+  }
+  await page.evaluate(() => { const b = document.querySelector('.resolver-root #bBegin'); b && b.click() })
+  await page.waitForTimeout(2000)
+  /* 回到开头后镜头要停在榜尾并停稳；没停稳就再等 */
+  await settle()
 }
 
 // ── 1. 找到会让镜头上移的步，再测那一步的速度曲线 ──
