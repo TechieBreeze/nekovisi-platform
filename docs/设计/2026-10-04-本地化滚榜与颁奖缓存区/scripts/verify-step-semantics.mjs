@@ -265,6 +265,30 @@ check('一血与奖牌分两次停顿', both > 0,
     ? `同队连弹 ${both} 次（一血一次、奖牌一次）`
     : '本场数据没有同队既中一血又拿奖牌的情况')
 
+/* ── 弹颁奖卡时镜头不能动 ──
+   试过在 showNextAward 里 focusOn(被颁奖的队) 让镜头「跟住」，结果更糟：
+   西北大学 044 揭晓 M 后名次已在 82，弹一血卡时镜头 top 从 65 拉到 72，
+   画面上就是「弹了一血的瞬间镜头跟着这条记录猛往上跑」（用户现场反馈）。
+   颁奖卡是全屏覆盖的，镜头位置根本看不见 —— 弹卡时必须原位不动。 */
+K.begin()
+let maxJumpOnAward = 0
+let awardJumps = []
+for (let i = 0; i < total; i++) {
+  const before = K.getDebug().scroll
+  K.advance()
+  const st = K.getState()
+  if (st.view === 'award') {
+    const after = K.getDebug().scroll
+    maxJumpOnAward = Math.max(maxJumpOnAward, Math.abs(after - before))
+    awardJumps.push(`${st.cur && st.cur.team}:${Math.round(after - before)}`)
+  }
+  if (st.view === 'award') { K.advance(); i++ }
+}
+check('弹颁奖卡时镜头不动（不追着记录跑）', maxJumpOnAward <= 0.01,
+  maxJumpOnAward <= 0.01
+    ? `${awardJumps.length} 次颁奖停顿，镜头位移全为 0`
+    : `最大位移 ${maxJumpOnAward.toFixed(2)} 行：${awardJumps.slice(0, 5).join(' ')}`)
+
 K.destroy()
 
 const pass = results.filter(r => r.pass).length
