@@ -1054,13 +1054,8 @@ function plan(giveAwards: boolean): Step[] {
       const want = S.order.indexOf(id)
       if (mode === 'jump') { a.jump(want); return }
       if (a.xTarget === want) return          // 名次没变，让它跑完
-      const dist = Math.abs(a.value - want)
-      /* 追赶阈值 4 行，与镜头一致（慢速峰值 1~2，连点累积 8+）。
-         正常单步里一队最多挪 1~2 名（实测慢速峰值 gap 1.0），仍走爬升
-         动画 —— 那是滚榜最核心的观感。快速连点时落后会累积（实测 25 连点
-         落后 8.7 名），此时直接 jump，保证每帧画面都是可读的最终态，
-         不再出现「队伍卡在半路、镜头跟不上」。 */
-
+      /* 一律 setTarget，不设 jump 阈值：一次 AC 上爬 5~20 名也要平滑爬完
+         —— 行在榜上爬升是滚榜最核心的观感，跳过去就只剩「名次变了」。 */
       a.setTarget(want)
     })
     /* 镜头停在哪一行 —— 这里就是"当前聚焦的队"，无论它是 row 还是 reveal。
@@ -1361,13 +1356,20 @@ function plan(giveAwards: boolean): Step[] {
     const row = rowIn != null ? rowIn : S.order.indexOf(id)
     const top = Math.max(0, row - anchor)
     S.scrollTarget = top
-    /* 镜头追赶阈值 = 2 行。
-       Movement(5,12) 走 1 行约 0.9 秒；教练每按一次空格镜头就该走 1 行，
-       正常单步的落后不会超过 2 行（实测慢速峰值 1.0~2.6），仍走爬升动画
-       —— 那是滚榜最核心的观感。只有连点/快进时落后才累积到 8+ 行
-       （实测 25 连点落后 8.7 行 ≈ 一屏），这时直接 jump，
-       否则画面会长时间停在旧位置 —— 也就是"视图上移跟不上"。 */
-    if (Math.abs(S.scroll - top) > 2) S.scrollAnim.jump(top)
+    /* ★ 追赶阈值从「2 行」改成「一整屏」(rowsVisible)。
+       阈值 2 时，一支队一次 AC 上爬 5~20 名就触发 jump —— 焦点行会
+       瞬移出屏再回来，真实浏览器实测 step56 焦点行到了第 -11 行
+       （榜区上方，画面上就是一闪而过）。
+
+       改成「落后超过一整屏才瞬移」：
+         · 单步正常上爬（实测最大 64 名但镜头只需补偿那部分）
+           → 全部走电梯动画，焦点行平滑保持在偏下位置
+         · 连点/快进累积到落后一整屏（实测 25 连点落后 8.7 行 < 12）
+           → 仍走动画
+         · 只有真正落后一屏以上（快进几百步）才 jump
+       代价：落后一屏时要多滑约 1.5 秒才到位。这是快进的合理代价，
+       换来的是「任何单步都不会瞬移」。 */
+    if (Math.abs(S.scrollAnim.value - top) > rowsVisible) S.scrollAnim.jump(top)
     else S.scrollAnim.setTarget(top)
   }
 
