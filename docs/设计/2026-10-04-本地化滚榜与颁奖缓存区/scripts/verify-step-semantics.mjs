@@ -186,39 +186,54 @@ if (!plan) {
   /* 官方的核心不变量：**每一次揭晓，那支队此刻就站在镜头的当前行上**
      （run.team === teams[currentRow]）。这正是「被挤下来的队接着被揭晓、
      不跳过、不回头」的实现方式。逐条模拟 plan 检验它。 */
-  /* 新语义（按顺序模拟）：每个 row 步就是「镜头停在当前行，让这一行站着的
-     队伍被看见」，紧跟着的 reveal 步揭晓它的一格。同一支队的
-     row → reveal → row → reveal 是**正常**的（一队多格就多轮）。
+  /* 官方语义（getNextResolve 结构）：
+       下一格永远是「榜上名次最大的那支队」的第一格待揭晓。
+       焦点换队才发 row 停留；同队连续揭多格**不重复发 row** ——
+       官方 TeamSelectionStep 在队伍没变时也是无操作。
 
-     真正的违规是：**两次 reveal 之间没有 row**，说明没停留直接跳队了；
-     或者一个 row 步之后连续多个 reveal 却始终不回 row
-     （说明在队内一路扫完，中间不回到行号视角）。 */
+       唯一要守的不变量：**每次换队之前必须有 row 停留**，
+       否则观众看到的是「队伍突然变了」，而不是「镜头移到另一支队」。 */
   const violations = []
-  let revealRun = 0
+  let lastTeam = null
   for (let i = 0; i < plan.length; i++) {
     const st = plan[i]
+    if (st.k === 'award') continue
+    if (st.k === 'row') { lastTeam = st.team; continue }
     if (st.k === 'reveal') {
-      revealRun++
-      /* 队内最多连续揭 1 格就要回 row（除非它是这支队最后一格且直接进 award） */
-      if (revealRun > 2) {
-        violations.push(`[${i}] ${st.team} 连续揭 ${revealRun} 格无 row 停留`)
-      }
-      const prev = plan[i - 1]
-      if (prev && prev.k !== 'reveal') {
-        /* 揭晓前必须紧邻一个属于同一支队的 row 步（否则它没被镜头带出来） */
-        if (prev.k !== 'row' || prev.team !== st.team) {
-          violations.push(`[${i}] ${st.team} 揭晓前没有自己的 row 步（上一个是 ${prev.k}:${prev.team}）`)
+      /* 揭晓的队伍换了 → 上一步必须是它自己的 row 停留 */
+      if (st.team !== lastTeam) {
+        const prev = plan[i - 1]
+        if (!prev || prev.k !== 'row' || prev.team !== st.team) {
+          violations.push(`[${i}] ${st.team} 换队时没有自己的 row 停留（上一个是 ${prev ? prev.k + ':' + prev.team : '无'}）`)
         }
       }
-    } else {
-      revealRun = 0
+      lastTeam = st.team
     }
   }
-  check('每支队的每一格揭晓前都有 row 停留（不跳队）',
+  /* 再验一次「每一格都真的被揭晓队按题号从小到大揭」：
+     同一支队的连续 reveal，题号必须严格递增。 */
+  const orderViol = []
+  const seq = new Map()
+  for (const st of plan) {
+    if (st.k === 'reveal') {
+      const prev = seq.get(st.team)
+      if (prev && st.problem <= prev) {
+        orderViol.push(`${st.team} 题序 ${prev}→${st.problem}`)
+      }
+      seq.set(st.team, st.problem)
+    }
+  }
+  check('换队前都有 row 停留（不跳队）',
     violations.length === 0,
     violations.length === 0
-      ? `${reveals.length} 次揭晓，每次前面都有本队的 row 停留`
+      ? `${reveals.length} 次揭晓，每次换队都有本队的 row 停留`
       : [...new Set(violations)].slice(0, 5).join('; '))
+
+  check('队内严格按题号从小到大揭晓',
+    orderViol.length === 0,
+    orderViol.length === 0
+      ? `${seq.size} 支队的题序全部递增`
+      : [...new Set(orderViol)].slice(0, 5).join('; '))
 
   /* ② 揭晓完最后一条不立刻跳下一队 ——
      判据：每支队的最后一次 reveal 之后，如果它还满足官方条件

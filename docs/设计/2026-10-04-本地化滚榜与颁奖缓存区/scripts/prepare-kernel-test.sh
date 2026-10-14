@@ -17,8 +17,14 @@ CONTAINER="${CONTAINER:-nekovisi-backend}"
 SLOT="${SLOT:-1}"
 
 echo "→ 编译内核"
+# ★ 先删旧产物：编译失败时 set -e 会中止脚本，但旧 bundle 会留在原地，
+#   下一次跑 verify-*.mjs 就继续测**旧代码** —— 症状是「改了半天数字没变」，
+#   实测踩了三次（esbuild 把 20000 写成 2e4 那次、断括号那次）。
+#   删掉之后失败就是真失败，不会拿旧产物冒充新代码。
+rm -f "$HERE/resolverKernel.cjs"
 (cd "$FRONTEND" && npx esbuild src/components/rollcall/resolverKernel.ts \
   --bundle --format=cjs --outfile="$HERE/resolverKernel.cjs" --loader:.ts=ts)
+[ -s "$HERE/resolverKernel.cjs" ] || { echo "编译没产出 bundle" >&2; exit 1; }
 
 echo "→ 导出 body 骨架"
 python3 - "$FRONTEND/src/components/rollcall/resolverBody.ts" "$HERE/resolverBody.html" <<'PY'
