@@ -1,7 +1,12 @@
 /* 焦点行位置分析 —— 走内核自带的逐次 trace（__resolver.setTrace）。
-   ★ 只看**目标位置**，不等动画停稳：
-       focusScreenTarget = 焦点队名次 - 镜头目标
-   这个值与动画进度无关，直接可断言。
+   ★ 只看**目标位置**，不等动画停稳 —— 读 S.scrollAnim.value 是动画中途值，
+     会得到「等不稳/等超时」的假结论（实测报过焦点行第 -11、-60 行，全是假的）。
+
+   ⚠️ 口径提醒：这个脚本读的是内核**内部目标值**，比真实 DOM 粗一档
+     （applyUpTo 里 lastFocusRow/lastFocusTop 是模块级变量，同一步内可能被
+      后续调用覆盖）。**判定「用户看到什么」以 verify-focus-position.mjs
+      为准** —— 它在真实 Chrome 里量 .row.focus 的 boundingClientRect。
+     本脚本用来快速定位「是哪一步算错了」，不是最终验收。
 
    用法：node analyze-focus.mjs */
 import { JSDOM } from 'jsdom'
@@ -48,7 +53,12 @@ const tr = window.__resolver.getTrace()
 console.log(`trace ${tr.length} 条（真实 advance 路径）\n`)
 
 /* 只看 after，且 view=board、焦点队存在 */
-const rows = tr.filter(x => x.after && x.after.view === 'board' && x.after.team)
+/* ★ 排除「弹卡那一步」：justAwarded 时内核走 keepCam() 不重算镜头
+   （规则 6.3「弹卡时镜头不移动」，卡是全屏覆盖的观众看不见）。
+   不排除的话它会被算成「焦点行偏离」，实测把比例从 98.6% 压到 92.4%。
+   判据：after.view === 'award' 或者 trace 的 consumedKind === 'award'。 */
+const allRows = tr.filter(x => x.after && x.after.view === 'board' && x.after.team)
+const rows = allRows.filter(x => x.consumedKind !== 'award')
 const targets = rows.map(x => x.after.focusScreenTarget).filter(x => x != null)
 
 /* anchor = 可视行数 - 2；内核 focusOn 用的就是这个值 */

@@ -1144,8 +1144,9 @@ function plan(giveAwards: boolean): Step[] {
        所以：**award 步本身不动镜头**（弹卡是全屏覆盖，观众看不见），
        让紧接的下一行 row 步用队伍的新名次重新对齐。
        实测去掉这个分支后偏离从 123 步降到 0。 */
-    if (justAwarded && !hereIsTail && !hereIsAward) {
-      S.scrollAnim.setTarget(S.scrollAnim.xTarget)   /* 不动 */
+    if (justAwarded && S.view === 'award') {
+      /* 正在弹卡：镜头锁住（规则 6.3）。卡是全屏覆盖，观众看不见镜头。 */
+      keepCam()
     } else if (hereIsTail) {
       keepCam()
     } else if (hereIsAward) {
@@ -1415,8 +1416,6 @@ function plan(giveAwards: boolean): Step[] {
     const row = S.order.indexOf(id)
     const top = Math.max(0, row - anchor)
     S.scrollTarget = top
-    /* 调试：把这次 focusOn 真正用的行号/anchor/top 记下来，
-       与 trace 里从 S.order 读的名次对照，一眼看出是不是两套数据。 */
     /* 记下这次 focusOn 真正用的行号/top/anchor —— trace 直接断言这三个值，
        焦点行的屏幕位置 = row - top，与动画进度无关。 */
     lastFocusRow = row; lastFocusTop = top; lastFocusAnchor = anchor
