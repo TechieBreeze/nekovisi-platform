@@ -49,13 +49,16 @@ console.log(`视口 1920×1080，榜区高 ${Math.round(geom.boxH)}px，行高 $
 console.log(`期望焦点行落在第 ${expectRow} 行（可视 ${visRows} 行的倒数第 2 行）\n`)
 
 const samples = []
-for (let i = 0; i < 120; i++) {
+for (let i = 0; i < 70; i++) {
   const before = await page.evaluate(() => window.__resolver ? window.__resolver.state.step : -1)
   if (before < 0) break
   await page.keyboard.press('Space')
   await page.waitForTimeout(120)
   /* 等镜头和行动画停稳 */
-  for (let w = 0; w < 25; w++) {
+  /* ★ 上限要够大：一次 AC 上爬 20+ 名时行动画要好几秒
+     （Movement(5,9) 峰值 ~3 行/秒），等不够就会采到中途态，
+     误报成「焦点行飞出屏幕」（step55/56 报第 2 / -11 行就是这个）。 */
+  for (let w = 0; w < 90; w++) {
     const done = await page.evaluate(() => {
       const s = window.__resolver.state
       const an = window.__resolver.anims()

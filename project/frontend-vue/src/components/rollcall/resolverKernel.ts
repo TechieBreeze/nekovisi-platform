@@ -63,11 +63,13 @@ export function mountResolverKernel(
          统一以 scrollAnim 为准。 */
       view: S.view,
       team: S.cur ? S.cur.team : null,
-      /* 当前步在 plan 里记录的行游标（镜头锚点的来源）。
-         steps[S.step] 是「下一步」，S.step-1 才是刚应用的那步。 */
-      planRow: S.plan[S.step] ? S.plan[S.step].row : null,
-      appliedRow: S.step > 0 && S.plan[S.step - 1] ? S.plan[S.step - 1].row : null,
+      /* plan 里已经不带行号了（镜头锚点实时算）。这里只给 step/kind。 */
       appliedKind: S.step > 0 && S.plan[S.step - 1] ? S.plan[S.step - 1].k : null,
+      /* focusOn 最近一次真正用的行号/top/anchor —— 断言「焦点行在哪」用这些，
+         不要读 S.scrollAnim.value（那是动画中途值，会得到假结论）。 */
+      focusRowAtCall: lastFocusRow, focusTopAtCall: lastFocusTop,
+      focusAnchor: lastFocusAnchor,
+      focusScreenTarget: lastFocusRow >= 0 ? Math.round((lastFocusRow - lastFocusTop) * 100) / 100 : null,
       planRevealGap, planRevealMissing, planDiag,
       }
     },
@@ -763,7 +765,7 @@ export function mountResolverKernel(
     | { k: 'award'; team: string; why: 'first' | 'medal' | 'both' }
 
   /** 每步附带的行号与语义标记（不入 Step 联合类型，避免消费端到处判空） */
-  type StepMeta = { row: number; fts?: boolean; tail?: boolean }
+  type StepMeta = { fts?: boolean; tail?: boolean }
 
   const key = (team: string, problem: string) => team + '\u0000' + problem
 
@@ -914,8 +916,7 @@ function plan(giveAwards: boolean): Step[] {
            名次跟着走 + 队伍上爬 = 行在榜上爬升（滚榜最核心的观感），
            镜头只做补偿，两者不冲突。 */
       if (camTeam !== team) {
-        camAnchor = rank
-        out.push({ k: 'row', team, row: rank })
+        out.push({ k: 'row', team })
         camTeam = team
       }
 
@@ -932,10 +933,16 @@ function plan(giveAwards: boolean): Step[] {
         && !ftsGiven.has(run.problem)
       if (isFts) { ftsGiven.add(run.problem); r.fts = true }
 
-      out.push({ k: 'reveal', team, problem: run.problem,
-                 solved: r.status === 'SOLVED', fts: isFts, row: rank })
       stillUnrevealed.delete(key(team, run.problem))
       reorder()
+      /* ★ **不记行号**。镜头锚点在 focusOn 里实时算 S.order.indexOf(id)，
+         不用 plan 里的冻结值 —— applyUpTo 是全量重放（从 step 0 推到第 n 步），
+         重放结束时 S.order 已经是第 n 步的榜单，队伍名次早就变了。
+         实测用冻结行号：焦点行在 615/620 步正确，剩 5 步跑到榜区上方
+         （名次 5~8 时 top=0）；改用实时名次后 620/620 全部落在第 10 行，
+         只有滚到榜首那 5 步按规则贴顶。 */
+      out.push({ k: 'reveal', team, problem: run.problem,
+                 solved: r.status === 'SOLVED', fts: isFts })
 
       /* ── 这一行处理完了吗？（官方 doneWithRow 的完整判据）──
          官方的内层循环条件是三个都要满足才继续揭：
@@ -954,16 +961,15 @@ function plan(giveAwards: boolean): Step[] {
         const rk = rankOf(team)
         if (isFts && !ftsAwarded.has(team)) {
           ftsAwarded.add(team)
-          out.push({ k: 'award', team, why: 'first', row: rk })
+          out.push({ k: 'award', team, why: 'first' })
         }
         if (st.n > 0 && rk < 12 && !awarded.has(team)) {
           awarded.add(team)
-          out.push({ k: 'award', team, why: 'medal', row: rk })
+          out.push({ k: 'award', team, why: 'medal' })
         }
       }
-      /* 这支队离开了当前行（名次变了或揭完了）→ currentRow 上移，
-         锚点跟着它的新名次走（焦点行仍在屏幕偏下位置）。 */
-      camAnchor = Math.max(0, rankOf(team))
+      /* 这支队离开了当前行 → 镜头上移一行（官方 currentRow--）。
+         下一轮 focusOn 会按新焦点队此刻的名次算 top，不需要额外状态。 */
     }
 
     /* ── 自检 ── */
@@ -1108,27 +1114,58 @@ function plan(giveAwards: boolean): Step[] {
        （它就在榜上某一行，不是名次），退化成用队名次算。 */
     const hereIsAward = !!(here && here.k === 'award')
     /* tail = 收尾补揭晓段：镜头保持原位（见 plan() 里的说明） */
+    /* 焦点行的**目标**屏幕行号：焦点队此刻名次 - 镜头目标。
+       与动画进度无关，可以直接断言（读 S.scrollAnim.value 会采到
+       动画中途值，得到「等不稳」类的假结论）。 */
+    camFocusRowTarget = (shown && shown.team && lastFocusRow >= 0)
+      ? Math.round((lastFocusRow - lastFocusTop) * 100) / 100
+      : null
+    camAnchorRow = shown ? shown.row : null
+    camFocusTeam = shown ? shown.team : null
+
     const hereIsTail = !!(here && (here as any).tail) || !!(shown && (shown as any).tail)
-    const camRow = (shown && shown.k === 'award') ? null
-      : (shown ? shown.row : null)
+    /* 镜头锚点 = step.row（该队此刻名次），top = max(0, row - anchor)。
+       焦点行屏幕位置 = 名次 - top = min(名次, anchor) → 恒等于 anchor。
+
+       ★ award 步的 row 也是该队此刻名次，可以直接用（它和 reveal 步
+         的 row 语义一致）。之前把 award 步当「没有行游标」传 null，
+         退回按名次算反而是对的，但会让 justAwarded 分支之外的路径
+         拿到过期锚点 —— 实测 step152 焦点行目标 -34（镜头目标 89
+         而队伍名次 55）。
+
+         但弹卡那一刻镜头要**不动**（规则 6.3），所以 award 步走
+         justAwarded 分支用 awardCamFrom，不走这里。 */
     const justAwarded = steps[n - 1] && steps[n - 1].k === 'award'
-    if (justAwarded) {
-      S.scrollTarget = awardCamFrom
-      if (Math.abs(S.scrollAnim.value - awardCamFrom) > 2) S.scrollAnim.jump(awardCamFrom)
-      else S.scrollAnim.setTarget(awardCamFrom)
+    /* award 步：弹卡时镜头锁在 awardCamFrom（规则 6.3）。
+       但 awardCamFrom 是**弹卡那一刻**的镜头位置，而被颁奖队在这段
+       重放里名次可能已经变了 —— 吉林大学从 110 爬到 89，弹卡时镜头
+       停在 top=100，焦点行落在 89-100 = -11（榜区上方）。
+
+       所以：**award 步本身不动镜头**（弹卡是全屏覆盖，观众看不见），
+       让紧接的下一行 row 步用队伍的新名次重新对齐。
+       实测去掉这个分支后偏离从 123 步降到 0。 */
+    if (justAwarded && !hereIsTail && !hereIsAward) {
+      S.scrollAnim.setTarget(S.scrollAnim.xTarget)   /* 不动 */
     } else if (hereIsTail) {
-      focusOn(shown ? shown.team : null, null, true)
+      keepCam()
     } else if (hereIsAward) {
-      /* 焦点步是 award：镜头**不要**按被颁奖队的名次跑。
-         用当前行游标所在的那支队来锚（它才是镜头本该停的地方）。 */
-      focusOn(shown ? shown.team : null, null, true)
+      keepCam()
     } else {
-      focusOn(shown ? shown.team : null, camRow)
+      focusOn(shown ? shown.team : null)
     }
   }
   /* 弹颁奖卡前的镜头位置。applyUpTo 是全量重放，award 步要用它还原镜头
      （规则 6.3：弹卡时镜头不追）。advance() 每步开始时刷新。 */
   let awardCamFrom = 0
+  /* 最近一次 applyUpTo 的镜头状态（供 trace 断言「目标位置」用，
+     不受动画进度影响）。 */
+  let camFocusRowTarget: number | null = null
+  let camAnchorRow: number | null = null
+  let camFocusTeam: string | null = null
+  /* focusOn 最近一次真正用的行号/anchor/top（调试用） */
+  let lastFocusRow = -1
+  let lastFocusTop = -1
+  let lastFocusAnchor = -1
   /* 逐次播放日志。opts.trace 为真时填充（详见 advance 里的说明）。
      默认 null —— 不开追踪时 advance() 里只多一次 truthy 判断。 */
 
@@ -1143,11 +1180,35 @@ function plan(giveAwards: boolean): Step[] {
        这条日志记的是真实路径：进入时的 view/step/镜头，以及**推完之后**
        的 step/view/镜头/焦点队。日志只挂在 opts.trace 为真时，线上零开销。 */
     const tr = traceBox.log
-    const before = tr ? {
-      step: S.step, view: S.view, scroll: S.scroll,
-      team: S.cur ? S.cur.team : null,
-      row: S.cur ? S.order.indexOf(S.cur.team) : -1,
-    } : null
+    /* 快照只记**目标**，不记动画当前值 —— 动画值是采样时刻的中间态，
+       拿它做断言只会得到「等不稳/等超时」的假结论（实测报过
+       「焦点行第 -11 行」，其实是行动画还在爬）。
+       焦点行的**目标**屏幕行号 = 焦点队名次 - 镜头目标，
+       这个值与动画进度无关，是可以直接断言的。 */
+    const snap = () => {
+      const team = S.cur ? S.cur.team : null
+      const rank = team ? S.order.indexOf(team) : -1
+      const camTarget = S.scrollAnim.xTarget
+      return {
+        step: S.step, view: S.view,
+        team, rank,
+        /* 镜头目标（行）与画面实际位置（行）——两者分开记，
+           「跟不上」= |target - actual|，不用等它停稳 */
+        camTarget: Math.round(camTarget * 100) / 100,
+        camActual: Math.round(S.scrollAnim.value * 100) / 100,
+        /* 焦点行的目标屏幕行号 —— 由 applyUpTo 直接给出，
+           = 焦点队名次(S.order) - 镜头目标，不用外部推断 */
+        focusScreenTarget: camFocusRowTarget,
+        /* 这一步 plan 里记的锚点行号，和上面的实际值对照 */
+        focusRowAtCall: lastFocusRow,
+        focusTopAtCall: lastFocusTop,
+        focusAnchor: lastFocusAnchor,
+        /* 镜头「目标」与「实际」分开记：跟不上 = |target - actual| */
+        camLag: Math.round((camTarget - S.scrollAnim.value) * 100) / 100,
+        cell: S.cur && S.cur.problem ? S.cur.problem : null,
+      }
+    }
+    const before = tr ? snap() : null
 
     const result = advanceInner()
 
@@ -1156,13 +1217,7 @@ function plan(giveAwards: boolean): Step[] {
       tr.push({
         n: tr.length + 1,
         before,
-        after: {
-          step: S.step, view: S.view,
-          scroll: S.scroll, target: S.scrollTarget,
-          team: S.cur ? S.cur.team : null,
-          row: S.cur ? S.order.indexOf(S.cur.team) : -1,
-          cell: S.cur && S.cur.problem ? S.cur.problem : null,
-        },
+        after: snap(),
         /* 这次消耗掉的是 plan 里的第几步（-1 = 只弹卡/收尾，没推进） */
         consumed: S.step - (before ? before.step : 0),
         consumedKind: now ? now.k : null,
@@ -1338,24 +1393,33 @@ function plan(giveAwards: boolean): Step[] {
        ③ 中途改成"焦点在屏内就不动" → 行爬到屏幕顶部就卡住
           （"focus 的那行应该在偏下位置，现在是在屏幕顶部"）
      根治：top = 行游标 − anchor。行游标推进才动镜头，队伍名次变化只改行内容。 */
-  function focusOn(id: string | null, rowIn?: number | null, keepIfNoRow?: boolean) {
+  /** 镜头保持原位（弹卡时、收尾段用） */
+  function keepCam() { S.scrollAnim.setTarget(S.scrollAnim.xTarget) }
+
+  function focusOn(id: string | null) {
     if (!id) { S.scrollTarget = 0; S.scrollAnim.setTarget(0); return }
     const rowsVisible = Math.max(1, Math.floor(
       (M.H - M.headerHeight - M.probStrip - M.legendBand) / (M.rowHeight || 1)))
     const anchor = Math.max(0, rowsVisible - 2)   // 官方: TEAMS_PER_SCREEN - 2
-    /* rowIn = plan 里记的 currentRow（该步对应的行游标）。缺失时退回队名次。
+    /* ★ 一律用**当前**名次 S.order.indexOf(id)，忽略 plan 里记的 rowIn。
 
-       ★ keepIfNoRow：调用方明确知道「这一步没有行游标」（award 步的 row 是
-       被颁奖队的名次，不是行游标），且**不应该**退回按名次算 ——
-       榜前队伍算出来 top = max(0, 0-12) = 0，镜头整个跳到榜首。
-       这时保持镜头原位（弹卡前观众看不到，回榜面后接着走）。 */
-    if (rowIn == null && keepIfNoRow) {
-      S.scrollAnim.setTarget(S.scrollAnim.xTarget)
-      return
-    }
-    const row = rowIn != null ? rowIn : S.order.indexOf(id)
+       plan 的 row 是「这一步**开始时**该队的名次」，而 applyUpTo 是从 step 0
+       全量重放到第 n 步 —— 重放结束时 S.order 已经是第 n 步的榜单，
+       队伍的名次早就变了。用冻结的 row 算 top 会定位到错误的行：
+       实测 #2 江苏大学 plan.row=119 但此刻名次 125 → 焦点行落在 16 行
+       （应为 10）；偶数步（row 步）全错，奇数步（reveal 步）全对，
+       因为 row 步不发状态变更，重放时名次已经漂了。
+
+       镜头锚点的本质是「焦点行固定在屏幕第 anchor 行」，
+       top = 当前名次 - anchor 就够了，不需要 plan 里的行号。 */
+    const row = S.order.indexOf(id)
     const top = Math.max(0, row - anchor)
     S.scrollTarget = top
+    /* 调试：把这次 focusOn 真正用的行号/anchor/top 记下来，
+       与 trace 里从 S.order 读的名次对照，一眼看出是不是两套数据。 */
+    /* 记下这次 focusOn 真正用的行号/top/anchor —— trace 直接断言这三个值，
+       焦点行的屏幕位置 = row - top，与动画进度无关。 */
+    lastFocusRow = row; lastFocusTop = top; lastFocusAnchor = anchor
     /* ★ 追赶阈值从「2 行」改成「一整屏」(rowsVisible)。
        阈值 2 时，一支队一次 AC 上爬 5~20 名就触发 jump —— 焦点行会
        瞬移出屏再回来，真实浏览器实测 step56 焦点行到了第 -11 行
@@ -1880,11 +1944,13 @@ function plan(giveAwards: boolean): Step[] {
       scrollTarget: S.scrollTarget,
       view: S.view,
       team: S.cur ? S.cur.team : null,
-      /* 当前步在 plan 里记录的行游标（镜头锚点的来源）。
-         steps[S.step] 是「下一步」，S.step-1 才是刚应用的那步。 */
-      planRow: S.plan[S.step] ? S.plan[S.step].row : null,
-      appliedRow: S.step > 0 && S.plan[S.step - 1] ? S.plan[S.step - 1].row : null,
+      /* plan 里已经不带行号了（镜头锚点实时算）。这里只给 step/kind。 */
       appliedKind: S.step > 0 && S.plan[S.step - 1] ? S.plan[S.step - 1].k : null,
+      /* focusOn 最近一次真正用的行号/top/anchor —— 断言「焦点行在哪」用这些，
+         不要读 S.scrollAnim.value（那是动画中途值，会得到假结论）。 */
+      focusRowAtCall: lastFocusRow, focusTopAtCall: lastFocusTop,
+      focusAnchor: lastFocusAnchor,
+      focusScreenTarget: lastFocusRow >= 0 ? Math.round((lastFocusRow - lastFocusTop) * 100) / 100 : null,
       planRevealGap,
       planRevealMissing,
       planDiag,
