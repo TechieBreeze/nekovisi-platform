@@ -800,35 +800,29 @@ export function mountResolverKernel(
    */
 function plan(giveAwards: boolean): Step[] {
     /* ══════════════════════════════════════════════════════════════════
-       按官方 ResolverLogic 的结构重写。核心只有一句话：
+       按官方 ResolverLogic 的结构。内容选择只有一条规则（getNextResolve）：
 
-         「下一条要揭晓的」= 全榜**名次最大**（最靠榜底）的那支行里，
-         题号最小的那个待揭晓格。
+         下一格 = 全榜**名次最大**（最靠榜底）那支行里，题号最小的待揭晓格。
+         官方原文：for (i = teams.length-1; i >= 0; i--)   // 榜尾→榜首
+                       for (j = 0; j < numProblems; j++)  // 题号 小→大
 
-       —— 就是官方 ResolverLogic.getNextResolve() 的原话：
-          for (i = teams.length - 1; i >= 0; i--)      // 榜尾 → 榜首
-            for (j = 0; j < numProblems; j++)          // 题号 小 → 大
-              if (status == SUBMITTED) return (team, j)
+       队伍上爬后名次变小，被这层扫描自然跳过 —— 不回头是结构自带的。
 
-       每揭晓一格就重新问一次这个函数。队伍上爬后名次变小，
-       自动被「从榜尾扫」这个结构跳过 —— **不回头是结构自带的，
-       不是额外维护的**（之前把行游标当成内容选择依据，才需要一堆兜底）。
+       ★ 镜头行游标 camRow 只在**这一行彻底处理完**时才上移一行
+         （官方 doneWithRow）。判据同样是 getNextResolve：
+         「下一格还轮得到这支队」→ 它还在被处理，行没走；
+         「下一格轮到别的队」→ 它揭完了，名次定了，镜头上移一行。
 
-       行游标（currentRow）只控制**镜头什么时候往上一行**，
-       不决定揭晓谁 —— 官方 resolveEverything() 也是这样：
-         ScrollStep(currentRow) → 揭晓当前行的队 → 奖 →
-         它名次变了就让位给下一支 → currentRow--
-
-       一血：揭晓那一刻判定（D.firstToSolve 是权威来源）。
-       奖：一血与奖牌都在**该队名次稳定时**兑现（队列揭完那一刻）。
+         踩过的坑：之前在「换队」时就 camRow--，而换队每一步都发生
+         （同队连揭时 nextResolve 仍返回它，不会触发 teamDone），
+         于是 camRow 每揭一格减 1，焦点行在屏幕上一路往下漂
+         （实测屏幕行号 10→11→…→86，只有 2.9% 落在偏下位置）。
        ══════════════════════════════════════════════════════════════════ */
     const out: Step[] = []
 
-    /* 推演用的独立状态，绝不碰 S（begin() 每次都会重算 plan） */
     const sim = JSON.parse(JSON.stringify(D.results)) as typeof S.results
     const order = [...D.initialOrder]
 
-    /** 封榜时的名次下标 —— 同分 tiebreak，两侧必须一致（见 reorder 注释） */
     const frozenIdxMap = new Map<string, number>(D.initialOrder.map((id, i) => [id, i]))
     const frozenIdx = (id: string) => {
       const v = frozenIdxMap.get(id)
@@ -848,9 +842,6 @@ function plan(giveAwards: boolean): Step[] {
       return { n, pen, last }
     }
 
-    /* 官方 Ranking：解题数降 → 罚时升 → 最后 AC 升 → 封榜名次。
-       最后一项必须用**封榜下标**：靠 V8 sort 的稳定性隐式保序会随
-       揭晓次数漂移（order 每次都被就地改写），同分队于是反复换位。 */
     const reorder = () => {
       order.sort((a, b) => {
         const x = score(a), y = score(b)
@@ -860,31 +851,18 @@ function plan(giveAwards: boolean): Step[] {
     }
     const rankOf = (id: string) => order.indexOf(id)
 
-    /* ★ 复用模块级的 key（team + '\0' + problem）—— 不要在这里另定义一个，
-       格式不一致会让 pendingSolved 的键与 isPending 查的键对不上，
-       结果是 nextIn 永远返回 null、plan 里一个 reveal 都没有（实测
-       totalSteps=120 / reveals=0 / stillLeft=242）。 */
-
-    /* 本次推演「还有哪些格没揭晓」。初始 = 后端给的 pending 队列。
-       「这格要不要揭晓」看这个集合，不看 sim 里的 status —— 同一题冻结期
-       可能交多次，后端合并成格子的最终态，按 status 判会漏。 */
+    /* ★ 复用模块级的 key（team + '\0' + problem）—— 不要在这里另定义，
+       格式不一致会让 isPending 查不到，plan 里一个 reveal 都没有。 */
     const stillUnrevealed = new Set<string>(pendingSolved.keys())
     const isPending = (id: string, p: string) => stillUnrevealed.has(key(id, p))
-
-    /** 待揭晓题格最终是 AC 还是失败 */
     const willSolve = (team: string, problem: string) =>
       pendingSolved.get(key(team, problem)) === true
 
-    /* ftsGiven = 本次推演里**已授予的一血题号**（初始为空）。
-       不要用 D.firstToSolve 的键初始化 —— 那样每个 isFts 判定
-       「!ftsGiven.has(problem)」永远为 false，一血一次都发不出来。 */
     const ftsGiven = new Set<string>()
     const ftsAwarded = new Set<string>()
     const awarded = new Set<string>()
 
-    /** ★★★ getNextResolve() 的等价实现 ★★★
-        从榜尾往榜首扫，队内按题号从小到大，返回第一个待揭晓格。
-        null = 全场揭晓完。 */
+    /** ★★★ getNextResolve() 的等价实现 ★★★ */
     const nextResolve = (): { team: string; problem: string } | null => {
       reorder()
       for (let i = order.length - 1; i >= 0; i--) {
@@ -897,85 +875,95 @@ function plan(giveAwards: boolean): Step[] {
     }
 
     reorder()
-    /* 镜头行游标：只控制「镜头什么时候往上一行」。
-       官方 resolveEverything() 里它是 currentRow，从榜尾单调递减。 */
-    let camRow = order.length - 1
-    /* 镜头上次停在哪支队伍身上（判断焦点是否被挤下来要换队伍） */
-    let camTeam: string | null = null
+    let camAnchor = order.length - 1
+    let camTeam: string | null = null    /* 焦点队伍：换了才发 row 停留 */
     const MAX = order.length * D.problems.length * 4 + 1000
 
     let guard = 0
     while (guard++ < MAX) {
+      /* ★ 内容选择：getNextResolve() —— 下一格永远是**榜尾那支行**的第一格。
+         官方 ResolverLogic.getNextResolve()：for (i = teams.length-1; i>=0; i--)
+                                               for (j = 0; j < numProblems; j++)
+                                                 if (status==SUBMITTED) return (i, j)
+         队伍上爬后名次变小，被这层扫描自然跳过 —— 不回头是结构自带的，
+         所以**不需要任何补揭晓兜底**。
+
+         ★ 别把 camRow（行号）当内容选择依据：camRow 单调递减，
+           而「榜尾待揭晓队」的名次会变，两者对不上 ——
+           实测按 camRow 取队时 120 行只揭了 1 格，296 格全漏。
+           getNextResolve 是内容来源，camRow 只是镜头。 */
       const run = nextResolve()
-      if (!run) break                      /* 全场揭晓完 */
+      if (!run) break
 
       const team = run.team
       reorder()
       const rank = rankOf(team)
 
-      /* ── row 停留：镜头落到这条记录上（规则 2.4：必须先停留再揭晓） ──
-         ★ 但**焦点队伍换了才发 row 步**。官方是
-           ScrollStep(currentRow) + TeamSelectionStep(team) 每轮都发，
-           而 TeamSelectionStep 在队伍没变时是无操作（只更新选中态）。
-           我们把「无操作」省掉，避免同一个队伍连着几行发好几个 row 步
-           （观感上是原地不动）。焦点换队才需要观众重新看一眼。 */
+      /* ── row 停留：焦点换队才发（同队连揭不重复停留） ──
+         ★ row = 镜头锚点行号，**始终等于焦点队此刻的名次**。
+           focusOn 算 top = max(0, row - anchor)，于是焦点行的屏幕位置
+           恒等于 anchor（可视行数倒数第 2 行）—— 规则 7.1「焦点行固定在
+           屏幕偏下，除非滚到顶」。
+
+           之前试过两种错的：
+           ① row = 换队时锁定的名次 → 队伍 AC 上爬后镜头不动，焦点行被
+              推到屏幕外（实测 63 次，北京大学一次上爬 44 行，焦点行
+              从第 12 行跑到第 -32 行）。
+           ② row = 行游标 camRow（单向递减）→ 与「榜尾待揭晓队」的名次
+              对不上，120 行只揭了 1 格、296 格全漏。
+           名次跟着走 + 队伍上爬 = 行在榜上爬升（滚榜最核心的观感），
+           镜头只做补偿，两者不冲突。 */
       if (camTeam !== team) {
-        out.push({ k: 'row', team, row: camRow })
+        camAnchor = rank
+        out.push({ k: 'row', team, row: rank })
         camTeam = team
       }
 
-      /* ── 揭晓：这一格（getNextResolve 指定的） ── */
+      /* ── 揭晓这一格 ── */
       const r = sim[team][run.problem]
       r.status = willSolve(team, run.problem) ? 'SOLVED' : 'FAILED'
 
-      /* 一血：直接查权威数据（D.firstToSolve = 题号 → 首个 AC 的队）。
-         不能用「这支队是不是第一个 AC」自己判 —— 揭晓前别人那格是
-         PENDING 看不到。也不能因为 ftsGiven 初始化自 D.firstToSolve 就
-         判定「不可能是一血」—— 那会让 isFts 永远为 false（实测 0 次）。 */
+      /* 一血：查权威数据 D.firstToSolve。不能自己判「是不是第一个 AC」
+         （揭晓前别人那格是 PENDING 看不到），也不能把 ftsGiven 初始
+         灌成 D.firstToSolve 的键（那会让判据恒为 false，实测 0 次）。 */
       const isFts = r.status === 'SOLVED'
         && !!D.firstToSolve
         && D.firstToSolve[run.problem]?.team === team
         && !ftsGiven.has(run.problem)
       if (isFts) { ftsGiven.add(run.problem); r.fts = true }
 
-      /* row = **镜头行游标**，不是队伍名次。
-         镜头锚在行游标上（top = camRow - anchor）才是单向的：行游标
-         只在「该队名次定了」时 --，队伍名次变化只改行内容、不动镜头。
-         填名次会让镜头跟着队伍上蹿（实测 436 次跳变）。 */
       out.push({ k: 'reveal', team, problem: run.problem,
-                 solved: r.status === 'SOLVED', fts: isFts, row: camRow })
+                 solved: r.status === 'SOLVED', fts: isFts, row: rank })
       stillUnrevealed.delete(key(team, run.problem))
       reorder()
 
-      /* ── 颁奖停顿：该队名次稳定了才弹（规则 6.1）──
-         「稳定」= 这支队是**榜上最后一支还有待揭晓的队**。
-         因为只要它还有格，getNextResolve() 就一直会选中它（它名次最大）；
-         一旦下一格轮到别的队，说明它的格全部揭完、名次不会再变。
+      /* ── 这一行处理完了吗？（官方 doneWithRow 的完整判据）──
+         官方的内层循环条件是三个都要满足才继续揭：
+             runInfo.getTeam().equals(team) && contest.getOrderOf(team) == currentRow
 
-         ★ 不是「nextIn(team) == null」那个判据 —— 那要求队内格数有限，
-         实际上等价；但直接问 getNextResolve 更贴官方语义，也不会
-         因为收尾段（游标走完）而漏判。 */
+         ★ 第三条是关键：**队伍名次一变就立即停手让位**。
+           漏了它，一支队会连揭多格并一路 AC 上爬（实测北京大学从 99 名
+           一口气爬到 7 名、64 行），焦点行被推出屏幕外。
+
+         三条任一不满足 → 它离开这一行了：弹奖（名次已定）+ 镜头上移一行。 */
+      const after = nextResolve()
+      if (after && after.team === team && rankOf(team) === camAnchor) continue
+
       if (giveAwards) {
-        const after = nextResolve()
-        const teamDone = !after || after.team !== team
-        if (teamDone) {
-          const st = score(team)
-          const rk = rankOf(team)
-          if (isFts && !ftsAwarded.has(team)) {
-            ftsAwarded.add(team)
-            out.push({ k: 'award', team, why: 'first', row: rk })
-          }
-          if (st.n > 0 && rk < 12 && !awarded.has(team)) {
-            awarded.add(team)
-            out.push({ k: 'award', team, why: 'medal', row: rk })
-          }
-          /* 名次定了才允许镜头上移一行 —— 官方 currentRow-- 的时机 */
-          camRow--
+        const st = score(team)
+        const rk = rankOf(team)
+        if (isFts && !ftsAwarded.has(team)) {
+          ftsAwarded.add(team)
+          out.push({ k: 'award', team, why: 'first', row: rk })
         }
-      } else {
-        const after = nextResolve()
-        if (!after || after.team !== team) camRow--
+        if (st.n > 0 && rk < 12 && !awarded.has(team)) {
+          awarded.add(team)
+          out.push({ k: 'award', team, why: 'medal', row: rk })
+        }
       }
+      /* 这支队离开了当前行（名次变了或揭完了）→ currentRow 上移，
+         锚点跟着它的新名次走（焦点行仍在屏幕偏下位置）。 */
+      camAnchor = Math.max(0, rankOf(team))
     }
 
     /* ── 自检 ── */
@@ -985,14 +973,11 @@ function plan(giveAwards: boolean): Step[] {
         if (isPending(t2.id, p)) missing.push(t2.id + '/' + p)
       }
     }
-    const revealCount = out.filter(s => s.k === 'reveal').length
-    const awardFirst = out.filter(s => s.k === 'award' && s.why === 'first').length
-    const awardMedal = out.filter(s => s.k === 'award' && s.why === 'medal').length
     planDiag = {
       totalSteps: out.length,
       rows: out.filter(s => s.k === 'row').length,
-      reveals: revealCount,
-      awards: awardFirst + awardMedal,
+      reveals: out.filter(s => s.k === 'reveal').length,
+      awards: out.filter(s => s.k === 'award').length,
       pendingKeys: stillUnrevealed.size,
       stillLeft: missing.length,
     }
@@ -1001,6 +986,7 @@ function plan(giveAwards: boolean): Step[] {
 
     return out
   }
+
   /** 从 step 0 推演到第 n 步，重建可视状态（reverse 也走这里，纯函数式） */
   /**
    * @param mode 'step' = 前进/后退一步，**保留动画**（用 setTarget，

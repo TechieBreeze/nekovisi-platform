@@ -235,6 +235,57 @@ if (!plan) {
       ? `${seq.size} 支队的题序全部递增`
       : [...new Set(orderViol)].slice(0, 5).join('; '))
 
+  /* ③ 焦点行固定在屏幕偏下（规则 7.1）——
+     镜头 top = max(0, step.row - ANCHOR)，焦点行屏幕位置
+     = 焦点队名次 - top = min(step.row, ANCHOR)。
+     所以只要 step.row 记的是「该队此刻名次」，位置就恒为 ANCHOR；
+     只有滚到榜首（名次 < ANCHOR）时才落到顶部 —— 那正是规则要的行为。
+
+     之前踩过两次：
+       ① step.row 记「换队时锁定的名次」→ 队伍 AC 上爬后镜头不动，
+          焦点行被推出屏幕外（北京大学一次上爬 44 行）。
+       ② step.row 记「行游标 camRow」→ 与榜尾待揭晓队的名次对不上，
+          120 行只揭了 1 格、296 格全漏。 */
+  const ANCHOR = 12      /* 可视约 14 行 → 倒数第 2 行，与内核 focusOn 同值 */
+  const sim2 = JSON.parse(JSON.stringify(D.results))
+  const order2 = [...D.initialOrder]
+  const frozen2 = new Map(D.initialOrder.map((id, i) => [id, i]))
+  const sc2 = id => {
+    let n = 0, p = 0, l = -1
+    for (const pr of problems) {
+      const r = sim2[id][pr]
+      if (r && r.status === 'SOLVED') { n++; p += r.time + 20 * (r.attempts - 1); if (r.time > l) l = r.time }
+    }
+    return { n, p, l }
+  }
+  const re2 = () => order2.sort((a, b) => {
+    const x = sc2(a), y = sc2(b)
+    return (y.n - x.n) || (x.p - y.p) || (x.l - y.l) || ((frozen2.get(a) ?? 1e9) - (frozen2.get(b) ?? 1e9))
+  })
+  const ps2 = new Map()
+  for (const x of D.pending) {
+    const kk = x.team + '\u0000' + x.problem
+    ps2.set(kk, ps2.get(kk) === true || x.solved === true)
+  }
+  re2()
+  let rowMismatch = 0
+  const posList = []
+  for (const st of plan) {
+    if (st.k !== 'reveal') continue
+    if (order2.indexOf(st.team) !== st.row) rowMismatch++
+    posList.push(Math.min(st.row, ANCHOR))
+    sim2[st.team][st.problem].status = ps2.get(st.team + '\u0000' + st.problem) ? 'SOLVED' : 'FAILED'
+    re2()
+  }
+  check('step.row 记的是该队此刻名次（镜头锚点）', rowMismatch === 0,
+    rowMismatch === 0 ? `${posList.length} 次揭晓，row 与实际名次全部一致` : `${rowMismatch} 次不一致`)
+
+  const atAnchor = posList.filter(x => x === ANCHOR).length
+  const atTop = posList.filter(x => x < ANCHOR).length
+  check('焦点行固定在屏幕偏下（到顶才贴顶）',
+    atAnchor / posList.length > 0.95 && atTop <= 10,
+    `${(atAnchor / posList.length * 100).toFixed(1)}% 落在第 ${ANCHOR} 行（偏下），${atTop} 次到顶`)
+
   /* ② 揭晓完最后一条不立刻跳下一队 ——
      判据：每支队的最后一次 reveal 之后，如果它还满足官方条件
      （仍在 currentRow 且无待揭晓），就还会有停留步；否则下一支直接上场
