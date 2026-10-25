@@ -20,7 +20,7 @@ import { Checkbox } from '@/components/ui/checkbox'
 import { Select } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
 
-import type { DataColumn } from './dataTable'
+import type { DataColumn } from './tableTypes'
 import EmptyState from './EmptyState.vue'
 import ErrorState from './ErrorState.vue'
 import SkeletonTable from './SkeletonTable.vue'

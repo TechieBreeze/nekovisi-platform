@@ -13,6 +13,8 @@ export type ProblemResult =
       time: number
       /** 是否本题首杀 */
       fts: boolean
+      /** 本题计入的罚时；旧快照缺省时按 time + penaltyTime*(attempts-1)。 */
+      penalty?: number
     }
   | null
 
@@ -25,6 +27,7 @@ export interface ResolverTeam {
   label: string
   /** 队员名单，颁奖屏用；最后一位可为教练 */
   members: string[]
+  group?: string
 }
 
 export interface ResolverContestData {
@@ -33,6 +36,7 @@ export interface ResolverContestData {
     subtitle?: string
     /** 比赛时长（分钟） */
     duration: number
+    penaltyTime?: number
   }
   /** 题号列表，按顺序 */
   problems: string[]
@@ -43,8 +47,8 @@ export interface ResolverContestData {
   results: Record<string, Record<string, ProblemResult>>
   /**
    * 待揭晓队列：**只含封榜后的提交**。
-   * 这是滚榜的步进来源 —— 每条占一个步数，无论最终 solved 真假。
-   * 从未提交过的队伍不在这里（它们不占步数，但仍在榜上）。
+   * 同一队同一题合并为一次题格揭晓；原始提交条数与播放步数分别统计。
+   * 从未提交的队伍仍经过聚焦和收尾。
    */
   pending: Array<{
     team: string
@@ -56,4 +60,8 @@ export interface ResolverContestData {
   }>
   /** 各题首杀（题号 → 队伍与用时） */
   firstToSolve?: Record<string, { team: string; time: number }>
+  /** 新快照保存完整最终格，避免用最后一次提交覆盖首个 AC 的罚时。 */
+  finalResults?: Record<string, Record<string, ProblemResult>>
+  /** 服务端根据赛事配置生成的奖牌；存在时 null 代表明确无奖。 */
+  medals?: Record<string, 'gold' | 'silver' | 'bronze' | null>
 }

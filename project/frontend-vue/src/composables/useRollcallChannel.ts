@@ -38,6 +38,10 @@ export interface RollcallState {
   view: string
   auto: boolean
   speed: number
+  currentRow?: number
+  phase?: 'ready' | 'moving' | 'award' | 'complete'
+  complete?: boolean
+  counts?: { rows: number; reveals: number; awards: number }
 }
 
 export interface PlaybackStatus extends RollcallState {

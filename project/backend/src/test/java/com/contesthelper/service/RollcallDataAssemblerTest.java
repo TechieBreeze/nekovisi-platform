@@ -230,12 +230,10 @@ class RollcallDataAssemblerTest {
     }
 
     @Test
-    @DisplayName("封榜前已 AC、封榜后又提交的题：格子转 PENDING 后榜面不得残留 ★")
-    void solvedBeforeFreezeThenSubmittedAfterMustNotKeepFts() {
+    @DisplayName("封榜前已 AC 的题不因后续提交丢失已知成绩和一血")
+    void solvedBeforeFreezeRemainsVisible() {
         // T1 在封榜前 0:30 解出 B（→ firstToSolve[B] = T1）；
-        // 封榜后 4:10 又对 B 交了一次（AC 之后不再改状态，但该格会被置成
-        // PENDING 等揭晓）。此时不能出现「格子还是蓝的、榜上却亮着 ★」。
-        // 实测症状：滚榜全程 0 次一血停顿（该发不发），榜面却预先亮着 ★。
+        // 封榜后重复提交不应抹掉已经公开的 AC、用时和一血标记。
         String ndjson = String.join("\n", header("2026-10-04T14:00:00+08:00", "2026-10-04T15:00:00+08:00"),
                 sub("s1", "T1", "A", "0:20:00"), jud("j1", "s1", "AC"),
                 sub("s2", "T1", "B", "0:30:00"), jud("j2", "s2", "AC"),
@@ -245,18 +243,16 @@ class RollcallDataAssemblerTest {
         Map<String, Object> d = assembler.assemble(ndjson, null).data();
         @SuppressWarnings("unchecked")
         Map<String, Object> t1b = (Map<String, Object>) cellAt(d, "T1", "B");
-        assertEquals("PENDING", t1b.get("status"),
-                "封榜后还有提交 → 该格要等揭晓");
-        assertEquals(Boolean.FALSE, t1b.get("fts"),
-                "还没揭晓的格子不能带 ★（否则榜面剧透，且内核的 award 判定会和榜面对不上）");
+        assertEquals("SOLVED", t1b.get("status"));
+        assertEquals(Boolean.TRUE, t1b.get("fts"));
+        assertEquals(30L, ((Number) t1b.get("time")).longValue());
 
-        /* firstToSolve 要**保留**这一条：它是「谁先 AC」的权威事实，内核靠它在
-           揭晓瞬间判一血停顿。分工：firstToSolve = 事实，results[].fts = 当前榜面。 */
+        // The known first solve remains visible and does not become a new rolling announcement.
         @SuppressWarnings("unchecked")
         Map<String, Object> fts = (Map<String, Object>) d.get("firstToSolve");
         assertTrue(fts.containsKey("A"), "A 的首杀照常");
         assertTrue(fts.containsKey("B"),
-                "B 的首杀事实要保留（内核在揭晓时用它判一血），只是榜面此刻不该亮 ★");
+                "B 的首杀事实要保留");
         assertEquals("T1", ((Map<?, ?>) fts.get("B")).get("team"));
     }
 
@@ -304,5 +300,53 @@ class RollcallDataAssemblerTest {
         // 没有 teams 事件
         String noTeams = ev("contest", null, "{\"id\":\"c1\",\"name\":\"X\"}");
         assertThrows(IllegalArgumentException.class, () -> assembler.assemble(noTeams, "x"));
+    }
+
+    @Test
+    @DisplayName("冻结期多次提交以首个 AC 的时间与计罚次数生成最终格")
+    @SuppressWarnings("unchecked")
+    void frozenFinalCellKeepsFirstAcAndIgnoresLaterFailures() {
+        String ndjson = String.join("\n", header("2026-10-04T14:00:00+08:00", "2026-10-04T15:00:00+08:00"),
+                sub("s1", "T1", "A", "4:10:00"), jud("j1", "s1", "WA"),
+                sub("s2", "T1", "A", "4:20:00"), jud("j2", "s2", "AC"),
+                sub("s3", "T1", "A", "4:30:00"), jud("j3", "s3", "WA"));
+        Map<String, Object> data = assembler.assemble(ndjson, null).data();
+        assertEquals("PENDING", statusAt(data, "T1", "A"));
+        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
+        assertNotNull(finals, "快照必须保存独立最终成绩");
+        Map<String, Object> a = (Map<String, Object>) ((Map<?, ?>) finals.get("T1")).get("A");
+        assertEquals("SOLVED", a.get("status"));
+        assertEquals(260L, ((Number) a.get("time")).longValue());
+        assertEquals(2L, ((Number) a.get("attempts")).longValue());
+        assertEquals(280L, ((Number) a.get("penalty")).longValue());
+    }
+
+    @Test
+    @DisplayName("初始名次同分同罚时按最后 AC 时间排序")
+    @SuppressWarnings("unchecked")
+    void initialOrderIncludesLastSolveTiebreak() {
+        String ndjson = String.join("\n", header(null, "2026-10-04T15:00:00+08:00"),
+                sub("s1", "T1", "A", "0:10:00"), jud("j1", "s1", "AC"),
+                sub("s2", "T1", "B", "1:30:00"), jud("j2", "s2", "AC"),
+                sub("s3", "T2", "A", "0:40:00"), jud("j3", "s3", "AC"),
+                sub("s4", "T2", "B", "1:00:00"), jud("j4", "s4", "AC"));
+        List<String> order = (List<String>) assembler.assemble(ndjson, null).data().get("initialOrder");
+        assertEquals(List.of("T2", "T1", "T3"), order);
+    }
+
+    @Test
+    @DisplayName("按比赛时间累积成绩，CE 不增加罚时，重复判题更新只处理最终判定")
+    @SuppressWarnings("unchecked")
+    void chronologicalResultsUseOnlyPenalizedFailuresAndLatestJudgement() {
+        String ndjson = String.join("\n", header(null, "2026-10-04T15:00:00+08:00"),
+                ev("judgement-types", "CE", "{\"id\":\"CE\",\"penalty\":false}"),
+                sub("s3", "T1", "A", "0:30:00"), jud("j3", "s3", "WA"),
+                jud("j3", "s3", "AC"),
+                sub("s1", "T1", "A", "0:10:00"), jud("j1", "s1", "CE"),
+                sub("s2", "T1", "A", "0:20:00"), jud("j2", "s2", "WA"));
+        Map<String, Object> a = (Map<String, Object>) cellAt(assembler.assemble(ndjson, null).data(), "T1", "A");
+        assertEquals("SOLVED", a.get("status"));
+        assertEquals(30L, ((Number) a.get("time")).longValue());
+        assertEquals(50L, ((Number) a.get("penalty")).longValue());
     }
 }

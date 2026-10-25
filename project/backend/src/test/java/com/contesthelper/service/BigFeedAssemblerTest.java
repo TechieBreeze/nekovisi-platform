@@ -58,9 +58,8 @@ class BigFeedAssemblerTest {
     /**
      * 汇总一支队伍的解题数。
      *
-     * <p>注意：cell 里**没有 penalty 字段** —— newCell 只写 {status,attempts,time,fts}。
-     * 罚时由浏览器内核按 time + 20×(attempts-1) 现算，服务端不重复存储，
-     * 排名则已固化在 initialOrder 里（那是唯一权威的排名结果）。
+     * <p>新快照的 SOLVED 格包含准确 penalty，避免 CE 或 AC 后继续提交
+     * 改变计罚；旧快照仍可由前端按默认公式兼容。
      */
     private static int solvedCount(Map<String, Object> row) {
         int solved = 0;
@@ -130,16 +129,14 @@ class BigFeedAssemblerTest {
             Object cell = results.get(tid).get(pid);
             assertTrue(cell instanceof Map, "pending 格应非空: " + tid + "/" + pid);
             String status = String.valueOf(((Map<?, ?>) cell).get("status"));
-            // 三种都合法：assembler 只在**首次**遇到该格的提交时定状态，
-            // 之后封榜后的提交不会把已揭晓的状态改回去：
-            //   PENDING —— 该题从未在封榜前出现过（纯粹的待揭晓）
-            //   SOLVED  —— 封榜前已 AC
-            //   FAILED  —— 封榜前已失败过
-            assertTrue(List.of("PENDING", "SOLVED", "FAILED").contains(status),
+            // Only a pre-freeze AC remains known; other frozen results are hidden.
+            assertTrue(List.of("PENDING", "SOLVED").contains(status),
                     "待揭晓格状态不合法: " + status);
             // 不能提前标首杀（那是剧透）
-            assertFalse(Objects.equals(Boolean.TRUE, ((Map<?, ?>) cell).get("fts")),
-                    "pending 格不能预先标首杀: " + tid + "/" + pid);
+            if ("PENDING".equals(status)) {
+                assertFalse(Objects.equals(Boolean.TRUE, ((Map<?, ?>) cell).get("fts")),
+                        "pending 格不能预先标首杀: " + tid + "/" + pid);
+            }
         }
     }
 
@@ -178,13 +175,15 @@ class BigFeedAssemblerTest {
     }
 
     @Test
-    @DisplayName("40 队大 feed：首杀只给封榜前已揭晓的 AC")
+    @DisplayName("40 队大 feed：首杀事实完整保留，星标只给已公开的 AC")
     @SuppressWarnings("unchecked")
     void firstSolveOnlyForUnfrozenAc() throws Exception {
         var r = assemble();
         var results = resultsOf(r);
         Map<String, Map<String, Object>> fts =
                 (Map<String, Map<String, Object>>) r.data().get("firstToSolve");
+        Map<String, Map<String, Object>> finals =
+                (Map<String, Map<String, Object>>) r.data().get("finalResults");
 
         assertFalse(fts.isEmpty(), "应至少有一题首杀");
         for (Map.Entry<String, Map<String, Object>> e : fts.entrySet()) {
@@ -194,10 +193,12 @@ class BigFeedAssemblerTest {
             assertTrue(cellObj instanceof Map, "首杀指向的格子不存在: " + problem + " / " + team);
             @SuppressWarnings("unchecked")
             Map<String, Object> cell = (Map<String, Object>) cellObj;
-            assertEquals("SOLVED", cell.get("status"),
-                    "首杀格必须已揭晓为 SOLVED（不能是 PENDING）: " + problem + " / " + team);
-            assertEquals(Boolean.TRUE, cell.get("fts"),
-                    "首杀格 fts 应为 true: " + problem + " / " + team);
+            Map<String, Object> finalCell = (Map<String, Object>) finals.get(team).get(problem);
+            assertEquals("SOLVED", finalCell.get("status"));
+            assertEquals(Boolean.TRUE, finalCell.get("fts"));
+            assertEquals(e.getValue().get("time"), finalCell.get("time"));
+            assertEquals("SOLVED".equals(cell.get("status")), cell.get("fts"),
+                    "冻结期一血保留事实，但未揭晓前不能显示星标");
         }
     }
 
@@ -220,8 +221,12 @@ class BigFeedAssemblerTest {
                     + " > 上一队 " + prevSolved);
             prevSolved = solved;
         }
-        assertTrue(solvedCount(results.get(order.get(0))) >= 8,
-                "头部队伍应解出 8+ 题，实际 " + solvedCount(results.get(order.get(0))));
+        Map<String, Map<String, Object>> finals =
+                (Map<String, Map<String, Object>>) r.data().get("finalResults");
+        for (String team : order) {
+            assertTrue(solvedCount(finals.get(team)) >= solvedCount(results.get(team)),
+                    "最终成绩不得丢失封榜前已知 AC：" + team);
+        }
         assertEquals(0, solvedCount(results.get(order.get(order.size() - 1))),
                 "榜尾应是零解题队");
     }

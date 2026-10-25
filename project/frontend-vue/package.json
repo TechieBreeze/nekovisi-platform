@@ -8,7 +8,8 @@
     "build": "vue-tsc --build && vite build",
     "preview": "vite preview",
     "type-check": "vue-tsc --build",
-    "test": "vitest run --environment happy-dom"
+    "test": "vitest run --environment happy-dom",
+    "test:rollcall": "vitest run --environment happy-dom --pool=threads --maxWorkers=1 --fsModuleCache --fsModuleCachePath=node_modules/.cache/vitest src/__tests__/rollcall-kernel.test.ts src/__tests__/rollcall-playback.test.ts"
   },
   "dependencies": {
     "@tanstack/table-core": "^8.21.3",
@@ -34,6 +35,7 @@
     "@types/node": "^22.10.0",
     "@types/sortablejs": "^1.15.9",
     "@vitejs/plugin-vue": "^6.0.0",
+    "@vitest/coverage-v8": "^5.0.1",
     "@vue/test-utils": "^2.4.6",
     "@vue/tsconfig": "^0.7.0",
     "happy-dom": "^20.0.0",

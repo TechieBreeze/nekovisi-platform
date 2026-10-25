@@ -189,10 +189,11 @@ const stepHoldMs = computed(() => Math.round(STEP_HOLD_MS / settings.value.speed
 const awardHoldMs = computed(() => Math.round(AWARD_HOLD_MS / settings.value.speed))
 const estimatedTotal = computed(() => {
   if (total.value <= 0) return '—'
-  const perStep = (ANIMATE_MS + stepHoldMs.value) / 1000
-  // 颁奖步数：总步数里 award 类型的比例（内核在插入颁奖时才有）
-  const awardSteps = Math.max(1, Math.round(total.value * 0.08))
-  const secs = total.value * perStep + awardSteps * (awardHoldMs.value / 1000)
+  const counts = playback.value?.counts
+  if (!counts) return '—'
+  const boardSteps = counts.rows + counts.reveals
+  const secs = boardSteps * (ANIMATE_MS / settings.value.speed + stepHoldMs.value) / 1000
+    + counts.awards * (awardHoldMs.value + stepHoldMs.value) / 1000
   if (secs < 90) return `${secs.toFixed(0)} 秒`
   const m = Math.floor(secs / 60)
   return `${m} 分 ${Math.round(secs % 60)} 秒`

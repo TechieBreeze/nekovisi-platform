@@ -1,18 +1,15 @@
 <!DOCTYPE html>
-<html lang="zh-CN">
-<head>
-<meta charset="utf-8">
-<title>ICPC Resolver 滚榜播放台 — nekovisi 单文件演示</title>
-<style>
------------------------------------------------------------------- */
+<html lang="zh-CN"><head><meta charset="utf-8">
+<title>Nekovisi 滚榜单文件演示</title>
+<style>/* ------------------------------------------------------------------ */
 /* 静态变量定义在播放台根上（不是 :root）——
    内核运行时也会往这里写尺寸/颜色变量，定义在同一处才不会跨播放台串台。 */
-#stage *{box-sizing:border-box}
-#stage{
+.resolver-root *{box-sizing:border-box}
+.resolver-root{
   height:100%;
   /* 原版这是 body 的样式（color:#fff + 字体）。组件里没有 body 子元素，
-     挂在 #stage body 上是死规则 —— 队名会继承宿主主题的深蓝文字色，
-     在黑色背景上几乎看不见。必须落在 #stage 自身。 */
+     挂在 .resolver-root body 上是死规则 —— 队名会继承宿主主题的深蓝文字色，
+     在黑色背景上几乎看不见。必须落在 .resolver-root 自身。 */
   background:var(--rb-bg);
   color:#fff;
   font-family:var(--rb-font);
@@ -22,15 +19,15 @@
   cursor:default;
 }/* stage 原来 position:fixed（原版是全屏应用）。组件里必须 absolute，
    否则它会脱离挂载点定位到视口，嵌在配置页里就错位。 */
-#stage{position:absolute;inset:0;overflow:hidden}#stage .view{position:absolute;inset:0;display:none}#stage .view.on{display:block}#stage #board{overflow:hidden}#stage #rows{
+.resolver-root #stage{position:absolute;inset:0;overflow:hidden}.resolver-root .view{position:absolute;inset:0;display:none}.resolver-root .view.on{display:block}.resolver-root #board{overflow:hidden}.resolver-root #rows{
   position:absolute;left:0;right:0;top:var(--rb-probTop);
   height:var(--rb-bandH);
   overflow:hidden;
-}#stage #rowsInner{
+}.resolver-root #rowsInner{
   position:absolute;left:0;right:0;top:0;will-change:transform;
   /* stacking context for the row layers */
   isolation:isolate;
-}#stage .row{
+}.resolver-root .row{
   position:absolute;left:0;right:0;height:var(--rb-rowH);
   top:0;transform:translateY(0);will-change:transform;
   /* rows are stacked layers: the frame loop assigns z-index by rank, so a team
@@ -38,14 +35,14 @@
      it passes. Nothing inside a row may rely on its own z-index. */
   isolation:isolate;
   z-index:10;
-}#stage .row::before{
+}.resolver-root .row::before{
   content:"";position:absolute;inset:0;
   background:var(--rb-rowBg);            /* black for even ranks, set below */
-}#stage .row.odd::before{background:var(--rb-stripe)}#stage .row.focus::before{background:rgb(92,138,231)}#stage .row.focus::after{content:"";position:absolute;inset:0;border:1px solid #fff;pointer-events:none}#stage .rank{
+}.resolver-root .row.odd::before{background:var(--rb-stripe)}.resolver-root .row.focus::before{background:rgb(92,138,231)}.resolver-root .row.focus::after{content:"";position:absolute;inset:0;border:1px solid #fff;pointer-events:none}.resolver-root .rank{
   position:absolute;left:var(--rb-border);top:0;height:var(--rb-rowH);
   width:var(--rb-rankCol);display:flex;align-items:center;justify-content:center;
   font-size:var(--rb-rowFont);font-weight:700;line-height:1;
-}#stage .name{
+}.resolver-root .name{
   /* the name occupies the UPPER line of the row; the cubes sit below it at
      rowHeight*0.6 (drawTeamAndProblemGrid), exactly as in the original */
   position:absolute;left:var(--rb-indent);top:0;height:var(--rb-nameH);
@@ -53,1916 +50,126 @@
   display:flex;align-items:center;
   font-size:var(--rb-rowFont);font-weight:700;line-height:1;
   white-space:nowrap;overflow:hidden;text-overflow:ellipsis;
-}#stage .cells{
+}.resolver-root .cells{
   position:absolute;left:var(--rb-indent);top:var(--rb-nameH);height:var(--rb-cubeH);
   display:flex;gap:var(--rb-inset);
-}#stage .cube{
+}.resolver-root .cube{
   position:relative;width:var(--rb-cubeW);height:var(--rb-cubeH);
   border-radius:var(--rb-arc);
   display:flex;align-items:center;justify-content:center;
   font-size:var(--rb-statusFont);font-weight:700;line-height:1;
   background:var(--rb-cube-bg);color:#fff;overflow:hidden;flex:none;
-}#stage .cube.empty{color:var(--rb-cube-label);font-weight:400;font-size:var(--rb-probFont)}#stage .cube.solved{background:var(--rb-solved)}#stage .cube.failed{background:var(--rb-failed)}#stage .cube.pending{background:var(--rb-pending);color:#000}#stage .cube.fts{background:var(--rb-fts);box-shadow:inset 0 0 0 2px var(--rb-fts-outline)}#stage .cube.blink{animation:blink .5714s linear infinite}#stage .cube.recent{animation:flash 1.1s ease-out 1}#stage .solvedCol,#stage .timeCol{
+}.resolver-root .cube.empty{color:var(--rb-cube-label);font-weight:400;font-size:var(--rb-probFont)}.resolver-root .cube.solved{background:var(--rb-solved)}.resolver-root .cube.failed{background:var(--rb-failed)}.resolver-root .cube.pending{background:var(--rb-pending);color:#000}.resolver-root .cube.fts{background:var(--rb-fts);box-shadow:inset 0 0 0 2px var(--rb-fts-outline)}.resolver-root .cube.blink{animation:blink .5714s linear infinite}.resolver-root .cube.recent{animation:flash 1.1s ease-out 1}.resolver-root .solvedCol,.resolver-root .timeCol{
   /* rank/solved/time align with the NAME line (top of the row); the cubes
      sit on the lower half, exactly as drawTeamGrid does in the original */
   position:absolute;top:0;height:var(--rb-nameH);
   display:flex;align-items:center;justify-content:center;
   font-size:var(--rb-rowFont);font-weight:700;line-height:1;
-}#stage .solvedCol{right:calc(var(--rb-colW) + 14px);width:var(--rb-colW)}#stage .timeCol{right:var(--rb-border);width:var(--rb-colW)}#stage #head{
+}.resolver-root .solvedCol{right:calc(var(--rb-colW) + 14px);width:var(--rb-colW)}.resolver-root .timeCol{right:var(--rb-border);width:var(--rb-colW)}.resolver-root #head{
   position:absolute;left:0;right:0;top:0;height:var(--rb-hdr);
   background:#000;border-bottom:1px solid #fff;
   font-size:var(--rb-headFont);font-weight:700;line-height:1;
-}#stage #head>span{
+}.resolver-root #head>span{
   position:absolute;top:0;height:var(--rb-hdr);display:flex;align-items:center;
-}#stage #hRank{left:var(--rb-border);width:var(--rb-rankCol);justify-content:center}#stage #hName{left:var(--rb-indent)}#stage #hSolved{right:calc(var(--rb-colW) + 14px);width:var(--rb-colW);justify-content:center}#stage #hTime{right:var(--rb-border);width:var(--rb-colW);justify-content:center}#stage #stats{
+}.resolver-root #hSrc{
+  /* 数据来源角标：紧跟 Name 表头右侧，插在那 1/4 屏的空档里。字号必须显式
+     压到 0.5em —— 继承 --rb-headFont（22.7px@1080）会撑出表头条。 */
+  left:calc(var(--rb-indent) + 34%);font-size:0.5em;font-weight:400;
+  color:#8a8a8a;letter-spacing:.02em;
+}
+.resolver-root #hFts{
+  /* 各题首杀摘要，右端对齐但给 hSolved 留出 --rb-colW 的位置。 */
+  right:calc(var(--rb-colW)*2 + 28px);font-size:0.46em;font-weight:400;
+  color:#6f9c6f;letter-spacing:.04em;white-space:nowrap;
+}.resolver-root #hRank{left:var(--rb-border);width:var(--rb-rankCol);justify-content:center}.resolver-root #hName{left:var(--rb-indent)}.resolver-root #hSolved{right:calc(var(--rb-colW) + 14px);width:var(--rb-colW);justify-content:center}.resolver-root #hTime{right:var(--rb-border);width:var(--rb-colW);justify-content:center}.resolver-root #stats{
   position:absolute;left:0;right:0;height:var(--rb-rowH);
   transform:translateY(0);will-change:transform;z-index:1;
-}#stage #statsCube{
+}.resolver-root #statsCube{
   position:absolute;left:var(--rb-indent);top:var(--rb-nameH);height:var(--rb-cubeH);
   display:flex;gap:var(--rb-inset);
-}#stage #statsCube>div{
+}.resolver-root #statsCube>div{
   width:var(--rb-cubeW);height:var(--rb-cubeH);
   display:flex;align-items:center;justify-content:center;
   font-size:var(--rb-statusFont);font-weight:700;color:var(--rb-stripe);
-}#stage #statsCube>div span{display:block;width:100%;text-align:center}#stage #probhead{
+}.resolver-root #statsCube>div span{display:block;width:100%;text-align:center}.resolver-root #probhead{
   position:absolute;left:var(--rb-indent);top:var(--rb-hdr);height:var(--rb-probStrip);
   display:flex;gap:var(--rb-inset);
   align-items:center;justify-content:flex-start;pointer-events:none;
   font-size:var(--rb-statusFont);font-weight:700;color:#9a9a9a;
-}#stage #probhead span{width:var(--rb-cubeW);text-align:center;flex:none}#stage #legend{
+}.resolver-root #probhead span{width:var(--rb-cubeW);text-align:center;flex:none}.resolver-root #legend{
   position:absolute;right:var(--rb-border);bottom:6px;
-  background:rgba(0,0,0,.82);border:1px solid #fff;padding:10px 12px;
-  font-size:clamp(10px,1.2vh,17px);font-weight:700;line-height:1;
+  background:rgba(0,0,0,.82);border:1px solid #fff;padding:8px 11px;
+  font-size:clamp(9px,1.05vh,16px);font-weight:700;line-height:1;
+  display:flex;align-items:center;gap:9px;
   pointer-events:none;
-}#stage #legend .li{display:flex;align-items:center;margin-top:11px;gap:9px}#stage #legend .li:first-child{margin-top:0}#stage #legend i{
-  width:2em;height:1em;border-radius:7px;display:block;flex:none;font-style:normal;
-}#stage #legend i.fts{background:var(--rb-fts);box-shadow:inset 0 0 0 3px var(--rb-fts-outline)}#stage #legend i.solved{background:var(--rb-solved)}#stage #legend i.failed{background:var(--rb-failed)}#stage #legend i.pending{background:var(--rb-pending)}#stage #legend i.none{background:var(--rb-cube-bg);color:var(--rb-cube-label);text-align:center;
-  font-size:.9em;line-height:1em}#stage #ifbox{
+}
+/* One horizontal strip instead of five stacked rows: the stacked form cost a
+   fixed 44px of margins + 5 line boxes, which on a 768px-tall screen left the
+   legend 18px taller than the band reserved for it and it covered the last
+   row. Laying the five entries out sideways cuts the box to a single line. */
+.resolver-root #legend .li{display:flex;align-items:center;gap:6px;flex:none}
+.resolver-root #legend .li + .li{border-left:1px solid rgba(255,255,255,.28);padding-left:9px}.resolver-root #legend i{
+  width:1.7em;height:1em;border-radius:6px;display:block;flex:none;font-style:normal;
+}.resolver-root #legend i.fts{background:var(--rb-fts);box-shadow:inset 0 0 0 3px var(--rb-fts-outline)}.resolver-root #legend i.solved{background:var(--rb-solved)}.resolver-root #legend i.failed{background:var(--rb-failed)}.resolver-root #legend i.pending{background:var(--rb-pending)}.resolver-root #legend i.none{background:var(--rb-cube-bg);color:var(--rb-cube-label);text-align:center;
+  font-size:.9em;line-height:1em}.resolver-root #ifbox{
   position:absolute;z-index:5;
   background:rgba(0,0,0,.9);border:1px solid #3a3a3a;
   padding:15px;font-size:var(--rb-statusFont);font-weight:700;line-height:1.35;
   display:none;box-shadow:0 0 0 1px rgba(255,255,255,.18);
   max-width:min(520px,46vw);
-}#stage #ifbox .lab{position:absolute;right:14px;top:12px;opacity:.9;max-width:60%;
-  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}#stage #ifbox .r{display:flex;align-items:center;gap:7px;margin-top:10px}#stage #ifbox b{font-weight:700}#stage #splash{display:none;place-items:center;text-align:center}#stage #splash.on{display:grid}#stage #splash .wrap{display:flex;flex-direction:column;align-items:center;width:100%}#stage #spTitle{font-weight:700;line-height:1.05;letter-spacing:-.01em}#stage #spPending{margin-top:14px;font-weight:700;opacity:.92}#stage #spBanner{
+}.resolver-root #ifbox .lab{position:absolute;right:14px;top:12px;opacity:.9;max-width:60%;
+  overflow:hidden;text-overflow:ellipsis;white-space:nowrap}.resolver-root #ifbox .r{display:flex;align-items:center;gap:7px;margin-top:10px}.resolver-root #ifbox b{font-weight:700}.resolver-root #splash{display:none;place-items:center;text-align:center}.resolver-root #splash.on{display:grid}.resolver-root #splash .wrap{display:flex;flex-direction:column;align-items:center;width:100%}.resolver-root #spTitle{font-weight:700;line-height:1.05;letter-spacing:-.01em}.resolver-root #spPending{margin-top:14px;font-weight:700;opacity:.92}.resolver-root #spBanner{
   display:inline-block;padding:14px 26px;border-radius:8px;
   background:var(--rb-pending);font-weight:700;
-}#stage #spCols{display:flex;gap:70px;margin-top:38px;align-items:flex-start}#stage #spCols .col{display:flex;flex-direction:column;gap:9px;align-items:flex-start}#stage #spCols .right{align-items:flex-end;text-align:right}#stage #spTag{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--rb-solved);font-weight:700;font-size:.42em;line-height:1.5}#stage #spCols .names{line-height:1.45;opacity:.95}#stage #spVer{position:absolute;right:var(--rb-border);bottom:var(--rb-border);color:#444;font-weight:700}#stage #spMark{width:120px;height:120px;margin:0 auto 6px;border-radius:50%;
+}.resolver-root #spCols{display:flex;gap:70px;margin-top:38px;align-items:flex-start}.resolver-root #spCols .col{display:flex;flex-direction:column;gap:9px;align-items:flex-start}.resolver-root #spCols .right{align-items:flex-end;text-align:right}.resolver-root #spTag{display:inline-block;padding:7px 14px;border-radius:6px;background:var(--rb-solved);font-weight:700;font-size:.42em;line-height:1.5}.resolver-root #spCols .names{line-height:1.45;opacity:.95}.resolver-root #spVer{position:absolute;right:var(--rb-border);bottom:var(--rb-border);color:#444;font-weight:700}.resolver-root #spMark{width:120px;height:120px;margin:0 auto 6px;border-radius:50%;
   border:6px solid rgba(255,255,255,.22);display:grid;place-items:center;
-  font-weight:700;font-size:44px;color:#888}#stage #award{overflow:hidden}#stage #awPhoto{
+  font-weight:700;font-size:44px;color:#888}.resolver-root #award{overflow:hidden}.resolver-root #awPhoto{
   position:absolute;left:50%;top:30%;transform:translate(-50%,-50%);
   width:min(30vh,24vw);height:min(30vh,24vw);border-radius:50%;
   border:3px solid rgba(255,255,255,.16);overflow:hidden;
   background:radial-gradient(circle at 50% 34%,#2a2a2a,#0c0c0c 74%);
   position:relative;
-}#stage #awMonogram{
+}.resolver-root #awMonogram{
   position:absolute;inset:0;display:grid;place-items:center;overflow:hidden;
   font-weight:700;color:#f2f2f2;letter-spacing:.02em;line-height:1;
-}#stage #awPanel{
+}.resolver-root #awPanel{
   position:absolute;left:0;right:0;bottom:0;background:rgba(0,0,0,.78);
   padding:26px 40px 40px;
-}#stage #awCite{display:flex;flex-direction:column;gap:.18em}#stage #awCite .c1{font-weight:700;letter-spacing:.01em}#stage #awCite .c2{opacity:.9}#stage #awCite .fts{color:#7ff07f}#stage #awName{margin-top:.34em;font-weight:700;line-height:1.1;opacity:.96;letter-spacing:-.01em}#stage #awMeta{
+}.resolver-root #awCite{display:flex;flex-direction:column;gap:.18em}.resolver-root #awCite .c1{font-weight:700;letter-spacing:.01em}.resolver-root #awCite .c2{opacity:.9}.resolver-root #awCite .fts{color:#7ff07f}.resolver-root #awName{margin-top:.34em;font-weight:700;line-height:1.1;opacity:.96;letter-spacing:-.01em}.resolver-root #awMeta{
   display:flex;gap:1.6em;margin-top:.5em;align-items:baseline;
   font-weight:700;opacity:.72;letter-spacing:.06em;text-transform:uppercase;
-}#stage #awMeta #awScore{font-variant-numeric:tabular-nums}#stage #awPeople{
+}.resolver-root #awMeta #awScore{font-variant-numeric:tabular-nums}.resolver-root #awPeople{
   margin-top:.9em;display:flex;gap:.8em;flex-wrap:wrap;
   line-height:1.3;
-}#stage #awPeople .p{
+}.resolver-root #awPeople .p{
   display:inline-flex;align-items:baseline;gap:.5em;
   padding:.24em .8em;border-radius:999px;
   background:rgba(255,255,255,.09);font-weight:700;color:#fff;
-}#stage #awPeople .p.coach{background:transparent;border:1px solid rgba(255,255,255,.28);color:#e2e2e2}#stage #awPeople .p .tag{
+}.resolver-root #awPeople .p.coach{background:transparent;border:1px solid rgba(255,255,255,.28);color:#e2e2e2}.resolver-root #awPeople .p .tag{
   font-style:normal;font-weight:700;font-size:.72em;letter-spacing:.1em;
   text-transform:uppercase;opacity:.66;
-}#stage #awMedals{position:absolute;right:40px;top:34px;display:flex;gap:12px;align-items:center}#stage #awMedals i{display:block;width:min(6vh,4.4vw);height:min(6vh,4.4vw);border-radius:50%}#stage #awMedals i.g{background:rgb(205,127,50)}#stage #awMedals i.s{background:rgb(230,232,250)}#stage #awMedals i.b{background:rgb(166,125,61)}#stage #awMedals i.off{background:rgba(255,255,255,.07)}#stage #hud{
+}.resolver-root #awMedals{position:absolute;right:40px;top:34px;display:flex;gap:12px;align-items:center}.resolver-root #awMedals i{display:block;width:min(6vh,4.4vw);height:min(6vh,4.4vw);border-radius:50%}.resolver-root #awMedals i.g{background:rgb(205,127,50)}.resolver-root #awMedals i.s{background:rgb(230,232,250)}.resolver-root #awMedals i.b{background:rgb(166,125,61)}.resolver-root #awMedals i.off{background:rgba(255,255,255,.07)}.resolver-root #hud{
   position:absolute;left:0;right:0;bottom:0;z-index:9;
   background:rgba(10,10,10,.86);border-top:1px solid #262626;
   padding:7px 14px;display:flex;gap:16px;align-items:center;flex-wrap:wrap;
   font-size:12px;transition:opacity .35s;
-}#stage #hud.hide{opacity:0;pointer-events:none}#stage #hud button{
+}.resolver-root #hud.hide{opacity:0;pointer-events:none}.resolver-root #hud button{
   background:#1c1c1c;color:#e6e6e6;border:1px solid #333;border-radius:5px;
   padding:4px 11px;font:inherit;font-weight:700;cursor:pointer;
-}#stage #hud button:hover{background:#2a2a2a;border-color:#4a4a4a}#stage #hud button:active{transform:translateY(1px)}#stage #hud button[aria-pressed="true"]{background:#1d4a63;border-color:#3b7d9e;color:#cbe9f7}#stage #hud .st{color:#8a8a8a;font-variant-numeric:tabular-nums}#stage #hud .st b{color:#e6e6e6;font-weight:700}#stage #hud .sp{flex:1}#stage #hud kbd{
+}.resolver-root #hud button:hover{background:#2a2a2a;border-color:#4a4a4a}.resolver-root #hud button:active{transform:translateY(1px)}.resolver-root #hud button[aria-pressed="true"]{background:#1d4a63;border-color:#3b7d9e;color:#cbe9f7}.resolver-root #hud .st{color:#8a8a8a;font-variant-numeric:tabular-nums}.resolver-root #hud .st b{color:#e6e6e6;font-weight:700}.resolver-root #hud .sp{flex:1}.resolver-root #hud kbd{
   background:#222;border:1px solid #3a3a3a;border-bottom-width:2px;border-radius:3px;
   padding:0 4px;font:inherit;font-size:11px;color:#bbb;
-}#stage #msg{
+}.resolver-root #msg{
   position:absolute;left:50%;transform:translateX(-50%);bottom:52px;z-index:10;
   background:rgba(0,0,0,.8);border:1px solid #3a3a3a;border-radius:6px;
   padding:8px 18px;font-weight:700;font-size:15px;letter-spacing:.02em;
   opacity:0;transition:opacity .25s;pointer-events:none;
-}#stage #msg.on{opacity:1}
+}.resolver-root #msg.on{opacity:1}
 
 html,body{margin:0;height:100%;background:#000;overflow:hidden}
-</style>
-</head>
-<body>
-<div id="stage"></div>
-<script>
-const DEMO_DATA = {
- "contest": {
-  "name": "ICPC World Finals 2026",
-  "subtitle": "Baku, Azerbaijan",
-  "duration": 300
- },
- "problems": [
-  "A",
-  "B",
-  "C",
-  "D",
-  "E",
-  "F",
-  "G",
-  "H",
-  "I",
-  "J",
-  "K",
-  "L",
-  "M"
- ],
- "teams": [
-  {
-   "id": "MSU",
-   "name": "Moscow State University",
-   "org": "RUC",
-   "label": "ZEROONE",
-   "members": [
-    "Dmitry Sokolov",
-    "Anna Kuznetsova",
-    "Ilya Vorobyov (coach)"
-   ]
-  },
-  {
-   "id": "THU",
-   "name": "Tsinghua University",
-   "org": "APAC",
-   "label": "THU",
-   "members": [
-    "Zhang Wei",
-    "Li Na",
-    "Wang Fang (coach)"
-   ]
-  },
-  {
-   "id": "ITMO",
-   "name": "St. Petersburg National Research University of IT, Mechanics and Optics",
-   "org": "RUC",
-   "label": "ITMO",
-   "members": [
-    "Nikita Orlov",
-    "Ekaterina Volkova",
-    "Sergey Belov (coach)"
-   ]
-  },
-  {
-   "id": "UTOK",
-   "name": "The University of Tokyo",
-   "org": "APAC",
-   "label": "UTOKYO",
-   "members": [
-    "Haruto Yamada",
-    "Sakura Watanabe",
-    "Takeshi Mori (coach)"
-   ]
-  },
-  {
-   "id": "BERK",
-   "name": "University of California at Berkeley",
-   "org": "NA",
-   "label": "BERK",
-   "members": [
-    "Jordan Alvarez",
-    "Priya Raman",
-    "Michael Chen (coach)"
-   ]
-  },
-  {
-   "id": "PKU",
-   "name": "Peking University",
-   "org": "APAC",
-   "label": "PKU",
-   "members": [
-    "Chen Jiahao",
-    "Liu Yang",
-    "Zhang Min (coach)"
-   ]
-  },
-  {
-   "id": "UNZ",
-   "name": "University of Zagreb",
-   "org": "Europe",
-   "label": "UNIZG",
-   "members": [
-    "Luka Horvat",
-    "Maja Kovac",
-    "Ivan Petrovic (coach)"
-   ]
-  },
-  {
-   "id": "MIT",
-   "name": "Massachusetts Institute of Technology",
-   "org": "NA",
-   "label": "MIT",
-   "members": [
-    "Alex Rivera",
-    "Sam Okafor",
-    "Riley Nguyen (coach)"
-   ]
-  },
-  {
-   "id": "SJTU",
-   "name": "Shanghai Jiao Tong University",
-   "org": "APAC",
-   "label": "SJTU",
-   "members": [
-    "Zhang Hao",
-    "Wang Lei",
-    "Zhao Jing (coach)"
-   ]
-  },
-  {
-   "id": "CUNI",
-   "name": "Charles University in Prague",
-   "org": "Europe",
-   "label": "CULPR",
-   "members": [
-    "Petr Dvorak",
-    "Tereza Novak",
-    "Jan Horak (coach)"
-   ]
-  },
-  {
-   "id": "UW",
-   "name": "University of Warsaw",
-   "org": "Europe",
-   "label": "UW",
-   "members": [
-    "Jakub Kowalski",
-    "Zofia Wisniewska",
-    "Piotr Zielinski (coach)"
-   ]
-  },
-  {
-   "id": "NUS",
-   "name": "National University of Singapore",
-   "org": "APAC",
-   "label": "NUS",
-   "members": [
-    "Wei Ling",
-    "Tan Ming",
-    "Lim Wei Jie (coach)"
-   ]
-  },
-  {
-   "id": "KTH",
-   "name": "KTH Royal Institute of Technology",
-   "org": "Europe",
-   "label": "KTH",
-   "members": [
-    "Erik Lindqvist",
-    "Sara Johansson",
-    "Anders Nilsson (coach)"
-   ]
-  },
-  {
-   "id": "ETH",
-   "name": "ETH Zurich",
-   "org": "Europe",
-   "label": "ETH",
-   "members": [
-    "Luca Meier",
-    "Anna Frei",
-    "Thomas Gerber (coach)"
-   ]
-  },
-  {
-   "id": "KOREA",
-   "name": "Korea University",
-   "org": "APAC",
-   "label": "KOREA",
-   "members": [
-    "Kim Minjun",
-    "Lee Seoyeon",
-    "Park Jihoon (coach)"
-   ]
-  },
-  {
-   "id": "UPC",
-   "name": "Universitat Politecnica de Catalunya",
-   "org": "Europe",
-   "label": "UPC",
-   "members": [
-    "Marc Puig",
-    "Laia Bosch",
-    "Oriol Camps (coach)"
-   ]
-  },
-  {
-   "id": "IITD",
-   "name": "Indian Institute of Technology Delhi",
-   "org": "APAC",
-   "label": "IITD",
-   "members": [
-    "Arjun Mehta",
-    "Priya Sharma",
-    "Rohan's Iyer (coach)"
-   ]
-  },
-  {
-   "id": "WATERLOO",
-   "name": "University of Waterloo",
-   "org": "NA",
-   "label": "UWAT",
-   "members": [
-    "Daniel Osei",
-    "Grace Liu",
-    "Robert Mills (coach)"
-   ]
-  },
-  {
-   "id": "ORSTEL",
-   "name": "Institut Polytechnique de Toulouse",
-   "org": "Europe",
-   "label": "IPT",
-   "members": [
-    "Hugo Laurent",
-    "Chloe Martin",
-    "Pierre Dubois (coach)"
-   ]
-  },
-  {
-   "id": "UCT",
-   "name": "University of Cape Town",
-   "org": "Africa",
-   "label": "UCT",
-   "members": [
-    "Thabo Nkosi",
-    "Aisha Khan",
-    "Johan van Wyk (coach)"
-   ]
-  }
- ],
- "initialOrder": [
-  "BERK",
-  "UNZ",
-  "MIT",
-  "UW",
-  "NUS",
-  "KTH",
-  "ITMO",
-  "CUNI",
-  "ETH",
-  "MSU",
-  "THU",
-  "PKU",
-  "SJTU",
-  "IITD",
-  "UTOK",
-  "KOREA",
-  "UCT",
-  "WATERLOO",
-  "UPC",
-  "ORSTEL"
- ],
- "results": {
-  "MSU": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 16,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 9,
-    "fts": true
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 20,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 22,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 33,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 30,
-    "fts": false
-   },
-   "G": null,
-   "H": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 44,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 40,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 279,
-    "fts": false
-   },
-   "L": null,
-   "M": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 29,
-    "fts": true
-   }
-  },
-  "THU": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 46,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 25,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 9,
-    "fts": true
-   },
-   "D": null,
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 42,
-    "fts": false
-   },
-   "F": null,
-   "G": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 5,
-    "fts": false
-   },
-   "H": null,
-   "I": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 66,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 45,
-    "fts": false
-   },
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 6,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 43,
-    "fts": false
-   },
-   "M": null
-  },
-  "ITMO": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 46,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 42,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 47,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 38,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 49,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 57,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 17,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 19,
-    "fts": true
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 114,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 29,
-    "fts": false
-   },
-   "L": null,
-   "M": null
-  },
-  "UTOK": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 50,
-    "fts": false
-   },
-   "B": null,
-   "C": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 69,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 11,
-    "fts": true
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 70,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 85,
-    "fts": false
-   },
-   "G": null,
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 70,
-    "fts": false
-   },
-   "I": null,
-   "J": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 22,
-    "fts": true
-   },
-   "K": null,
-   "L": null,
-   "M": null
-  },
-  "BERK": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 94,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 46,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 71,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 56,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 88,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 89,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 41,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 98,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 101,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 56,
-    "fts": false
-   },
-   "K": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 45,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 90,
-    "fts": false
-   },
-   "M": {
-    "status": "FAILED",
-    "attempts": 4,
-    "time": 166,
-    "fts": false
-   }
-  },
-  "PKU": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 4,
-    "fts": true
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 88,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 94,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 67,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 143,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 126,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 44,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 113,
-    "fts": false
-   },
-   "I": null,
-   "J": null,
-   "K": {
-    "status": "PENDING",
-    "attempts": 4,
-    "time": 271,
-    "fts": false
-   },
-   "L": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 293,
-    "fts": false
-   },
-   "M": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 61,
-    "fts": false
-   }
-  },
-  "UNZ": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 102,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 103,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 107,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 80,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 13,
-    "fts": true
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 126,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 70,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 132,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 147,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 94,
-    "fts": false
-   },
-   "K": null,
-   "L": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 128,
-    "fts": false
-   },
-   "M": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 80,
-    "fts": false
-   }
-  },
-  "MIT": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 132,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 82,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 111,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 104,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 138,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 160,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 97,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 131,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 22,
-    "fts": true
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 101,
-    "fts": false
-   },
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 73,
-    "fts": false
-   },
-   "L": null,
-   "M": null
-  },
-  "SJTU": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 148,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 142,
-    "fts": false
-   },
-   "C": null,
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 188,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 137,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 17,
-    "fts": true
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 141,
-    "fts": false
-   },
-   "H": null,
-   "I": null,
-   "J": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 186,
-    "fts": false
-   },
-   "K": {
-    "status": "FAILED",
-    "attempts": 2,
-    "time": 277,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 135,
-    "fts": false
-   },
-   "M": null
-  },
-  "CUNI": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 172,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 117,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 114,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 123,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 210,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 161,
-    "fts": false
-   },
-   "G": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 226,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 162,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 127,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 194,
-    "fts": false
-   },
-   "K": {
-    "status": "FAILED",
-    "attempts": 2,
-    "time": 229,
-    "fts": false
-   },
-   "L": null,
-   "M": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 114,
-    "fts": false
-   }
-  },
-  "UW": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 167,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 183,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 167,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 166,
-    "fts": false
-   },
-   "E": null,
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 177,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 177,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 163,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 227,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 155,
-    "fts": false
-   },
-   "K": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 266,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 28,
-    "fts": true
-   },
-   "M": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 192,
-    "fts": false
-   }
-  },
-  "NUS": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 146,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 163,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 159,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 156,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 184,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 201,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 189,
-    "fts": false
-   },
-   "H": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 288,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 202,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 197,
-    "fts": false
-   },
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 122,
-    "fts": false
-   },
-   "L": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 286,
-    "fts": false
-   },
-   "M": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 237,
-    "fts": false
-   }
-  },
-  "KTH": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 184,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 170,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 224,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 199,
-    "fts": false
-   },
-   "E": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 262,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 212,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 171,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 215,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 292,
-    "fts": false
-   },
-   "J": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 276,
-    "fts": false
-   },
-   "K": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 276,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 173,
-    "fts": false
-   },
-   "M": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 245,
-    "fts": false
-   }
-  },
-  "ETH": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 228,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 194,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 171,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 203,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 223,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 242,
-    "fts": false
-   },
-   "G": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 274,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 187,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 215,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 156,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 4,
-    "time": 182,
-    "fts": false
-   },
-   "M": null
-  },
-  "KOREA": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 195,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 182,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 250,
-    "fts": false
-   },
-   "D": null,
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 201,
-    "fts": false
-   },
-   "F": null,
-   "G": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 203,
-    "fts": false
-   },
-   "H": null,
-   "I": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 219,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 110,
-    "fts": false
-   },
-   "L": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 173,
-    "fts": false
-   },
-   "M": null
-  },
-  "UPC": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 296,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 271,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 236,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 242,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 196,
-    "fts": false
-   },
-   "F": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 281,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 202,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 241,
-    "fts": false
-   },
-   "I": null,
-   "J": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 291,
-    "fts": false
-   },
-   "K": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 236,
-    "fts": false
-   },
-   "L": null,
-   "M": {
-    "status": "FAILED",
-    "attempts": 2,
-    "time": 170,
-    "fts": false
-   }
-  },
-  "IITD": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 244,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 237,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 244,
-    "fts": false
-   },
-   "D": {
-    "status": "PENDING",
-    "attempts": 3,
-    "time": 284,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 296,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 239,
-    "fts": false
-   },
-   "G": {
-    "status": "PENDING",
-    "attempts": 4,
-    "time": 258,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 258,
-    "fts": false
-   },
-   "I": {
-    "status": "SOLVED",
-    "attempts": 5,
-    "time": 296,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 201,
-    "fts": false
-   },
-   "L": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 189,
-    "fts": false
-   },
-   "M": null
-  },
-  "WATERLOO": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 203,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 215,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 263,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 270,
-    "fts": false
-   },
-   "E": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 273,
-    "fts": false
-   },
-   "F": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 235,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 244,
-    "fts": false
-   },
-   "H": {
-    "status": "PENDING",
-    "attempts": 5,
-    "time": 268,
-    "fts": false
-   },
-   "I": null,
-   "J": null,
-   "K": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 253,
-    "fts": false
-   },
-   "L": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 191,
-    "fts": false
-   },
-   "M": null
-  },
-  "ORSTEL": {
-   "A": {
-    "status": "PENDING",
-    "attempts": 4,
-    "time": 259,
-    "fts": false
-   },
-   "B": null,
-   "C": null,
-   "D": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 199,
-    "fts": false
-   },
-   "E": null,
-   "F": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 296,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 245,
-    "fts": false
-   },
-   "H": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 291,
-    "fts": false
-   },
-   "I": null,
-   "J": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 296,
-    "fts": false
-   },
-   "K": {
-    "status": "FAILED",
-    "attempts": 4,
-    "time": 152,
-    "fts": false
-   },
-   "L": null,
-   "M": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 195,
-    "fts": false
-   }
-  },
-  "UCT": {
-   "A": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 296,
-    "fts": false
-   },
-   "B": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 261,
-    "fts": false
-   },
-   "C": {
-    "status": "SOLVED",
-    "attempts": 2,
-    "time": 198,
-    "fts": false
-   },
-   "D": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 291,
-    "fts": false
-   },
-   "E": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 219,
-    "fts": false
-   },
-   "F": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 264,
-    "fts": false
-   },
-   "G": {
-    "status": "SOLVED",
-    "attempts": 1,
-    "time": 247,
-    "fts": false
-   },
-   "H": null,
-   "I": {
-    "status": "PENDING",
-    "attempts": 2,
-    "time": 276,
-    "fts": false
-   },
-   "J": null,
-   "K": {
-    "status": "SOLVED",
-    "attempts": 3,
-    "time": 166,
-    "fts": false
-   },
-   "L": {
-    "status": "FAILED",
-    "attempts": 3,
-    "time": 281,
-    "fts": false
-   },
-   "M": {
-    "status": "FAILED",
-    "attempts": 4,
-    "time": 258,
-    "fts": false
-   }
-  }
- },
- "pending": [
-  {
-   "team": "PKU",
-   "problem": "K",
-   "attempts": 4,
-   "time": 271,
-   "solved": false
-  },
-  {
-   "team": "KTH",
-   "problem": "E",
-   "attempts": 3,
-   "time": 262,
-   "solved": false
-  },
-  {
-   "team": "NUS",
-   "problem": "H",
-   "attempts": 2,
-   "time": 288,
-   "solved": true
-  },
-  {
-   "team": "UCT",
-   "problem": "I",
-   "attempts": 2,
-   "time": 276,
-   "solved": false
-  },
-  {
-   "team": "IITD",
-   "problem": "D",
-   "attempts": 3,
-   "time": 284,
-   "solved": true
-  },
-  {
-   "team": "UPC",
-   "problem": "J",
-   "attempts": 2,
-   "time": 291,
-   "solved": true
-  },
-  {
-   "team": "WATERLOO",
-   "problem": "H",
-   "attempts": 5,
-   "time": 268,
-   "solved": false
-  },
-  {
-   "team": "MSU",
-   "problem": "K",
-   "attempts": 2,
-   "time": 279,
-   "solved": false
-  },
-  {
-   "team": "UW",
-   "problem": "K",
-   "attempts": 3,
-   "time": 266,
-   "solved": true
-  },
-  {
-   "team": "ETH",
-   "problem": "G",
-   "attempts": 2,
-   "time": 274,
-   "solved": false
-  },
-  {
-   "team": "ORSTEL",
-   "problem": "A",
-   "attempts": 4,
-   "time": 259,
-   "solved": false
-  },
-  {
-   "team": "NUS",
-   "problem": "L",
-   "attempts": 2,
-   "time": 286,
-   "solved": true
-  },
-  {
-   "team": "PKU",
-   "problem": "L",
-   "attempts": 3,
-   "time": 293,
-   "solved": true
-  },
-  {
-   "team": "UCT",
-   "problem": "F",
-   "attempts": 2,
-   "time": 264,
-   "solved": true
-  },
-  {
-   "team": "IITD",
-   "problem": "G",
-   "attempts": 4,
-   "time": 258,
-   "solved": true
-  },
-  {
-   "team": "UPC",
-   "problem": "F",
-   "attempts": 3,
-   "time": 281,
-   "solved": true
-  },
-  {
-   "team": "WATERLOO",
-   "problem": "E",
-   "attempts": 2,
-   "time": 273,
-   "solved": true
-  },
-  {
-   "team": "KTH",
-   "problem": "K",
-   "attempts": 3,
-   "time": 276,
-   "solved": false
-  }
- ],
- "firstToSolve": {
-  "A": {
-   "team": "PKU",
-   "time": 4
-  },
-  "B": {
-   "team": "MSU",
-   "time": 9
-  },
-  "C": {
-   "team": "THU",
-   "time": 9
-  },
-  "D": {
-   "team": "UTOK",
-   "time": 11
-  },
-  "E": {
-   "team": "UNZ",
-   "time": 13
-  },
-  "F": {
-   "team": "SJTU",
-   "time": 17
-  },
-  "H": {
-   "team": "ITMO",
-   "time": 19
-  },
-  "I": {
-   "team": "MIT",
-   "time": 22
-  },
-  "J": {
-   "team": "UTOK",
-   "time": 22
-  },
-  "L": {
-   "team": "UW",
-   "time": 28
-  },
-  "M": {
-   "team": "MSU",
-   "time": 29
-  }
- }
-};
-</script>
-<script>
-var ResolverKernel = (() => {
+</style></head><body>
+<div id="resolverDemo" class="resolver-root"></div>
+<script>var DemoData = (() => {
   var __defProp = Object.defineProperty;
   var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
   var __getOwnPropNames = Object.getOwnPropertyNames;
@@ -1980,11 +187,1847 @@ var ResolverKernel = (() => {
     return to;
   };
   var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+
+  // src/data/demoRollcallData.ts
+  var demoRollcallData_exports = {};
+  __export(demoRollcallData_exports, {
+    DEMO_ROLLCALL_DATA: () => DEMO_ROLLCALL_DATA
+  });
+  var DEMO_ROLLCALL_DATA = {
+    "contest": {
+      "name": "ICPC World Finals 2026",
+      "subtitle": "Baku, Azerbaijan",
+      "duration": 300
+    },
+    "problems": [
+      "A",
+      "B",
+      "C",
+      "D",
+      "E",
+      "F",
+      "G",
+      "H",
+      "I",
+      "J",
+      "K",
+      "L",
+      "M"
+    ],
+    "teams": [
+      {
+        "id": "MSU",
+        "name": "Moscow State University",
+        "org": "RUC",
+        "label": "ZEROONE",
+        "members": [
+          "Dmitry Sokolov",
+          "Anna Kuznetsova",
+          "Ilya Vorobyov (coach)"
+        ]
+      },
+      {
+        "id": "THU",
+        "name": "Tsinghua University",
+        "org": "APAC",
+        "label": "THU",
+        "members": [
+          "Zhang Wei",
+          "Li Na",
+          "Wang Fang (coach)"
+        ]
+      },
+      {
+        "id": "ITMO",
+        "name": "St. Petersburg National Research University of IT, Mechanics and Optics",
+        "org": "RUC",
+        "label": "ITMO",
+        "members": [
+          "Nikita Orlov",
+          "Ekaterina Volkova",
+          "Sergey Belov (coach)"
+        ]
+      },
+      {
+        "id": "UTOK",
+        "name": "The University of Tokyo",
+        "org": "APAC",
+        "label": "UTOKYO",
+        "members": [
+          "Haruto Yamada",
+          "Sakura Watanabe",
+          "Takeshi Mori (coach)"
+        ]
+      },
+      {
+        "id": "BERK",
+        "name": "University of California at Berkeley",
+        "org": "NA",
+        "label": "BERK",
+        "members": [
+          "Jordan Alvarez",
+          "Priya Raman",
+          "Michael Chen (coach)"
+        ]
+      },
+      {
+        "id": "PKU",
+        "name": "Peking University",
+        "org": "APAC",
+        "label": "PKU",
+        "members": [
+          "Chen Jiahao",
+          "Liu Yang",
+          "Zhang Min (coach)"
+        ]
+      },
+      {
+        "id": "UNZ",
+        "name": "University of Zagreb",
+        "org": "Europe",
+        "label": "UNIZG",
+        "members": [
+          "Luka Horvat",
+          "Maja Kovac",
+          "Ivan Petrovic (coach)"
+        ]
+      },
+      {
+        "id": "MIT",
+        "name": "Massachusetts Institute of Technology",
+        "org": "NA",
+        "label": "MIT",
+        "members": [
+          "Alex Rivera",
+          "Sam Okafor",
+          "Riley Nguyen (coach)"
+        ]
+      },
+      {
+        "id": "SJTU",
+        "name": "Shanghai Jiao Tong University",
+        "org": "APAC",
+        "label": "SJTU",
+        "members": [
+          "Zhang Hao",
+          "Wang Lei",
+          "Zhao Jing (coach)"
+        ]
+      },
+      {
+        "id": "CUNI",
+        "name": "Charles University in Prague",
+        "org": "Europe",
+        "label": "CULPR",
+        "members": [
+          "Petr Dvorak",
+          "Tereza Novak",
+          "Jan Horak (coach)"
+        ]
+      },
+      {
+        "id": "UW",
+        "name": "University of Warsaw",
+        "org": "Europe",
+        "label": "UW",
+        "members": [
+          "Jakub Kowalski",
+          "Zofia Wisniewska",
+          "Piotr Zielinski (coach)"
+        ]
+      },
+      {
+        "id": "NUS",
+        "name": "National University of Singapore",
+        "org": "APAC",
+        "label": "NUS",
+        "members": [
+          "Wei Ling",
+          "Tan Ming",
+          "Lim Wei Jie (coach)"
+        ]
+      },
+      {
+        "id": "KTH",
+        "name": "KTH Royal Institute of Technology",
+        "org": "Europe",
+        "label": "KTH",
+        "members": [
+          "Erik Lindqvist",
+          "Sara Johansson",
+          "Anders Nilsson (coach)"
+        ]
+      },
+      {
+        "id": "ETH",
+        "name": "ETH Zurich",
+        "org": "Europe",
+        "label": "ETH",
+        "members": [
+          "Luca Meier",
+          "Anna Frei",
+          "Thomas Gerber (coach)"
+        ]
+      },
+      {
+        "id": "KOREA",
+        "name": "Korea University",
+        "org": "APAC",
+        "label": "KOREA",
+        "members": [
+          "Kim Minjun",
+          "Lee Seoyeon",
+          "Park Jihoon (coach)"
+        ]
+      },
+      {
+        "id": "UPC",
+        "name": "Universitat Politecnica de Catalunya",
+        "org": "Europe",
+        "label": "UPC",
+        "members": [
+          "Marc Puig",
+          "Laia Bosch",
+          "Oriol Camps (coach)"
+        ]
+      },
+      {
+        "id": "IITD",
+        "name": "Indian Institute of Technology Delhi",
+        "org": "APAC",
+        "label": "IITD",
+        "members": [
+          "Arjun Mehta",
+          "Priya Sharma",
+          "Rohan's Iyer (coach)"
+        ]
+      },
+      {
+        "id": "WATERLOO",
+        "name": "University of Waterloo",
+        "org": "NA",
+        "label": "UWAT",
+        "members": [
+          "Daniel Osei",
+          "Grace Liu",
+          "Robert Mills (coach)"
+        ]
+      },
+      {
+        "id": "ORSTEL",
+        "name": "Institut Polytechnique de Toulouse",
+        "org": "Europe",
+        "label": "IPT",
+        "members": [
+          "Hugo Laurent",
+          "Chloe Martin",
+          "Pierre Dubois (coach)"
+        ]
+      },
+      {
+        "id": "UCT",
+        "name": "University of Cape Town",
+        "org": "Africa",
+        "label": "UCT",
+        "members": [
+          "Thabo Nkosi",
+          "Aisha Khan",
+          "Johan van Wyk (coach)"
+        ]
+      }
+    ],
+    "initialOrder": [
+      "BERK",
+      "UNZ",
+      "MIT",
+      "UW",
+      "NUS",
+      "KTH",
+      "ITMO",
+      "CUNI",
+      "ETH",
+      "MSU",
+      "THU",
+      "PKU",
+      "SJTU",
+      "IITD",
+      "UTOK",
+      "KOREA",
+      "UCT",
+      "WATERLOO",
+      "UPC",
+      "ORSTEL"
+    ],
+    "results": {
+      "MSU": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 16,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 9,
+          "fts": true
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 20,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 22,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 33,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 30,
+          "fts": false
+        },
+        "G": null,
+        "H": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 44,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 40,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 279,
+          "fts": false
+        },
+        "L": null,
+        "M": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 29,
+          "fts": true
+        }
+      },
+      "THU": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 46,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 25,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 9,
+          "fts": true
+        },
+        "D": null,
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 42,
+          "fts": false
+        },
+        "F": null,
+        "G": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 5,
+          "fts": false
+        },
+        "H": null,
+        "I": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 66,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 45,
+          "fts": false
+        },
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 6,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 43,
+          "fts": false
+        },
+        "M": null
+      },
+      "ITMO": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 46,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 42,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 47,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 38,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 49,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 57,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 17,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 19,
+          "fts": true
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 114,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 29,
+          "fts": false
+        },
+        "L": null,
+        "M": null
+      },
+      "UTOK": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 50,
+          "fts": false
+        },
+        "B": null,
+        "C": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 69,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 11,
+          "fts": true
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 70,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 85,
+          "fts": false
+        },
+        "G": null,
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 70,
+          "fts": false
+        },
+        "I": null,
+        "J": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 22,
+          "fts": true
+        },
+        "K": null,
+        "L": null,
+        "M": null
+      },
+      "BERK": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 94,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 46,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 71,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 56,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 88,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 89,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 41,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 98,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 101,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 56,
+          "fts": false
+        },
+        "K": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 45,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 90,
+          "fts": false
+        },
+        "M": {
+          "status": "FAILED",
+          "attempts": 4,
+          "time": 166,
+          "fts": false
+        }
+      },
+      "PKU": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 4,
+          "fts": true
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 88,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 94,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 67,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 143,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 126,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 44,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 113,
+          "fts": false
+        },
+        "I": null,
+        "J": null,
+        "K": {
+          "status": "PENDING",
+          "attempts": 4,
+          "time": 271,
+          "fts": false
+        },
+        "L": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 293,
+          "fts": false
+        },
+        "M": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 61,
+          "fts": false
+        }
+      },
+      "UNZ": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 102,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 103,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 107,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 80,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 13,
+          "fts": true
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 126,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 70,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 132,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 147,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 94,
+          "fts": false
+        },
+        "K": null,
+        "L": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 128,
+          "fts": false
+        },
+        "M": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 80,
+          "fts": false
+        }
+      },
+      "MIT": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 132,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 82,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 111,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 104,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 138,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 160,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 97,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 131,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 22,
+          "fts": true
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 101,
+          "fts": false
+        },
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 73,
+          "fts": false
+        },
+        "L": null,
+        "M": null
+      },
+      "SJTU": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 148,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 142,
+          "fts": false
+        },
+        "C": null,
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 188,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 137,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 17,
+          "fts": true
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 141,
+          "fts": false
+        },
+        "H": null,
+        "I": null,
+        "J": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 186,
+          "fts": false
+        },
+        "K": {
+          "status": "FAILED",
+          "attempts": 2,
+          "time": 277,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 135,
+          "fts": false
+        },
+        "M": null
+      },
+      "CUNI": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 172,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 117,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 114,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 123,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 210,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 161,
+          "fts": false
+        },
+        "G": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 226,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 162,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 127,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 194,
+          "fts": false
+        },
+        "K": {
+          "status": "FAILED",
+          "attempts": 2,
+          "time": 229,
+          "fts": false
+        },
+        "L": null,
+        "M": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 114,
+          "fts": false
+        }
+      },
+      "UW": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 167,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 183,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 167,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 166,
+          "fts": false
+        },
+        "E": null,
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 177,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 177,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 163,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 227,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 155,
+          "fts": false
+        },
+        "K": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 266,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 28,
+          "fts": true
+        },
+        "M": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 192,
+          "fts": false
+        }
+      },
+      "NUS": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 146,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 163,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 159,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 156,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 184,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 201,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 189,
+          "fts": false
+        },
+        "H": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 288,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 202,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 197,
+          "fts": false
+        },
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 122,
+          "fts": false
+        },
+        "L": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 286,
+          "fts": false
+        },
+        "M": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 237,
+          "fts": false
+        }
+      },
+      "KTH": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 184,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 170,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 224,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 199,
+          "fts": false
+        },
+        "E": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 262,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 212,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 171,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 215,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 292,
+          "fts": false
+        },
+        "J": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 276,
+          "fts": false
+        },
+        "K": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 276,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 173,
+          "fts": false
+        },
+        "M": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 245,
+          "fts": false
+        }
+      },
+      "ETH": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 228,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 194,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 171,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 203,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 223,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 242,
+          "fts": false
+        },
+        "G": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 274,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 187,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 215,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 156,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 4,
+          "time": 182,
+          "fts": false
+        },
+        "M": null
+      },
+      "KOREA": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 195,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 182,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 250,
+          "fts": false
+        },
+        "D": null,
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 201,
+          "fts": false
+        },
+        "F": null,
+        "G": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 203,
+          "fts": false
+        },
+        "H": null,
+        "I": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 219,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 110,
+          "fts": false
+        },
+        "L": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 173,
+          "fts": false
+        },
+        "M": null
+      },
+      "UPC": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 296,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 271,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 236,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 242,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 196,
+          "fts": false
+        },
+        "F": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 281,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 202,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 241,
+          "fts": false
+        },
+        "I": null,
+        "J": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 291,
+          "fts": false
+        },
+        "K": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 236,
+          "fts": false
+        },
+        "L": null,
+        "M": {
+          "status": "FAILED",
+          "attempts": 2,
+          "time": 170,
+          "fts": false
+        }
+      },
+      "IITD": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 244,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 237,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 244,
+          "fts": false
+        },
+        "D": {
+          "status": "PENDING",
+          "attempts": 3,
+          "time": 284,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 296,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 239,
+          "fts": false
+        },
+        "G": {
+          "status": "PENDING",
+          "attempts": 4,
+          "time": 258,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 258,
+          "fts": false
+        },
+        "I": {
+          "status": "SOLVED",
+          "attempts": 5,
+          "time": 296,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 201,
+          "fts": false
+        },
+        "L": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 189,
+          "fts": false
+        },
+        "M": null
+      },
+      "WATERLOO": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 203,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 215,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 263,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 270,
+          "fts": false
+        },
+        "E": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 273,
+          "fts": false
+        },
+        "F": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 235,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 244,
+          "fts": false
+        },
+        "H": {
+          "status": "PENDING",
+          "attempts": 5,
+          "time": 268,
+          "fts": false
+        },
+        "I": null,
+        "J": null,
+        "K": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 253,
+          "fts": false
+        },
+        "L": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 191,
+          "fts": false
+        },
+        "M": null
+      },
+      "ORSTEL": {
+        "A": {
+          "status": "PENDING",
+          "attempts": 4,
+          "time": 259,
+          "fts": false
+        },
+        "B": null,
+        "C": null,
+        "D": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 199,
+          "fts": false
+        },
+        "E": null,
+        "F": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 296,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 245,
+          "fts": false
+        },
+        "H": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 291,
+          "fts": false
+        },
+        "I": null,
+        "J": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 296,
+          "fts": false
+        },
+        "K": {
+          "status": "FAILED",
+          "attempts": 4,
+          "time": 152,
+          "fts": false
+        },
+        "L": null,
+        "M": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 195,
+          "fts": false
+        }
+      },
+      "UCT": {
+        "A": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 296,
+          "fts": false
+        },
+        "B": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 261,
+          "fts": false
+        },
+        "C": {
+          "status": "SOLVED",
+          "attempts": 2,
+          "time": 198,
+          "fts": false
+        },
+        "D": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 291,
+          "fts": false
+        },
+        "E": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 219,
+          "fts": false
+        },
+        "F": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 264,
+          "fts": false
+        },
+        "G": {
+          "status": "SOLVED",
+          "attempts": 1,
+          "time": 247,
+          "fts": false
+        },
+        "H": null,
+        "I": {
+          "status": "PENDING",
+          "attempts": 2,
+          "time": 276,
+          "fts": false
+        },
+        "J": null,
+        "K": {
+          "status": "SOLVED",
+          "attempts": 3,
+          "time": 166,
+          "fts": false
+        },
+        "L": {
+          "status": "FAILED",
+          "attempts": 3,
+          "time": 281,
+          "fts": false
+        },
+        "M": {
+          "status": "FAILED",
+          "attempts": 4,
+          "time": 258,
+          "fts": false
+        }
+      }
+    },
+    "pending": [
+      {
+        "team": "PKU",
+        "problem": "K",
+        "attempts": 4,
+        "time": 271,
+        "solved": false
+      },
+      {
+        "team": "KTH",
+        "problem": "E",
+        "attempts": 3,
+        "time": 262,
+        "solved": false
+      },
+      {
+        "team": "NUS",
+        "problem": "H",
+        "attempts": 2,
+        "time": 288,
+        "solved": true
+      },
+      {
+        "team": "UCT",
+        "problem": "I",
+        "attempts": 2,
+        "time": 276,
+        "solved": false
+      },
+      {
+        "team": "IITD",
+        "problem": "D",
+        "attempts": 3,
+        "time": 284,
+        "solved": true
+      },
+      {
+        "team": "UPC",
+        "problem": "J",
+        "attempts": 2,
+        "time": 291,
+        "solved": true
+      },
+      {
+        "team": "WATERLOO",
+        "problem": "H",
+        "attempts": 5,
+        "time": 268,
+        "solved": false
+      },
+      {
+        "team": "MSU",
+        "problem": "K",
+        "attempts": 2,
+        "time": 279,
+        "solved": false
+      },
+      {
+        "team": "UW",
+        "problem": "K",
+        "attempts": 3,
+        "time": 266,
+        "solved": true
+      },
+      {
+        "team": "ETH",
+        "problem": "G",
+        "attempts": 2,
+        "time": 274,
+        "solved": false
+      },
+      {
+        "team": "ORSTEL",
+        "problem": "A",
+        "attempts": 4,
+        "time": 259,
+        "solved": false
+      },
+      {
+        "team": "NUS",
+        "problem": "L",
+        "attempts": 2,
+        "time": 286,
+        "solved": true
+      },
+      {
+        "team": "PKU",
+        "problem": "L",
+        "attempts": 3,
+        "time": 293,
+        "solved": true
+      },
+      {
+        "team": "UCT",
+        "problem": "F",
+        "attempts": 2,
+        "time": 264,
+        "solved": true
+      },
+      {
+        "team": "IITD",
+        "problem": "G",
+        "attempts": 4,
+        "time": 258,
+        "solved": true
+      },
+      {
+        "team": "UPC",
+        "problem": "F",
+        "attempts": 3,
+        "time": 281,
+        "solved": true
+      },
+      {
+        "team": "WATERLOO",
+        "problem": "E",
+        "attempts": 2,
+        "time": 273,
+        "solved": true
+      },
+      {
+        "team": "KTH",
+        "problem": "K",
+        "attempts": 3,
+        "time": 276,
+        "solved": false
+      }
+    ],
+    "firstToSolve": {
+      "A": {
+        "team": "PKU",
+        "time": 4
+      },
+      "B": {
+        "team": "MSU",
+        "time": 9
+      },
+      "C": {
+        "team": "THU",
+        "time": 9
+      },
+      "D": {
+        "team": "UTOK",
+        "time": 11
+      },
+      "E": {
+        "team": "UNZ",
+        "time": 13
+      },
+      "F": {
+        "team": "SJTU",
+        "time": 17
+      },
+      "H": {
+        "team": "ITMO",
+        "time": 19
+      },
+      "I": {
+        "team": "MIT",
+        "time": 22
+      },
+      "J": {
+        "team": "UTOK",
+        "time": 22
+      },
+      "L": {
+        "team": "UW",
+        "time": 28
+      },
+      "M": {
+        "team": "MSU",
+        "time": 29
+      }
+    }
+  };
+  return __toCommonJS(demoRollcallData_exports);
+})();
+</script>
+<script>var ResolverKernel = (() => {
+  var __defProp = Object.defineProperty;
+  var __getOwnPropDesc = Object.getOwnPropertyDescriptor;
+  var __getOwnPropNames = Object.getOwnPropertyNames;
+  var __hasOwnProp = Object.prototype.hasOwnProperty;
+  var __defNormalProp = (obj, key, value) => key in obj ? __defProp(obj, key, { enumerable: true, configurable: true, writable: true, value }) : obj[key] = value;
+  var __export = (target, all) => {
+    for (var name in all)
+      __defProp(target, name, { get: all[name], enumerable: true });
+  };
+  var __copyProps = (to, from, except, desc) => {
+    if (from && typeof from === "object" || typeof from === "function") {
+      for (let key of __getOwnPropNames(from))
+        if (!__hasOwnProp.call(to, key) && key !== except)
+          __defProp(to, key, { get: () => from[key], enumerable: !(desc = __getOwnPropDesc(from, key)) || desc.enumerable });
+    }
+    return to;
+  };
+  var __toCommonJS = (mod) => __copyProps(__defProp({}, "__esModule", { value: true }), mod);
+  var __publicField = (obj, key, value) => __defNormalProp(obj, typeof key !== "symbol" ? key + "" : key, value);
+
+  // src/components/rollcall/resolverKernel.ts
   var resolverKernel_exports = {};
   __export(resolverKernel_exports, {
+    mountResolver: () => mountResolver,
     mountResolverKernel: () => mountResolverKernel
   });
-  const RESOLVER_BODY_HTML = `<div id="stage">
+
+  // src/components/rollcall/resolverBody.ts
+  var RESOLVER_BODY_HTML = `<div id="stage">
 
   <!-- ============================ SCOREBOARD ====================== -->
   <div class="view on" id="board">
@@ -1992,7 +2035,9 @@ var ResolverKernel = (() => {
       <span id="hRank">Rank</span>
       <span id="hName">Name</span>
       <span id="hSolved">Solved</span>
-      <span id="hTime">Time</span>
+      <span id="hTime">Penalty</span>
+      <span id="hSrc"></span>
+      <span id="hFts"></span>
     </div>
     <div id="rows"><div id="rowsInner"></div></div>
     <div id="probhead"></div>
@@ -2011,19 +2056,19 @@ var ResolverKernel = (() => {
     <div class="wrap">
       <div id="spTitle"></div>
       <div id="spPending"></div>
-      <div id="spBanner"></div>
+      <div id="spBanner">ICPC Resolver</div>
       <div id="spCols">
         <div class="col">
-          <div id="spTag">\u4E3B\u529E</div>
-          <div class="names" id="spHost"></div>
+          <div id="spTag">Concept by</div>
+          <div class="names">Fredrik Niemel\xE4<br>Mattias de Zalenski<br>KTH Royal Institute of Technology</div>
         </div>
         <div class="col right">
-          <div id="spTag">\u6280\u672F\u652F\u6301</div>
-          <div class="names" id="spTech"></div>
+          <div id="spTag">Implementation by</div>
+          <div class="names">Tim deBoer<br>Red Hat</div>
         </div>
       </div>
     </div>
-    <div id="spVer"></div>
+    <div id="spVer">v2.6.1331</div>
   </div>
 
   <!-- ============================= AWARD ========================== -->
@@ -2047,7 +2092,6 @@ var ResolverKernel = (() => {
   <button id="bBegin">&#124;&#9664; Begin</button>
   <button id="bBack">&#9664; Reverse</button>
   <button id="bFwd">Advance &#9654;</button>
-  <button id="bSplash">Splash</button>
   <button id="bAward">Award</button>
   <button id="bAuto">Auto</button>
   <button id="bInfo" aria-pressed="true">What-if box</button>
@@ -2060,9 +2104,384 @@ var ResolverKernel = (() => {
     <kbd>0</kbd> begin &middot; <kbd>I</kbd> box &middot; <kbd>H</kbd> hud
   </div>
 </div>`;
+
+  // src/components/rollcall/rollcallModel.ts
+  var cellKey = (team, problem) => `${team}\0${problem}`;
+  var copyResults = (results) => JSON.parse(JSON.stringify(results));
+  function scoreOf(results, team, problems, penaltyTime = 20) {
+    let solved = 0, penalty = 0, lastSolve = -1;
+    for (const p of problems) {
+      const r = results[team]?.[p];
+      if (r?.status !== "SOLVED") continue;
+      solved++;
+      penalty += r.penalty ?? r.time + penaltyTime * (r.attempts - 1);
+      lastSolve = Math.max(lastSolve, r.time);
+    }
+    return { solved, penalty, lastSolve };
+  }
+  function rankTeams(results, data) {
+    const frozen = new Map(data.initialOrder.map((id, i) => [id, i]));
+    return [...data.initialOrder].sort((a, b) => {
+      const x = scoreOf(results, a, data.problems, data.contest.penaltyTime);
+      const y = scoreOf(results, b, data.problems, data.contest.penaltyTime);
+      return y.solved - x.solved || x.penalty - y.penalty || x.lastSolve - y.lastSolve || frozen.get(a) - frozen.get(b);
+    });
+  }
+  function normalizeRollcall(source) {
+    const data = JSON.parse(JSON.stringify(source));
+    const ids = new Set(data.teams.map((t) => t.id));
+    if (ids.size !== data.teams.length || data.initialOrder.length !== ids.size || new Set(data.initialOrder).size !== ids.size || data.initialOrder.some((id) => !ids.has(id))) {
+      throw new Error("\u6EDA\u699C\u961F\u4F0D\u4E0E\u521D\u59CB\u540D\u6B21\u4E0D\u4E00\u81F4\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210\u5FEB\u7167");
+    }
+    if (new Set(data.problems).size !== data.problems.length) throw new Error("\u6EDA\u699C\u9898\u76EE\u7F16\u53F7\u91CD\u590D");
+    const validCell = (r) => !r || ["PENDING", "SOLVED", "FAILED"].includes(r.status) && Number.isFinite(r.time) && r.time >= 0 && Number.isInteger(r.attempts) && r.attempts >= 1 && (r.penalty === void 0 || Number.isFinite(r.penalty) && r.penalty >= 0);
+    for (const id of ids) {
+      if (!data.results[id]) throw new Error(`\u6EDA\u699C\u7F3A\u5C11\u961F\u4F0D ${id} \u7684\u6210\u7EE9`);
+      for (const p of data.problems) {
+        const r = data.results[id][p];
+        if (r === void 0 || !validCell(r)) throw new Error(`\u6EDA\u699C\u6210\u7EE9\u65E0\u6548\uFF1A${id}/${p}`);
+      }
+    }
+    const grouped = /* @__PURE__ */ new Map();
+    for (const pending of data.pending) {
+      if (!ids.has(pending.team) || !data.problems.includes(pending.problem)) {
+        throw new Error(`\u5F85\u63ED\u6653\u63D0\u4EA4\u5F15\u7528\u672A\u77E5\u961F\u4F0D\u6216\u9898\u76EE\uFF1A${pending.team}/${pending.problem}`);
+      }
+      const key = cellKey(pending.team, pending.problem);
+      grouped.set(key, [...grouped.get(key) ?? [], pending]);
+    }
+    const finalResults = data.finalResults ? copyResults(data.finalResults) : copyResults(data.results);
+    const pendingCells = /* @__PURE__ */ new Set();
+    for (const id of ids) {
+      for (const p of data.problems) {
+        const frozen = data.results[id][p];
+        const submissions = grouped.get(cellKey(id, p)) ?? [];
+        if (frozen?.status === "PENDING") {
+          pendingCells.add(cellKey(id, p));
+          if (!data.finalResults) {
+            if (!submissions.length) throw new Error(`\u5F85\u63ED\u6653\u9898\u683C\u6CA1\u6709\u63D0\u4EA4\u8BB0\u5F55\uFF1A${id}/${p}`);
+            const ac = submissions.filter((s) => s.solved).sort((a, b) => a.time - b.time || a.attempts - b.attempts)[0];
+            finalResults[id][p] = {
+              ...frozen,
+              status: ac ? "SOLVED" : "FAILED",
+              time: ac?.time ?? frozen.time,
+              attempts: ac?.attempts ?? frozen.attempts,
+              fts: false
+            };
+          }
+        }
+        const final = finalResults[id]?.[p];
+        if (final === void 0 || !validCell(final) || final?.status === "PENDING" || frozen?.status === "PENDING" && !final || frozen?.status === "SOLVED" && final?.status !== "SOLVED") {
+          throw new Error(`\u6700\u7EC8\u6210\u7EE9\u65E0\u6548\uFF1A${id}/${p}\uFF0C\u8BF7\u91CD\u65B0\u751F\u6210\u5FEB\u7167`);
+        }
+        if (frozen?.status !== "PENDING" && JSON.stringify(frozen) !== JSON.stringify(final)) {
+          if (frozen?.status !== final?.status || frozen?.time !== final?.time || frozen?.attempts !== final?.attempts || frozen?.penalty !== final?.penalty) {
+            throw new Error(`\u5DF2\u516C\u5F00\u6210\u7EE9\u4E0E\u6700\u7EC8\u6210\u7EE9\u4E0D\u4E00\u81F4\uFF1A${id}/${p}`);
+          }
+        }
+      }
+    }
+    const warnings = [];
+    const initial = rankTeams(data.results, data);
+    if (initial.some((id, i) => id !== data.initialOrder[i])) {
+      warnings.push("\u65E7\u5FEB\u7167\u521D\u59CB\u6392\u5E8F\u5DF2\u6309\u89E3\u9898\u6570\u3001\u7F5A\u65F6\u3001\u6700\u540E AC \u65F6\u95F4\u7EDF\u4E00\u6821\u51C6");
+      data.initialOrder = initial;
+    }
+    return { data, finalResults, pendingCells, warnings };
+  }
+
+  // src/components/rollcall/rollcallPlanner.ts
+  function buildRollcallPlan(source) {
+    const model = normalizeRollcall(source);
+    const { data, finalResults } = model;
+    const results = copyResults(data.results);
+    const remaining = new Set(model.pendingCells);
+    const firsts = /* @__PURE__ */ new Map();
+    const finalOrder = rankTeams(finalResults, data);
+    const events = [];
+    let order = [...data.initialOrder];
+    let row = order.length - 1;
+    let selected = null;
+    const add = (event) => {
+      events.push({ ...event, id: `${events.length}:${event.k}:${event.team}` });
+    };
+    const medalFor = (team, rank, solved) => {
+      if (!solved) return null;
+      if (data.medals) return data.medals[team] ?? null;
+      return rank < 4 ? "gold" : rank < 8 ? "silver" : rank < 12 ? "bronze" : null;
+    };
+    while (row >= 0) {
+      const team = order[row];
+      if (selected !== team) {
+        add({ k: "row", team, row });
+        selected = team;
+      }
+      const problem = data.problems.find((p) => remaining.has(cellKey(team, p)));
+      if (problem !== void 0) {
+        const result = { ...finalResults[team][problem] };
+        const fts = result.status === "SOLVED" && data.firstToSolve?.[problem]?.team === team;
+        result.fts = fts;
+        if (fts) firsts.set(team, [...firsts.get(team) ?? [], problem]);
+        results[team][problem] = result;
+        remaining.delete(cellKey(team, problem));
+        add({ k: "reveal", row, team, problem, solved: result.status === "SOLVED", fts, result });
+        const before = order;
+        order = rankTeams(results, data);
+        if (order.indexOf(team) > row || before.slice(row + 1).some((id, i) => order[row + 1 + i] !== id)) {
+          throw new Error(`\u63ED\u6653\u7834\u574F\u5DF2\u5B8C\u6210\u540D\u6B21\uFF1A${team}/${problem}`);
+        }
+        continue;
+      }
+      const score = scoreOf(results, team, data.problems, data.contest.penaltyTime);
+      if (finalOrder[row] !== team) throw new Error(`\u961F\u4F0D\u540D\u6B21\u5C1A\u672A\u7A33\u5B9A\uFF1A${team}`);
+      const medal = medalFor(team, row, score.solved);
+      const announce = (kind, problems2) => {
+        const announcement = {
+          id: `${kind}:${team}`,
+          team,
+          kind,
+          rank: row,
+          solved: score.solved,
+          penalty: score.penalty,
+          medal: kind === "medal" ? medal : null,
+          problems: problems2
+        };
+        const org = data.teams.find((t) => t.id === team).org;
+        if (kind === "medal" && org && finalOrder.find((id) => data.teams.find((t) => t.id === id).org === org) === team) {
+          announcement.organizationChampion = org;
+        }
+        add({ k: "award", row, team, why: kind, announcement });
+      };
+      const problems = firsts.get(team) ?? [];
+      if (problems.length) announce("first", problems);
+      if (medal) announce("medal", []);
+      events.push({ k: "finalize", id: `finalize:${team}`, row, team });
+      row--;
+      selected = null;
+    }
+    if (remaining.size) throw new Error("\u6EDA\u699C\u7ED3\u675F\u4ECD\u5B58\u5728\u672A\u63ED\u6653\u9898\u683C");
+    events.push({ k: "complete", id: "complete", team: "", row: -1 });
+    return { model, events, finalOrder };
+  }
+
+  // src/components/rollcall/rollcallPlayback.ts
+  var RollcallPlayback = class {
+    constructor(plan, giveAwards = true) {
+      __publicField(this, "plan", plan);
+      __publicField(this, "giveAwards", giveAwards);
+      __publicField(this, "cursor", 0);
+      __publicField(this, "currentRow");
+      __publicField(this, "phase", "ready");
+      __publicField(this, "results");
+      __publicField(this, "order");
+      __publicField(this, "focus", null);
+      __publicField(this, "announcement", null);
+      __publicField(this, "lastEvent", null);
+      __publicField(this, "revealed", /* @__PURE__ */ new Set());
+      __publicField(this, "announced", /* @__PURE__ */ new Set());
+      __publicField(this, "finalized", /* @__PURE__ */ new Set());
+      __publicField(this, "queued", false);
+      this.results = copyResults(plan.model.data.results);
+      this.order = [...plan.model.data.initialOrder];
+      this.currentRow = this.order.length - 1;
+      this.drainInternal();
+    }
+    get visibleSteps() {
+      return this.plan.events.filter((e) => e.k === "row" || e.k === "reveal" || e.k === "award" && this.giveAwards);
+    }
+    get step() {
+      return this.plan.events.slice(0, this.cursor).filter((e) => e.k === "row" || e.k === "reveal" || e.k === "award" && this.giveAwards).length;
+    }
+    drainInternal() {
+      while (this.cursor < this.plan.events.length) {
+        const e = this.plan.events[this.cursor];
+        if (e.k === "finalize") {
+          this.finalized.add(e.team);
+          this.currentRow = e.row - 1;
+        } else if (e.k === "complete") {
+          this.phase = "complete";
+          this.currentRow = -1;
+        } else if (e.k !== "award" || this.giveAwards) break;
+        this.cursor++;
+      }
+    }
+    apply(e) {
+      this.lastEvent = e;
+      this.currentRow = e.row;
+      this.focus = { team: e.team, problem: e.problem ?? "" };
+      if (e.k === "reveal") {
+        this.results[e.team][e.problem] = { ...e.result };
+        this.revealed.add(cellKey(e.team, e.problem));
+        this.order = rankTeams(this.results, this.plan.model.data);
+      }
+      this.announcement = e.k === "award" ? e.announcement : null;
+      if (this.announcement) this.announced.add(this.announcement.id);
+      this.phase = e.k === "award" ? "award" : "moving";
+    }
+    advance() {
+      if (this.phase === "complete") return;
+      if (this.phase === "moving") {
+        this.queued = true;
+        return;
+      }
+      if (this.phase === "award") {
+        this.announcement = null;
+        this.phase = "ready";
+        this.drainInternal();
+        return;
+      }
+      this.drainInternal();
+      const e = this.plan.events[this.cursor];
+      if (!e || e.k === "finalize" || e.k === "complete") return;
+      this.cursor++;
+      this.apply(e);
+    }
+    settle() {
+      if (this.phase !== "moving") return;
+      const revealed = this.lastEvent;
+      this.phase = "ready";
+      this.drainInternal();
+      const next = this.plan.events[this.cursor];
+      if (revealed?.k === "reveal" && next?.k === "row" && next.row === revealed.row && next.team !== revealed.team) {
+        this.cursor++;
+        this.apply(next);
+        this.phase = "ready";
+        this.queued = false;
+        return;
+      }
+      if (this.queued) {
+        this.queued = false;
+        this.advance();
+      }
+    }
+    cancelQueued() {
+      this.queued = false;
+    }
+    setAwards(on) {
+      if (this.giveAwards === on) return;
+      this.giveAwards = on;
+      if (!on && this.phase === "award") {
+        this.phase = "ready";
+        this.announcement = null;
+      }
+    }
+    begin() {
+      this.cursor = 0;
+      this.currentRow = this.plan.model.data.initialOrder.length - 1;
+      this.results = copyResults(this.plan.model.data.results);
+      this.order = [...this.plan.model.data.initialOrder];
+      this.focus = null;
+      this.announcement = null;
+      this.lastEvent = null;
+      this.revealed.clear();
+      this.announced.clear();
+      this.finalized.clear();
+      this.queued = false;
+      this.phase = "ready";
+      this.drainInternal();
+    }
+    reverse() {
+      this.queued = false;
+      if (this.phase === "award") {
+        this.announcement = null;
+        this.phase = "ready";
+        return;
+      }
+      let target = this.cursor - 1;
+      while (target >= 0) {
+        const e = this.plan.events[target];
+        if (e.k === "row" || e.k === "reveal" || e.k === "award" && this.giveAwards) break;
+        target--;
+      }
+      this.begin();
+      while (this.cursor < Math.max(0, target)) {
+        const e = this.plan.events[this.cursor++];
+        if (e.k === "finalize") {
+          this.finalized.add(e.team);
+          this.currentRow = e.row - 1;
+        } else if (e.k !== "complete" && (e.k !== "award" || this.giveAwards)) this.apply(e);
+      }
+      if (!this.announcement && this.lastEvent) this.phase = "moving";
+    }
+  };
+
+  // src/components/rollcall/resolverKernel.ts
   function mountResolverKernel(mountEl, D, opts = {}) {
+    const playback = new RollcallPlayback(buildRollcallPlan(D), opts.giveAwards !== false);
+    D = playback.plan.model.data;
+    const inputCleanup = [];
+    const transientTimers = /* @__PURE__ */ new Set();
+    const later = (fn, ms) => {
+      const timer = setTimeout(() => {
+        transientTimers.delete(timer);
+        fn();
+      }, ms);
+      transientTimers.add(timer);
+      return timer;
+    };
     const prevInner = mountEl.innerHTML;
     mountEl.innerHTML = RESOLVER_BODY_HTML;
+    const traceBox = { log: null };
+    const DEBUG_HOOK = {
+      get state() {
+        return {
+          step: S.step,
+          total: S.plan.length,
+          view: S.view,
+          speed: S.speed,
+          auto: S.auto,
+          /** 自动播放实际推进的步数（用来算每步真实耗时） */
+          autoSteps: S.autoSteps,
+          /** 每步到位后的目标停顿（ms，已按 speed 缩放） */
+          stepHoldMs: Math.round(STEP_HOLD_MS / S.speed),
+          awardHoldMs: Math.round(AWARD_HOLD_MS / S.speed),
+          /* 镜头：value 是画面实际滚动位置（行数），xTarget 是它要去的位置。
+             gap = |xTarget - value| 就是"视图上移跟不上"的量。 */
+          scroll: Math.round(S.scrollAnim.value * 1e3) / 1e3,
+          scrollTarget: Math.round(S.scrollAnim.xTarget * 1e3) / 1e3,
+          scrollGap: Math.round(Math.abs(S.scrollAnim.xTarget - S.scrollAnim.value) * 1e3) / 1e3,
+          /** 镜头瞬时速度（行/秒）。电梯曲线是否连续，看它就够了。 */
+          scrollVel: Math.round(S.scrollAnim.velocity * 100) / 100,
+          focusedTeam: S.cur ? S.cur.team : null,
+          team: S.cur ? S.cur.team : null,
+          currentRow: playback.currentRow,
+          phase: playback.phase,
+          complete: playback.phase === "complete",
+          /* 使用最后实际应用的事件，不以可见数组序号反推。 */
+          appliedKind: playback.lastEvent?.k ?? null,
+          /* focusOnRow 最近一次真正用的行号/top/anchor —— 断言「焦点行在哪」用这些，
+             不要读 S.scrollAnim.value（那是动画中途值，会得到假结论）。 */
+          focusRowAtCall: lastFocusRow,
+          focusTopAtCall: lastFocusTop,
+          focusAnchor: lastFocusAnchor,
+          focusScreenTarget: lastFocusRow >= 0 ? Math.round((lastFocusRow - lastFocusTop) * 100) / 100 : null,
+          planRevealGap,
+          planRevealMissing,
+          planDiag
+        };
+      },
+      /** 每支队伍的动画位置与目标：gap=|xTarget-value| 就是"跟不上"的量 */
+      anims() {
+        return S.order.map((id, i) => {
+          const a = S.anims.get(id);
+          return {
+            id,
+            rank: i,
+            has: !!a,
+            value: a ? Math.round(a.value * 1e3) / 1e3 : null,
+            xTarget: a ? Math.round(a.xTarget * 1e3) / 1e3 : null,
+            gap: a ? Math.round(Math.abs(a.xTarget - a.value) * 1e3) / 1e3 : null
+          };
+        });
+      },
+      order: () => [...S.order],
+      getState: () => ({ step: S.step, total: S.plan.length })
+    };
+    DEBUG_HOOK.setTrace = (on) => {
+      traceBox.log = on ? [] : null;
+    };
+    DEBUG_HOOK.getTrace = () => traceBox.log;
+    window.__resolver = DEBUG_HOOK;
     const rootEl = mountEl;
     const q = (sel) => {
       const s = sel.startsWith("#") || sel.includes(" ") || sel.includes(".") ? sel : "#" + sel;
@@ -2075,7 +2494,18 @@ var ResolverKernel = (() => {
       total: S.total,
       view: S.view,
       auto: S.auto,
-      speed: S.speed
+      speed: S.speed,
+      /* cur = 镜头当前聚焦的队/题。回归脚本要靠它判断「这一秒在念哪支队」，
+         没有它就只能看到名次变化，看不出焦点有没有跟着队伍跑。 */
+      cur: S.cur ? { team: S.cur.team, problem: S.cur.problem } : null,
+      currentRow: playback.currentRow,
+      phase: playback.phase,
+      complete: playback.phase === "complete",
+      counts: {
+        rows: S.plan.filter((s) => s.k === "row").length,
+        reveals: S.plan.filter((s) => s.k === "reveal").length,
+        awards: S.plan.filter((s) => s.k === "award").length
+      }
     });
     const CCOUNT = 15;
     const REST = CCOUNT / 3;
@@ -2097,7 +2527,11 @@ var ResolverKernel = (() => {
       "--rb-rowBg": "#000",
       "--rb-stripe": "rgb(60,60,60)",
       "--rb-cube-bg": "rgb(40,40,40)",
-      "--rb-cube-label": "rgba(196,196,196,175)",
+      /* Unsubmitted-cell letter. Kept as a variable so the CSS can style
+         `.cube.empty`; the previous alpha (175/255) washed the letter into the
+         rgb(40,40,40) cell background — readable up close but "I" read as a
+         stray rule on a projector. */
+      "--rb-cube-label": "rgba(214,214,214,235)",
       "--rb-sel": "rgba(92,138,231,240)",
       "--rb-fts-outline": "rgb(0,230,0)",
       "--rb-team-list": "rgb(40,192,192)",
@@ -2108,61 +2542,124 @@ var ResolverKernel = (() => {
     for (const k in PAL) root.setProperty(`--rb-${k}`, rgba(PAL[k][REST]));
     class Animator {
       constructor(x, accel, maxSpeed) {
+        /* 显式字段声明：这些值全在 setTarget/jump/value 里被读写，TS 需要先知道它们存在。
+           照搬的 JS 版没有声明，靠动态赋值 —— 生产构建的 vue-tsc 会报
+           "Property 'xTarget' does not exist"。 */
+        __publicField(this, "accel");
+        __publicField(this, "maxSpeed");
+        __publicField(this, "x0");
+        __publicField(this, "xTarget");
+        /** 目标切换时继承的初速度（行/秒） */
+        __publicField(this, "v0");
+        /** 段1（加速）时长，秒 */
+        __publicField(this, "t1");
+        /** 段2（匀速）时长，秒 */
+        __publicField(this, "tc");
+        /** 段1 结束时达到的速度 */
+        __publicField(this, "v1");
+        /** 已过时间，毫秒 */
+        __publicField(this, "t");
         this.accel = accel;
         this.maxSpeed = maxSpeed;
         this.x0 = x;
         this.xTarget = x;
-        this.vTarget = 0;
+        this.v0 = 0;
         this.t1 = 0;
-        this.tCoast = 0;
+        this.tc = 0;
+        this.v1 = 0;
         this.t = 0;
       }
+      /** 运动方向 +1 / −1（与 accel 的正负无关，统一用 dir 表达） */
+      get dir() {
+        return this.xTarget >= this.x0 ? 1 : -1;
+      }
+      /** 当前速度（行/秒，带符号）。setTarget 靠它继承速度。 */
+      get velocity() {
+        const tt = this.t / 1e3;
+        if (tt >= this.T) return 0;
+        if (tt < this.t1) return this.dir * (this.v0 + this.accel * tt);
+        if (tt < this.t1 + this.tc) return this.dir * this.v1;
+        const d = tt - this.t1 - this.tc;
+        return this.dir * (this.v1 - this.accel * d);
+      }
+      /** 本段曲线的总时长（秒） */
+      get T() {
+        return this.t1 + this.tc + this.v1 / this.accel;
+      }
+      /**
+       * 当前位置（行）。分段由速度积分得到，边界连续、终点精确。
+       */
       get value() {
         const tt = this.t / 1e3;
-        if (tt < this.t1)
-          return this.x0 + this.acc * tt * tt / 2 + this.vTarget * tt;
-        if (tt < this.t1 + this.tCoast) {
-          const t = tt - this.t1;
-          return this.x0 + this.acc * this.t1 * this.t1 / 2 + t * this.maxSpeed * Math.sign(this.xTarget - this.x0) + this.vTarget * (this.t1 + t);
-        }
-        if (tt < this.t1 * 2 + this.tCoast) {
-          const t = this.t1 * 2 + this.tCoast - tt;
-          return this.xTarget - this.acc * t * t / 2 + this.vTarget * (this.t1 * 2 + this.tCoast - t);
-        }
-        return this.xTarget + this.vTarget * tt;
+        if (tt >= this.T) return this.xTarget;
+        if (tt < this.t1) return this.x0 + this.dir * (this.v0 * tt + 0.5 * this.accel * tt * tt);
+        const p1 = this.v0 * this.t1 + 0.5 * this.accel * this.t1 * this.t1;
+        if (tt < this.t1 + this.tc) return this.x0 + this.dir * (p1 + this.v1 * (tt - this.t1));
+        const p2 = p1 + this.v1 * this.tc;
+        const d = tt - this.t1 - this.tc;
+        return this.x0 + this.dir * (p2 + this.v1 * d - 0.5 * this.accel * d * d);
       }
       tick(dt) {
         this.t += dt;
       }
+      /**
+       * 重设目标，**继承当前速度**（电梯式连续移动）。
+       *
+       * 反向移动时不给初速度：电梯不会先反向弹一下再走，速度归零起步。
+       */
       setTarget(x) {
         if (x === this.xTarget) return;
-        this.x0 = this.value;
+        const cur = this.value;
+        const curV = this.velocity;
+        this.x0 = cur;
         this.xTarget = x;
-        this.acc = this.xTarget < this.x0 ? -this.accel : this.accel;
         this.t = 0;
-        this.vTarget = 0;
-        this.t1 = Math.sqrt(Math.abs(this.xTarget - this.x0) / this.accel);
-        const mt = this.maxSpeed / this.accel;
-        if (this.t1 > mt) {
-          const d = this.accel * mt * mt;
-          this.tCoast = (Math.abs(this.xTarget - this.x0) - d) / this.maxSpeed;
-          this.t1 = mt;
-        } else this.tCoast = 0;
+        const d = Math.abs(x - cur);
+        if (d < 1e-9) {
+          this.v0 = 0;
+          this.t1 = 0;
+          this.tc = 0;
+          this.v1 = 0;
+          return;
+        }
+        const sameDir = curV === 0 || Math.sign(curV) === Math.sign(x - cur);
+        this.v0 = sameDir ? Math.abs(curV) : 0;
+        const a = this.accel, vmax = this.maxSpeed;
+        const A2 = a, B = 2 * this.v0, C = this.v0 * this.v0 / (2 * a) - d;
+        const disc = B * B - 4 * A2 * C;
+        if (disc >= 0) {
+          const t12 = (-B + Math.sqrt(disc)) / (2 * A2);
+          const v12 = this.v0 + a * t12;
+          if (t12 >= 0 && v12 <= vmax + 1e-9) {
+            this.t1 = t12;
+            this.tc = 0;
+            this.v1 = v12;
+            return;
+          }
+        }
+        const t1 = Math.max(0, (vmax - this.v0) / a);
+        const v1 = this.v0 + a * t1;
+        const used = this.v0 * t1 + 0.5 * a * t1 * t1 + v1 * v1 / (2 * a);
+        this.t1 = t1;
+        this.v1 = v1;
+        this.tc = Math.max(0, (d - used) / vmax);
       }
-      /* 瞬移到 x。acc 必须一并设好：setTarget 在「目标没变」时会直接 return，
-         此时若 acc 从未初始化，后续 value 里的 acc*tt*tt/2 会算出 NaN。 */
+      /* 瞬移到 x（begin / 切比赛 / 切换 giveAwards 重算时用）。
+         电梯曲线不用于这些场景 —— 它们本来就不该有移动。 */
       jump(x) {
         this.x0 = x;
         this.xTarget = x;
-        this.acc = this.accel;
+        this.v0 = 0;
         this.t = 0;
         this.t1 = 0;
-        this.tCoast = 0;
-        this.vTarget = 0;
+        this.tc = 0;
+        this.v1 = 0;
       }
     }
     const BORDER = 8, CUBE_INSET = 5, ARC = 7, TEAMS_PER_SCREEN = 12;
-    let M = {};
+    const STEP_HOLD_MS = 1400;
+    const AWARD_HOLD_MS = 5200;
+    const M = {};
     function computeMetrics(W, H) {
       const dpi = 96;
       const headerHeight = Math.floor(H / 50);
@@ -2170,7 +2667,8 @@ var ResolverKernel = (() => {
       const numProblems = D.problems.length;
       const size0 = H / TEAMS_PER_SCREEN * 36 * 0.95 / dpi;
       const probStrip = Math.max(0, Math.round(size0 * 0.62));
-      const legendBand = S.showLegend ? Math.round(Math.min(148, Math.max(96, H * 0.135))) : 0;
+      const legendFont = Math.min(16, Math.max(9, H * 0.0105));
+      const legendBand = S.showLegend ? Math.ceil(legendFont + 18 + 6 + 4) : 0;
       const rowHeight = (H - headerHeight - probStrip - legendBand) / TEAMS_PER_SCREEN;
       const size = size0;
       const rowFont = size * 1.25;
@@ -2288,6 +2786,7 @@ var ResolverKernel = (() => {
       s.setProperty("--rb-colW", M.colW + "px");
       s.setProperty("--rb-rowFont", M.rowFont + "px");
       s.setProperty("--rb-nameH", M.rowHeight * 0.6 + "px");
+      s.setProperty("--rb-probStrip", M.probStrip + "px");
       s.setProperty("--rb-probTop", M.headerHeight + M.probStrip + "px");
       s.setProperty("--rb-bandH", M.H - M.headerHeight - M.probStrip - M.legendBand + "px");
       s.setProperty("--rb-statusFont", M.statusFont + "px");
@@ -2303,11 +2802,12 @@ var ResolverKernel = (() => {
       anims: /* @__PURE__ */ new Map(),
       queue: D.pending.map((p) => ({ ...p, done: false })),
       plan: [],
-      // 预生成的滚榜计划（见 plan()）
+      // 可见停留；完整业务事件保存在 playback.plan
       cur: null,
       scroll: 0,
       scrollTarget: 0,
-      scrollAnim: new Animator(0, 3, 8),
+      scrollAnim: new Animator(0, 5, 12),
+      // 镜头 Movement(5,12)
       step: 0,
       total: D.pending.length,
       history: [],
@@ -2316,25 +2816,14 @@ var ResolverKernel = (() => {
       showLegend: true,
       speed: 1,
       auto: false,
-      ftsGiven: /* @__PURE__ */ new Set()
+      ftsGiven: /* @__PURE__ */ new Set(),
+      awardAt: 0,
+      autoAt: 0,
+      autoSteps: 0
     };
     const hue = (id) => [...id].reduce((h, c) => h * 31 + c.charCodeAt(0) >>> 0, 7) % 360;
     function standing(id) {
-      let solved = 0, penalty = 0;
-      for (const p of D.problems) {
-        const r = S.results[id][p];
-        if (r && r.status === "SOLVED") {
-          solved++;
-          penalty += r.time + 20 * (r.attempts - 1);
-        }
-      }
-      return { solved, penalty };
-    }
-    function recomputeOrder() {
-      S.order = [...D.teams.map((t) => t.id)].sort((a, b) => {
-        const x = standing(a), y = standing(b);
-        return y.solved - x.solved || x.penalty - y.penalty || TEAMS.get(a).name.localeCompare(TEAMS.get(b).name);
-      });
+      return scoreOf(S.results, id, D.problems, D.contest.penaltyTime);
     }
     const rowsInner = q("rowsInner");
     const el = {};
@@ -2343,6 +2832,7 @@ var ResolverKernel = (() => {
       D.teams.forEach((t) => {
         const row = document.createElement("div");
         row.className = "row";
+        row.dataset.team = t.id;
         row.innerHTML = `<div class="rank"></div><div class="name"></div><div class="cells"></div><div class="solvedCol"></div><div class="timeCol"></div>`;
         const cells = row.querySelector(".cells");
         D.problems.forEach((p) => {
@@ -2378,8 +2868,8 @@ var ResolverKernel = (() => {
     function paintRow(id) {
       const e = el[id], t = TEAMS.get(id), st = standing(id);
       e.name.textContent = t.name;
-      e.solved.textContent = st.solved > 0 ? st.solved : "";
-      e.time.textContent = st.penalty > 0 ? st.penalty : "";
+      e.solved.textContent = String(st.solved);
+      e.time.textContent = String(st.penalty);
       e.cubes.forEach((c, i) => {
         const p = D.problems[i], r = S.results[id][p];
         const label = c.textContent;
@@ -2388,7 +2878,7 @@ var ResolverKernel = (() => {
           if (r.status === "SOLVED") {
             stt = r.fts ? "fts" : "solved";
             cls += " " + stt;
-            txt = r.attempts + "\u2009-\u2009" + r.time;
+            txt = (r.fts ? "\u2605 " : "") + r.attempts + "\u2009-\u2009" + r.time;
           } else if (r.status === "PENDING") {
             cls += " pending";
             stt = "pending";
@@ -2398,6 +2888,8 @@ var ResolverKernel = (() => {
             stt = "failed";
             txt = r.attempts + "\u2009-\u2009" + r.time;
           }
+        } else {
+          cls += " empty";
         }
         if (c.dataset.st !== stt) {
           c.className = cls;
@@ -2425,9 +2917,11 @@ var ResolverKernel = (() => {
       if (!S.cur) return null;
       const { team, problem } = S.cur;
       const r = S.results[team]?.[problem];
-      if (!r) return null;
+      if (!r || r.status !== "PENDING") return null;
       const st = standing(team);
-      const ifSolved = { solved: st.solved + 1, penalty: st.penalty + r.time + 20 * (r.attempts - 1) };
+      const final = playback.plan.model.finalResults[team][problem];
+      const prospectivePenalty = final?.status === "SOLVED" ? final.penalty ?? final.time + (D.contest.penaltyTime ?? 20) * (final.attempts - 1) : r.time + (D.contest.penaltyTime ?? 20) * (r.attempts - 1);
+      const ifSolved = { solved: st.solved + 1, penalty: st.penalty + prospectivePenalty };
       const others = D.teams.map((t) => t.id).filter((x) => x !== team);
       let rank = 1;
       for (const id of others) {
@@ -2456,255 +2950,148 @@ var ResolverKernel = (() => {
     }
     function positionIfBox() {
       if (ifbox.style.display === "none" || !S.cur) return;
-      const a = S.anims.get(S.cur.team);
-      const rowY = M.headerHeight + M.probStrip + (a ? a.value : 0) * M.rowHeight;
-      const y = rowY - S.scroll * M.rowHeight;
+      const row = el[S.cur.team] && el[S.cur.team].row;
+      if (!row) return;
+      const stage = q("stage");
+      const sr = stage.getBoundingClientRect();
+      const rr = row.getBoundingClientRect();
+      const y = rr.top - sr.top;
       const h = ifbox.offsetHeight || M.rowHeight * 4;
-      let top = y > M.H / 2 ? y - h : y + M.rowHeight;
-      top = Math.max(M.headerHeight + 2, Math.min(top, M.H - h - 4));
+      const rowH = rr.height || M.rowHeight;
+      let top = y > sr.height / 2 ? y - h : y + rowH;
+      top = Math.max(0, Math.min(top, sr.height - h - 4));
       ifbox.style.top = top + "px";
     }
     let orderViolation = null;
-    const key = (team, problem) => team + "\0" + problem;
-    const pendingSolved = new Map(
-      D.pending.map((p) => [key(p.team, p.problem), p.solved])
-    );
-    function plan(giveAwards) {
-      const out = [];
-      const sim = JSON.parse(JSON.stringify(S.results));
-      const order = [...S.order];
-      const score = (id) => {
-        let n = 0, pen = 0;
-        for (const p of D.problems) {
-          const r = sim[id][p];
-          if (r && r.status === "SOLVED") {
-            n++;
-            pen += r.time + 20 * (r.attempts - 1);
-          }
-        }
-        return { n, pen };
-      };
-      const rankOf = (id) => order.indexOf(id);
-      const isPending = (id, p) => sim[id][p]?.status === "PENDING";
-      const nextIn = (team2) => {
-        for (const p of D.problems) if (isPending(team2, p)) return { team: team2, problem: p };
-        return null;
-      };
-      const reorder = () => {
-        order.sort((a, b) => {
-          const x = score(a), y = score(b);
-          return y.n - x.n || x.pen - y.pen || (TEAMS.get(a)?.name || "").localeCompare(TEAMS.get(b)?.name || "");
-        });
-      };
-      const ftsGiven = new Set(D.firstToSolve ? Object.keys(D.firstToSolve) : []);
-      const awarded = /* @__PURE__ */ new Set();
-      const rowed = /* @__PURE__ */ new Set();
-      const nextUnrowedFromBottom = () => {
-        for (let i = order.length - 1; i >= 0; i--) {
-          if (!rowed.has(order[i])) return order[i];
-        }
-        return null;
-      };
-      let team = nextUnrowedFromBottom();
-      let guard = 0;
-      while (team != null && guard++ < 1e4) {
-        rowed.add(team);
-        out.push({ k: "row", team });
-        let inner = 0;
-        let run = nextIn(team);
-        while (run != null && inner++ < 500) {
-          const r = sim[team][run.problem];
-          r.status = pendingSolved.get(key(team, run.problem)) ? "SOLVED" : "FAILED";
-          let isFts = false;
-          if (r.status === "SOLVED") {
-            let best = true;
-            for (const other of D.teams) {
-              if (other.id === team) continue;
-              const o = sim[other.id][run.problem];
-              if (o && o.status === "SOLVED" && o.time < r.time) {
-                best = false;
-                break;
-              }
-            }
-            if (best && !ftsGiven.has(run.problem)) {
-              isFts = true;
-              ftsGiven.add(run.problem);
-            }
-          }
-          out.push({
-            k: "reveal",
-            team,
-            problem: run.problem,
-            solved: r.status === "SOLVED"
-          });
-          if (giveAwards && isFts) out.push({ k: "award", team });
-          reorder();
-          if (giveAwards && !isFts) {
-            const st = score(team);
-            const stillPending = D.problems.some((p) => isPending(team, p));
-            if (!stillPending && !awarded.has(team) && st.n > 0 && rankOf(team) < 12) {
-              awarded.add(team);
-              out.push({ k: "award", team });
-            }
-          }
-          const wasRank = rankOf(team);
-          run = nextIn(team);
-          if (wasRank !== rankOf(team)) break;
-          if (run == null) break;
-        }
-        team = nextUnrowedFromBottom();
-      }
-      if (guard >= 1e4) {
-        for (const t2 of D.teams) if (!rowed.has(t2.id)) out.push({ k: "row", team: t2.id });
-      }
-      return out;
+    const planRevealGap = 0;
+    const planRevealMissing = [];
+    const planDiag = {
+      rows: playback.plan.events.filter((e) => e.k === "row").length,
+      reveals: playback.plan.model.pendingCells.size,
+      awards: playback.plan.events.filter((e) => e.k === "award").length,
+      stillLeft: 0,
+      warnings: playback.plan.model.warnings
+    };
+    let lastFocusRow = -1, lastFocusTop = -1, lastFocusAnchor = -1;
+    function animationsSettled() {
+      if (Math.abs(S.scrollAnim.xTarget - S.scrollAnim.value) > 4e-3) return false;
+      for (const a of S.anims.values()) if (Math.abs(a.xTarget - a.value) > 4e-3) return false;
+      return true;
     }
-    function applyUpTo(n, steps, mode = "step") {
-      S.results = JSON.parse(JSON.stringify(D.results));
-      S.queue.forEach((q2) => {
-        q2.done = false;
-      });
-      S.ftsGiven = new Set(D.firstToSolve ? Object.keys(D.firstToSolve) : []);
-      S.awarded = /* @__PURE__ */ new Set();
-      S.order = [...D.teams.map((t) => t.id)].sort((a, b) => {
-        const x = standing(a), y = standing(b);
-        return y.solved - x.solved || x.penalty - y.penalty || (TEAMS.get(a)?.name || "").localeCompare(TEAMS.get(b)?.name || "");
-      });
-      for (let i = 0; i < n; i++) {
-        const s = steps[i];
-        if (s.k === "reveal") {
-          const r = S.results[s.team][s.problem];
-          r.status = s.solved ? "SOLVED" : "FAILED";
-          const q2 = S.queue.find((x) => x.team === s.team && x.problem === s.problem);
-          if (q2) q2.done = true;
-          recomputeOrder();
-        } else if (s.k === "award") {
-          S.awarded.add(s.team);
-        }
-      }
-      S.step = n;
-      orderViolation = null;
-      for (let i = 1; i < S.order.length; i++) {
-        const a = standing(S.order[i - 1]), b = standing(S.order[i]);
-        if (a.solved < b.solved || a.solved === b.solved && a.penalty > b.penalty) {
-          orderViolation = {
-            at: i,
-            prev: { team: S.order[i - 1], ...a },
-            cur: { team: S.order[i], ...b }
-          };
-          break;
-        }
-      }
-      S.anims.forEach((a, id) => {
-        const want = S.order.indexOf(id);
-        if (mode === "jump") {
-          a.jump(want);
-          return;
-        }
-        if (a.xTarget !== want) a.setTarget(want);
-      });
-      const here = steps[n];
-      S.cur = here ? here.k === "reveal" ? {
-        team: here.team,
-        problem: here.problem,
-        attempts: S.results[here.team][here.problem].attempts,
-        time: S.results[here.team][here.problem].time
-      } : { team: here.team, problem: "", attempts: 0, time: 0 } : null;
-      paintAll();
-      paintStats();
-      paintIfBox();
-      updateHud();
-      setBlink(S.cur && S.cur.problem ? S.cur : null);
-      focusOn(here ? here.team : null);
-    }
-    function advance() {
-      if (S.view === "award") {
-        if (awardQ.length) {
-          awardQ.shift();
-          if (awardQ.length) {
-            paintAward();
-            fitMonogram();
-          } else setView("board");
-        } else setView("board");
-        return;
-      }
-      if (S.step >= S.plan.length) {
-        say("Nothing left to resolve");
-        setAuto(false);
-        return;
-      }
-      const s = S.plan[S.step];
-      applyUpTo(S.step + 1, S.plan);
-      if (s.k === "reveal") flash(s.team, s.problem);
-      if (s.k === "award") {
-        showAwardFor(s.team);
-        return;
-      }
-      const nx = S.plan[S.step];
-      if (nx && nx.k === "award") {
-        showAwardFor(nx.team);
-        return;
-      }
-      if (S.step >= S.plan.length) say("All submissions resolved");
-    }
-    function setGiveAwards(on) {
-      opts.giveAwards = on;
-      const at = Math.min(S.step, S.plan.length);
-      S.plan = plan(on);
-      S.total = S.plan.length;
-      applyUpTo(Math.min(at, S.plan.length), S.plan, "jump");
-      say(on ? "Awards on" : "Awards off");
-    }
-    function showAwardFor(team) {
-      const rank = S.order.indexOf(team);
-      const st = standing(team);
-      const cites = citationsFor(team, rank);
-      if (!cites.length) cites.push({ kind: "medal", text: "Final Standing" });
-      awardQ.push({
-        id: team,
-        rank,
-        solved: st.solved,
-        penalty: st.penalty,
-        medal: rank < 4 ? "gold" : rank < 8 ? "silver" : "bronze",
-        cites
-      });
-      showNextAward();
-    }
-    function reverse() {
-      if (S.view === "award") {
-        setView("board");
-        awardQ.length = 0;
-        return;
-      }
-      if (S.step <= 0) {
-        say("Already at the beginning");
-        return;
-      }
-      applyUpTo(S.step - 1, S.plan, "step");
-    }
-    function begin() {
-      setAuto(false);
-      S.plan = plan(opts.giveAwards !== false);
-      S.total = S.plan.length;
-      awardQ.length = 0;
-      applyUpTo(0, S.plan, "jump");
-      setView("board");
-      say("Scoreboard frozen \u2014 " + S.plan.length + " steps");
-    }
-    function focusOn(id) {
-      if (!id) {
-        S.scrollTarget = 0;
-        S.scrollAnim.setTarget(0);
-        return;
-      }
-      const i = S.order.indexOf(id);
+    function focusOnRow(row, jump = false) {
+      if (row < 0) return;
       const rowsVisible = Math.max(1, Math.floor(
         (M.H - M.headerHeight - M.probStrip - M.legendBand) / (M.rowHeight || 1)
       ));
       const anchor = Math.max(0, rowsVisible - 2);
-      const top = Math.max(0, i - anchor);
+      const top = Math.max(0, row - anchor);
+      lastFocusRow = row;
+      lastFocusTop = top;
+      lastFocusAnchor = anchor;
       S.scrollTarget = top;
-      S.scrollAnim.setTarget(top);
+      if (jump) S.scrollAnim.jump(top);
+      else S.scrollAnim.setTarget(top);
+    }
+    function syncPlayback(jump = false) {
+      S.results = playback.results;
+      S.order = playback.order;
+      S.plan = playback.visibleSteps;
+      S.step = playback.step;
+      S.total = S.plan.length;
+      const f = playback.focus;
+      const preview = f && (playback.phase === "ready" || playback.lastEvent?.k === "row");
+      const problem = preview ? D.problems.find((p) => S.results[f.team][p]?.status === "PENDING") ?? "" : f?.problem ?? "";
+      const r = f && problem ? S.results[f.team]?.[problem] : null;
+      S.cur = f ? { team: f.team, problem, attempts: r?.attempts ?? 0, time: r?.time ?? 0 } : null;
+      S.ftsGiven = new Set(D.problems.filter((p) => S.order.some((id) => S.results[id]?.[p]?.fts)));
+      S.awarded = new Set(playback.announced);
+      S.queue.forEach((q2) => {
+        q2.done = playback.revealed.has(cellKey(q2.team, q2.problem));
+      });
+      S.anims.forEach((a, id) => {
+        const rank = S.order.indexOf(id);
+        if (jump) a.jump(rank);
+        else a.setTarget(rank);
+        el[id].row.classList.toggle("focus", S.cur?.team === id);
+      });
+      if (playback.phase !== "award") {
+        focusOnRow(playback.lastEvent?.row ?? Math.max(0, D.teams.length - 1), jump);
+      }
+      awardQ.length = 0;
+      if (playback.announcement) {
+        const a = playback.announcement;
+        const cites = a.kind === "first" ? [{ kind: "fts", text: `First to solve problem${a.problems.length > 1 ? "s" : ""} ${a.problems.join(", ")}` }] : [
+          ...a.rank === 0 ? [{ kind: "winner", text: "Champion" }] : [],
+          { kind: "medal", medal: a.medal, text: `${a.medal.charAt(0).toUpperCase() + a.medal.slice(1)} Medalist` }
+        ];
+        if (a.organizationChampion) cites.push({ kind: "group", text: `${REGION_NAMES[a.organizationChampion] || a.organizationChampion} Champion` });
+        awardQ.push({ id: a.team, rank: a.rank, solved: a.solved, penalty: a.penalty, medal: a.medal, cites });
+        showNextAward();
+      } else if (S.view === "award") setView("board");
+      paintAll();
+      paintStats();
+      paintIfBox();
+      updateHud();
+      setBlink(S.cur?.problem && S.results[S.cur.team]?.[S.cur.problem]?.status === "PENDING" ? S.cur : null);
+      if (playback.phase === "complete") setAuto(false);
+    }
+    function advance() {
+      const before = { step: S.step, cursor: playback.cursor, team: S.cur?.team ?? null, view: S.view };
+      const cursor = playback.cursor;
+      const previousEvent = playback.lastEvent;
+      const phase = playback.phase;
+      playback.advance();
+      if (playback.cursor !== cursor || phase !== playback.phase) {
+        const event = playback.lastEvent;
+        syncPlayback();
+        if (event?.k === "reveal" && event !== previousEvent) flash(event.team, event.problem);
+        S.autoAt = 0;
+      }
+      traceBox.log?.push({
+        before,
+        after: {
+          step: S.step,
+          cursor: playback.cursor,
+          team: S.cur?.team ?? null,
+          view: S.view,
+          currentRow: playback.currentRow,
+          phase: playback.phase
+        },
+        consumed: playback.cursor - cursor,
+        consumedKind: playback.lastEvent !== previousEvent ? playback.lastEvent?.k ?? null : null,
+        consumedTeam: playback.lastEvent !== previousEvent ? playback.lastEvent?.team ?? null : null,
+        eventId: playback.lastEvent !== previousEvent ? playback.lastEvent?.id ?? null : null
+      });
+    }
+    function reverse() {
+      setAuto(false);
+      playback.reverse();
+      syncPlayback();
+    }
+    function begin() {
+      setAuto(false);
+      playback.begin();
+      S.autoAt = 0;
+      syncPlayback(true);
+      setView("board");
+      say(`Scoreboard frozen \u2014 ${S.total} steps`);
+    }
+    function setGiveAwards(on) {
+      opts.giveAwards = on;
+      playback.setAwards(on);
+      S.autoAt = 0;
+      syncPlayback();
+    }
+    function applySettings(o) {
+      if (o.showInfo !== void 0) S.showInfo = o.showInfo;
+      if (o.showLegend !== void 0 && o.showLegend !== S.showLegend) {
+        S.showLegend = o.showLegend;
+        q("legend").style.display = S.showLegend ? "" : "none";
+        layout();
+      }
+      if (o.speed !== void 0 && Number.isFinite(o.speed)) S.speed = Math.min(8, Math.max(0.25, o.speed));
+      q("bSpeed").textContent = "Speed " + S.speed.toFixed(1) + "\xD7";
+      paintIfBox();
     }
     function setBlink(q2) {
       rootEl.querySelectorAll(".cube.blink").forEach((c2) => c2.classList.remove("blink"));
@@ -2722,31 +3109,6 @@ var ResolverKernel = (() => {
       Africa: "Africa"
     };
     const awardQ = [];
-    function citationsFor(id, rank) {
-      const out = [];
-      const st = standing(id);
-      if (rank === 0) {
-        out.push({ kind: "winner", text: "World Champion" });
-        out.push({ kind: "medal", medal: "gold", text: "Gold Medalist" });
-      } else if (rank < 4) {
-        out.push({ kind: "medal", medal: "gold", text: "Gold Medalist" });
-      } else if (rank < 8) {
-        out.push({ kind: "medal", medal: "silver", text: "Silver Medalist" });
-      } else if (rank < 12) {
-        out.push({ kind: "medal", medal: "bronze", text: "Bronze Medalist" });
-      }
-      const fts = D.problems.filter((p) => S.results[id][p] && S.results[id][p].fts);
-      if (fts.length === 1) {
-        out.push({ kind: "fts", text: `First to solve problem ${fts[0]}` });
-      } else if (fts.length > 1) {
-        out.push({ kind: "fts", text: `First to solve problems ${fts.join(", ")}` });
-      }
-      const region = TEAMS.get(id).org;
-      if (st.solved > 0 && S.order.findIndex((x) => TEAMS.get(x).org === region) === rank) {
-        out.push({ kind: "group", text: `${REGION_NAMES[region] || region} Champion` });
-      }
-      return out;
-    }
     function showNextAward() {
       if (!awardQ.length) {
         setView("board");
@@ -2761,6 +3123,10 @@ var ResolverKernel = (() => {
       S.awardAt = performance.now();
     }
     function setView(v) {
+      if (v === "board" && playback.phase === "award") {
+        advance();
+        return;
+      }
       S.view = v;
       for (const id of ["board", "splash", "award"]) {
         q(id).classList.toggle("on", id === v);
@@ -2770,22 +3136,12 @@ var ResolverKernel = (() => {
         S.awardAt = 0;
       }
       if (v === "award" && !awardQ.length) {
-        const id = S.order[0];
-        if (id) {
-          const rank = S.order.indexOf(id);
-          const st = standing(id);
-          awardQ.push({
-            id,
-            rank,
-            solved: st.solved,
-            penalty: st.penalty,
-            medal: rank < 4 ? "gold" : rank < 8 ? "silver" : "bronze",
-            cites: citationsFor(id, rank)
-          });
-          paintAward();
-          fitMonogram();
-          S.awardAt = performance.now();
-        }
+        setView("board");
+        return;
+      }
+      if (v === "award") {
+        paintAward();
+        fitMonogram();
       }
     }
     function paintSplash() {
@@ -2798,8 +3154,8 @@ var ResolverKernel = (() => {
       banner.style.padding = inch * 0.1 + "px " + inch * 0.2 + "px";
       banner.textContent = D.contest.banner || "ICPC Resolver";
       q("spVer").textContent = D.contest.footer || "ICPC Resolver";
-      const host = q("spHost");
-      const tech = q("spTech");
+      const host = rootEl.querySelector("#spHost");
+      const tech = rootEl.querySelector("#spTech");
       if (host) host.textContent = D.contest.host || "";
       if (tech) tech.textContent = D.contest.tech || "";
       q("spTitle").textContent = title;
@@ -2843,6 +3199,7 @@ var ResolverKernel = (() => {
       q("awMeta").style.fontSize = inch * 0.26 + "px";
       const ppl = q("awPeople");
       const members = t.members || [];
+      ppl.style.display = members.length ? "" : "none";
       ppl.innerHTML = members.map((m) => {
         const coach = /\(coach\)/i.test(m);
         const nm = m.replace(/\s*\([^)]*\)\s*$/, "");
@@ -2855,12 +3212,12 @@ var ResolverKernel = (() => {
       mono.style.background = `hsl(${hue(t.id)} 30% 24%)`;
       mono.style.color = "#f2f2f2";
       fitMonogram();
-      const r = a.rank;
-      q("mG").className = r < 4 ? "g" : "off";
-      q("mS").className = r < 8 && r >= 4 ? "s" : "off";
-      q("mB").className = r < 12 && r >= 8 ? "b" : "off";
+      q("mG").className = a.medal === "gold" ? "g" : "off";
+      q("mS").className = a.medal === "silver" ? "s" : "off";
+      q("mB").className = a.medal === "bronze" ? "b" : "off";
     }
     let last = performance.now();
+    let rafId = null, timerId = null;
     function frame(now) {
       if (now === void 0) now = performance.now();
       const dt = Math.min(64, now - last) * S.speed;
@@ -2870,11 +3227,15 @@ var ResolverKernel = (() => {
       const scr = S.scrollAnim.value;
       if (Math.abs(scr - S.scroll) > 0.01 || S.scroll !== scr) {
         S.scroll = scr;
-        rowsInner.style.transform = `translateY(${-scr * M.rowHeight}px)`;
+        const snapped = Math.round(scr * M.rowHeight) / M.rowHeight;
+        rowsInner.style.transform = `translateY(${-snapped * M.rowHeight}px)`;
       }
       S.order.forEach((id, i) => {
         const a = S.anims.get(id);
-        if (a) el[id].row.style.transform = `translateY(${a.value * M.rowHeight}px)`;
+        if (a) {
+          const av = Math.round(a.value * M.rowHeight) / M.rowHeight;
+          el[id].row.style.transform = `translateY(${av * M.rowHeight}px)`;
+        }
         const txt = String(i + 1);
         if (el[id].rank.textContent !== txt) el[id].rank.textContent = txt;
         el[id].row.classList.toggle("odd", i % 2 === 1);
@@ -2887,25 +3248,26 @@ var ResolverKernel = (() => {
       const sr = el.__stats.root;
       sr.style.transform = `translateY(${S.order.length * M.rowHeight}px)`;
       positionIfBox();
-      if (S.view === "award") {
-        if (S.auto && awardQ.length && now - (S.awardAt || 0) > 5200) {
-          awardQ.shift();
-          if (awardQ.length) {
-            paintAward();
-            fitMonogram();
-          } else setView("board");
+      if (playback.phase === "moving" && animationsSettled()) {
+        const previousEvent = playback.lastEvent;
+        playback.settle();
+        syncPlayback();
+        if (playback.lastEvent !== previousEvent && playback.lastEvent?.k === "reveal") {
+          flash(playback.lastEvent.team, playback.lastEvent.problem);
         }
-      } else if (S.auto && S.view === "board") {
-        if (awardQ.length) {
-          showNextAward();
-          S.awardAt = now;
-        } else {
+        S.autoAt = 0;
+      }
+      if (S.auto && playback.phase === "award") {
+        if (now - S.awardAt >= AWARD_HOLD_MS / S.speed) advance();
+      } else if (S.auto && playback.phase === "ready" && S.view === "board") {
+        if (!S.autoAt) S.autoAt = now;
+        if (now - S.autoAt >= STEP_HOLD_MS / S.speed) {
+          S.autoSteps++;
           advance();
         }
       }
       scheduleFrame();
     }
-    let rafId = null, timerId = null;
     function scheduleFrame() {
       if (rafId !== null || timerId !== null) return;
       if (document.visibilityState === "visible" && typeof requestAnimationFrame === "function") {
@@ -2930,11 +3292,23 @@ var ResolverKernel = (() => {
     }
     function updateHud() {
       q("stStep").innerHTML = `step <b>${S.step}</b> / ${S.total}` + (S.cur ? ` &nbsp;\xB7&nbsp; <b>${S.cur.team}</b> problem ${S.cur.problem}` : "");
+      const seen = D.problems.filter((p) => S.ftsGiven.has(p));
+      const hFts = q("hFts");
+      const want = seen.length ? seen.map((p) => {
+        const t = D.firstToSolve?.[p]?.time;
+        return t == null ? `${p}\u2605` : `${p}\u2605${t}`;
+      }).join("  ") : "";
+      if (hFts.textContent !== want) hFts.textContent = want;
     }
     function setAuto(on) {
+      on = on && playback.phase !== "complete";
       S.auto = on;
       q("bAuto").setAttribute("aria-pressed", String(on));
-      if (on) S.awardAt = 0;
+      if (on) {
+        S.awardAt = performance.now();
+        S.autoAt = 0;
+        S.autoSteps = 0;
+      } else playback.cancelQueued();
     }
     function toggleInfo() {
       S.showInfo = !S.showInfo;
@@ -2959,12 +3333,11 @@ var ResolverKernel = (() => {
     function flash(team, problem) {
       const c = el[team].cubes[D.problems.indexOf(problem)];
       c.classList.add("recent");
-      setTimeout(() => c.classList.remove("recent"), 1200);
+      later(() => c.classList.remove("recent"), 1200);
     }
     function bindInput() {
       q("bFwd").onclick = () => advance();
       q("bBack").onclick = () => reverse();
-      q("bSplash").onclick = () => setView(S.view === "splash" ? "board" : "splash");
       q("bAward").onclick = () => setView(S.view === "award" ? "board" : "award");
       q("bBegin").onclick = () => {
         setAuto(false);
@@ -2974,7 +3347,7 @@ var ResolverKernel = (() => {
       q("bInfo").onclick = toggleInfo;
       q("bLegend").onclick = toggleLegend;
       q("bSpeed").onclick = speedUp;
-      addEventListener("keydown", (e) => {
+      const onKey = (e) => {
         const k = e.key;
         if (k === " " || k === "f" || k === "F" || k === "PageDown") {
           e.preventDefault();
@@ -2990,28 +3363,28 @@ var ResolverKernel = (() => {
         else if (k === "l" || k === "L") toggleLegend();
         else if (k === "p" || k === "P") setAuto(!S.auto);
         else if (k === "h" || k === "H") hud.classList.toggle("hide");
-        else if (k === "s" || k === "S") setView(S.view === "splash" ? "board" : "splash");
-      });
+      };
+      addEventListener("keydown", onKey);
+      inputCleanup.push(() => removeEventListener("keydown", onKey));
       for (const id of ["board", "award"]) {
         q(id).addEventListener("click", () => advance());
       }
       let hT;
-      addEventListener("mousemove", () => {
+      const onMouseMove = () => {
         hud.classList.remove("hide");
         clearTimeout(hT);
-        hT = setTimeout(() => hud.classList.add("hide"), 2600);
-      });
-      setTimeout(() => hud.classList.add("hide"), 4e3);
+        transientTimers.delete(hT);
+        hT = later(() => hud.classList.add("hide"), 2600);
+      };
+      addEventListener("mousemove", onMouseMove);
+      inputCleanup.push(() => removeEventListener("mousemove", onMouseMove));
+      later(() => hud.classList.add("hide"), 4e3);
     }
     function layout() {
-      const prevScroll = S.scroll;
       computeMetrics(innerWidth, innerHeight);
       applyMetrics();
       S.anims.forEach((a, id) => {
         const v = a.value;
-        const b = new Animator(v, 4, 7);
-        b.jump(S.order.indexOf(id));
-        S.anims.set(id, b);
         el[id].row.style.transform = `translateY(${v * M.rowHeight}px)`;
       });
       S.anims.forEach((a, id) => {
@@ -3019,14 +3392,13 @@ var ResolverKernel = (() => {
       });
       S.order.forEach((id, i) => {
         if (!S.anims.has(id)) {
-          const a = new Animator(i, 4, 7);
+          const a = new Animator(i, 5, 9);
           S.anims.set(id, a);
           el[id].row.style.transform = `translateY(${i * M.rowHeight}px)`;
         }
       });
       el.__stats.root.style.transform = `translateY(${S.order.length * M.rowHeight}px)`;
-      S.scrollAnim = new Animator(prevScroll, 3, 8);
-      S.scrollAnim.setTarget(S.scrollTarget);
+      focusOnRow(playback.lastEvent?.row ?? Math.max(0, D.teams.length - 1));
       if (S.view === "splash") paintSplash();
       if (S.view === "award") {
         paintAward();
@@ -3036,17 +3408,17 @@ var ResolverKernel = (() => {
     }
     buildBoard();
     layout();
-    recomputeOrder();
     S.anims.forEach((a, id) => a.jump(S.order.indexOf(id)));
     begin();
     S.total = S.plan.length;
     updateHud();
     if (opts.initialView === "award") setView("award");
     else if (opts.initialView === "board") setView("board");
-    else {
+    else if (opts.initialView === "splash") {
       paintSplash();
       setView("splash");
     }
+    if (opts.sourceLabel) q("hSrc").textContent = opts.sourceLabel;
     if (!opts.showHud) hud.style.display = "none";
     bindInput();
     addEventListener("resize", layout);
@@ -3056,7 +3428,7 @@ var ResolverKernel = (() => {
     const stateTimer = setInterval(() => {
       if (!opts.onState) return;
       const st = getState();
-      const sig = st.step + "|" + st.view + "|" + st.auto + "|" + st.speed;
+      const sig = st.step + "|" + st.total + "|" + st.view + "|" + st.auto + "|" + st.speed + "|" + st.phase;
       if (sig !== lastSig) {
         lastSig = sig;
         opts.onState(st);
@@ -3072,14 +3444,51 @@ var ResolverKernel = (() => {
       toggleLegend,
       speedUp,
       speedDown,
+      /** 显式 setter（不是翻转/递进）：用于把持久化设置一次性套到重开的播放台 */
+      applySettings,
       getState,
       /* 暴露预生成的计划。plan 里记的是「生成那一刻的队」—— 播放时队会往上
          爬，所以验证覆盖率必须看 plan，不能看播放态的 .row.focus。 */
       getPlan: () => S.plan.slice(),
       /* 调试：S.order 是否满足 ICPC 规则（解题降序、罚时升序），以及当前名次表 */
+      /**
+       * 调试出口。挂到 window 而不是只靠 Vue 的 defineExpose：
+       * 生产构建下 Vue 不把 exposed 挂到 DOM 元素上，外部脚本（包括
+       * verify-fastclick.mjs 这类回归测试）拿不到内核句柄，只能靠这个。
+       * destroy() 会清理。
+       */
+      _debug: DEBUG_HOOK,
+      /* 逐次播放日志（真实 advance 路径，非 jsdom 推演）。空数组/null 表示未开追踪。 */
+      getTrace: () => traceBox.log,
+      setTrace: (on) => {
+        traceBox.log = on ? [] : null;
+      },
       getDebug: () => ({
         order: S.order.map((id, i) => ({ rank: i + 1, id, ...standing(id) })),
         violation: orderViolation,
+        currentRow: playback.currentRow,
+        phase: playback.phase,
+        complete: playback.phase === "complete",
+        finalized: [...playback.finalized],
+        revealed: [...playback.revealed],
+        announced: [...playback.announced],
+        warnings: playback.plan.model.warnings,
+        /* 镜头位置 + 焦点队：回归脚本用来断言「焦点行固定在屏幕偏下」。 */
+        scroll: S.scroll,
+        scrollTarget: S.scrollTarget,
+        view: S.view,
+        team: S.cur ? S.cur.team : null,
+        /* 使用最后实际应用的事件，不以可见数组序号反推。 */
+        appliedKind: playback.lastEvent?.k ?? null,
+        /* focusOnRow 最近一次真正用的行号/top/anchor —— 断言「焦点行在哪」用这些，
+           不要读 S.scrollAnim.value（那是动画中途值，会得到假结论）。 */
+        focusRowAtCall: lastFocusRow,
+        focusTopAtCall: lastFocusTop,
+        focusAnchor: lastFocusAnchor,
+        focusScreenTarget: lastFocusRow >= 0 ? Math.round((lastFocusRow - lastFocusTop) * 100) / 100 : null,
+        planRevealGap,
+        planRevealMissing,
+        planDiag,
         step: S.step,
         planLength: S.plan.length,
         /* animator 快照：targetRank 是它要去的位置，value 是当前动画位置。
@@ -3097,27 +3506,30 @@ var ResolverKernel = (() => {
       }),
       setGiveAwards,
       destroy() {
+        inputCleanup.forEach((cleanup) => cleanup());
+        transientTimers.forEach((timer) => clearTimeout(timer));
         clearInterval(stateTimer);
         if (rafId !== null) cancelAnimationFrame(rafId);
         if (timerId !== null) clearTimeout(timerId);
         removeEventListener("resize", layout);
         document.removeEventListener("visibilitychange", scheduleFrame);
         clearTimeout(msgT);
+        if (window.__resolver === DEBUG_HOOK) delete window.__resolver;
         rootEl.innerHTML = prevInner;
       }
     };
   }
+  function mountResolver(el, data, opts = {}) {
+    return mountResolverKernel(el, data, opts);
+  }
   return __toCommonJS(resolverKernel_exports);
 })();
-
 </script>
 <script>
-const kern = ResolverKernel.mountResolverKernel(
-  document.getElementById('stage'), DEMO_DATA,
-  { showHud: true, initialView: 'board' });
+const kern = ResolverKernel.mountResolver(
+  document.getElementById('resolverDemo'), DemoData.DEMO_ROLLCALL_DATA,
+  {showHud:true, initialView:'board'});
 window.__rc = kern;
 window.__plan = () => kern.getPlan();
 window.__dbg = () => kern.getDebug();
-</script>
-</body>
-</html>
+</script></body></html>

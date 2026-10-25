@@ -1,10 +1,22 @@
 /**
  * 滚榜内核的**对外类型契约**。
  *
- * 内核实现（components/rollcall/resolverKernel.ts）是逐字搬运的 JS 复刻代码，
- * 顶部有 @ts-nocheck —— 那会让它连自己的导出类型一起被屏蔽，所以契约单独
- * 放在这里，由 ResolverBoard.vue 等消费方引用。
+ * 业务模块使用严格类型；命令式渲染器仍有 @ts-nocheck。
+ * 对外契约放在这里，由播放状态和 Vue 消费方共同使用。
  */
+export type RollcallMedal = 'gold' | 'silver' | 'bronze'
+export interface RollcallAnnouncement {
+  id: string
+  team: string
+  kind: 'first' | 'medal'
+  rank: number
+  solved: number
+  penalty: number
+  medal: RollcallMedal | null
+  problems: string[]
+  organizationChampion?: string
+}
+
 export interface ResolverKernelState {
   step: number
   total: number
@@ -13,6 +25,10 @@ export interface ResolverKernelState {
   speed: number
   /** 镜头当前聚焦的队/题（null = 还没开始）。回归脚本靠它判断焦点。 */
   cur: { team: string; problem: string } | null
+  currentRow?: number
+  phase?: 'ready' | 'moving' | 'award' | 'complete'
+  complete?: boolean
+  counts?: { rows: number; reveals: number; awards: number }
 }
 
 export interface ResolverPlanStep {
@@ -20,6 +36,12 @@ export interface ResolverPlanStep {
   team: string
   problem?: string
   solved?: boolean
+  id: string
+  row: number
+  fts?: boolean
+  why?: 'first' | 'medal'
+  result?: NonNullable<import('./rollcall').ProblemResult>
+  announcement?: RollcallAnnouncement
 }
 
 export interface ResolverKernel {
@@ -53,8 +75,15 @@ export interface ResolverKernel {
     violation: null | { at: number; prev: unknown; cur: unknown }
     step: number
     planLength: number
+    currentRow: number
+    phase: 'ready' | 'moving' | 'award' | 'complete'
+    complete: boolean
+    finalized: string[]
+    revealed: string[]
+    announced: string[]
+    scrollTarget: number
   }
-  /** 开关颁奖停顿（会重算滚榜计划，步数随之变化） */
+  /** 公告开关只影响可见停顿，不改变业务游标和揭晓结果。 */
   setGiveAwards(on: boolean): void
   destroy(): void
 }
@@ -63,8 +92,7 @@ export interface MountOptions {
   /** 显示内置 HUD 控制条。投屏时关掉，外层用自己的控制 UI。 */
   showHud?: boolean
   /**
-   * 是否插入颁奖停顿。改动会重新生成滚榜计划（步数会变），
-   * 所以它不是单纯的显示开关 —— 打开它会让 total 变大。
+   * 是否展示公告。完整业务计划保持不变，total 按可见停顿计算。
    */
   giveAwards?: boolean
   initialView?: 'splash' | 'board' | 'award'

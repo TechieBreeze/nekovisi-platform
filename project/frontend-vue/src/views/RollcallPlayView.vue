@@ -25,6 +25,7 @@ import { previewRollcall, readRollcallSlot } from '@/api/rollcall'
 import { loadSetup } from '@/composables/rollcallSetupPersist'
 import { DEMO_ROLLCALL_DATA } from '@/data/demoRollcallData'
 import type { ResolverContestData } from '@/types/rollcall'
+import { buildRollcallPlan } from '@/components/rollcall/rollcallPlanner'
 
 const route = useRoute()
 const q = route.query
@@ -111,6 +112,9 @@ async function load() {
     } else {
       sourceLabel.value = '演示数据（未指定 slot）'
     }
+    // Validate before mounting so malformed/old snapshots show an actionable load error.
+    const checked = buildRollcallPlan(data.value)
+    if (checked.model.warnings.length) console.warn('[rollcall]', checked.model.warnings)
   } catch (e) {
     loadError.value = e instanceof Error ? e.message : String(e)
   } finally {

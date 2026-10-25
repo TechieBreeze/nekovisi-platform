@@ -15,6 +15,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.LinkedHashMap;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
 
@@ -109,7 +110,7 @@ public class RollcallController {
             // 拉榜单失败不影响滚榜（event feed 已经有全部素材）
         }
 
-        RollcallDataAssembler.AssembleResult r = assembler.assemble(content, contest.getName());
+        RollcallDataAssembler.AssembleResult r = assembleForContest(content, contest);
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("source", "live");
         out.put("contestId", contestId);
@@ -146,7 +147,7 @@ public class RollcallController {
             // 同 preview：存 draft 失败不阻塞入槽
         }
 
-        RollcallDataAssembler.AssembleResult r = assembler.assemble(content, contest.getName());
+        RollcallDataAssembler.AssembleResult r = assembleForContest(content, contest);
         RollcallSlotService.SlotMeta meta = slotService.writeSlot(
                 slot, contestId, contest.getName(), r.data(), overwrite,
                 r.freezeEnabled(), r.pendingCount());
@@ -172,7 +173,7 @@ public class RollcallController {
                                                  @RequestParam(defaultValue = "false") boolean overwrite) {
         Contest contest = requireContest(contestId);
         String ndjson = readCachedEventFeed(contestId, source);
-        RollcallDataAssembler.AssembleResult r = assembler.assemble(ndjson, contest.getName());
+        RollcallDataAssembler.AssembleResult r = assembleForContest(ndjson, contest);
         RollcallSlotService.SlotMeta meta = slotService.writeSlot(
                 slot, contestId, contest.getName(), r.data(), overwrite,
                 r.freezeEnabled(), r.pendingCount());
@@ -187,6 +188,31 @@ public class RollcallController {
     }
 
     // ==================== 辅助 ====================
+
+    /** Freeze award assignments with the data, using the same contest policy as the scoreboard. */
+    @SuppressWarnings("unchecked")
+    private RollcallDataAssembler.AssembleResult assembleForContest(String content, Contest contest) {
+        RollcallDataAssembler.AssembleResult r = assembler.assemble(content, contest.getName());
+        Map<String, Object> data = r.data();
+        List<String> order = (List<String>) data.get("finalOrder");
+        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
+        List<Map<String, Object>> teams = (List<Map<String, Object>>) data.get("teams");
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (int i = 0; i < order.size(); i++) {
+            String id = order.get(i);
+            Map<String, Object> team = teams.stream().filter(t -> id.equals(t.get("id"))).findFirst().orElseThrow();
+            Map<String, Object> cells = (Map<String, Object>) finals.get(id);
+            long solved = cells.values().stream().filter(c -> c instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"))).count();
+            rows.add(new LinkedHashMap<>(Map.of("team_id", id, "rank", i + 1, "num_solved", solved,
+                    "group", team.getOrDefault("group", ""))));
+        }
+        Map<String, Object> medals = new LinkedHashMap<>();
+        for (Map<String, Object> row : scoreboardService.calculateMedals(rows, contest.getMedalConfig())) {
+            medals.put(String.valueOf(row.get("team_id")), row.get("medal"));
+        }
+        data.put("medals", medals);
+        return r;
+    }
 
     private String readCachedEventFeed(Long contestId, String source) {
         String fileName = "draft".equals(source)

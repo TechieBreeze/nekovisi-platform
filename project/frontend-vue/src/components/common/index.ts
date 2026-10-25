@@ -1,6 +1,6 @@
 export { default as ConfirmDialog } from './ConfirmDialog.vue'
 export { default as DataTable } from './DataTable.vue'
-export type { DataColumn } from './dataTable'
+export type { DataColumn } from './tableTypes'
 export { default as EmptyState } from './EmptyState.vue'
 export { default as ErrorState } from './ErrorState.vue'
 export { default as SkeletonList } from './SkeletonList.vue'

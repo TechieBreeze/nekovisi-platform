@@ -56,6 +56,9 @@ exports/
 .stylelintcache
 .tsbuildinfo
 node_modules/
+.playwright-cli/
+output/playwright/
+project/frontend-vue/coverage/
 
 # --- ContestHelper 运行时数据（不提交） ---
 project/data/files/

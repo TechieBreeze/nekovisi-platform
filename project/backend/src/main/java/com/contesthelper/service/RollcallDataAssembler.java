@@ -24,7 +24,7 @@ import java.util.Map;
  *       只是所有格子都是 null。<b>绝不因为"没有待揭晓提交"而隐藏队伍</b> ——
  *       滚榜的重点是镜头自下而上扫过整张榜。</li>
  *   <li><b>pending 队列 = 冻结期内的提交</b>：落在 {@code [state.frozen, state.ended]}
- *       区间的提交，每条占一个步数，<b>无论最终是否 AC</b>。教练要一条条念过去。</li>
+ *       区间的原始提交，<b>含失败的</b>。播放按队伍/题目合并揭晓，原始条数单独统计。</li>
  *   <li><b>无冻结期</b>：pending 为空，滚榜只有「镜头扫过每一行」，
  *       不会有揭晓。前端据此提示"未设置冻结时长"。</li>
  * </ol>
@@ -82,6 +82,7 @@ public class RollcallDataAssembler {
         Map<String, Map<String, Object>> problems = new LinkedHashMap<>();
         Map<String, Map<String, Object>> teams = new LinkedHashMap<>();
         Map<String, Map<String, Object>> orgs = new LinkedHashMap<>();
+        Map<String, String> groups = new LinkedHashMap<>();
         Map<String, List<Map<String, Object>>> judgementsBySubmission = new LinkedHashMap<>();
         Map<String, Map<String, Object>> submissions = new LinkedHashMap<>();
 
@@ -105,6 +106,7 @@ public class RollcallDataAssembler {
                 }
                 case "teams" -> teams.put(id, data);
                 case "organizations" -> orgs.put(id, data);
+                case "groups" -> groups.put(id, firstNonBlank(str(data.get("name")), id));
                 case "submissions" -> submissions.put(id, data);
                 case "judgements" -> judgementsBySubmission
                         .computeIfAbsent(str(data.get("submission_id")), k -> new ArrayList<>())
@@ -158,139 +160,97 @@ public class RollcallDataAssembler {
                     + "或确认这场比赛确实没有封榜期。");
         }
 
-        // ── 5. 每队每题的结果 + 待揭晓队列 ──
+        // Frozen visible cells and final cells are separate snapshots. A later submission
+        // must never hide a known AC or replace the time/penalty of the first accepted run.
         Map<String, Object> results = new LinkedHashMap<>();
+        Map<String, Object> finalResults = new LinkedHashMap<>();
         List<Map<String, Object>> pending = new ArrayList<>();
-        // 题号 → 首杀（队 + 用时），最后统一算
-        Map<String, long[]> firstSolve = new LinkedHashMap<>();   // problem -> [contestTimeSec, teamIdx]
-
-        // 先按 team id 稳定排序（保证 results 的 key 顺序 = 榜单初始顺序的 tiebreak）
+        Map<String, long[]> firstSolve = new LinkedHashMap<>();
         List<String> teamIds = new ArrayList<>(teams.keySet());
         teamIds.sort(Comparator.naturalOrder());
-
+        int penaltyTime = contest.containsKey("penalty_time") ? Math.max(0, intOf(contest.get("penalty_time"))) : 20;
         for (String tid : teamIds) {
-            Map<String, Object> row = new LinkedHashMap<>();
-            for (String pid : problemOrder) {
-                row.put(pid, null);
-            }
-            results.put(tid, row);
+            Map<String, Object> frozenRow = new LinkedHashMap<>();
+            Map<String, Object> finalRow = new LinkedHashMap<>();
+            for (String pid : problemOrder) { frozenRow.put(pid, null); finalRow.put(pid, null); }
+            results.put(tid, frozenRow);
+            finalResults.put(tid, finalRow);
         }
-
-        // 逐条提交累积：attempts 计数 + 首个 AC 的 contest_time
-        for (Map.Entry<String, Map<String, Object>> e : submissions.entrySet()) {
-            String subId = e.getKey();
-            Map<String, Object> sub = e.getValue();
+        Map<String, Integer> attemptsByCell = new LinkedHashMap<>();
+        Map<String, Integer> penaltiesByCell = new LinkedHashMap<>();
+        List<Map.Entry<String, Map<String, Object>>> orderedSubmissions = new ArrayList<>(submissions.entrySet());
+        orderedSubmissions.sort(Comparator.comparingLong(e -> contestTimeSeconds(str(e.getValue().get("contest_time")))));
+        for (Map.Entry<String, Map<String, Object>> entry : orderedSubmissions) {
+            String subId = entry.getKey();
+            Map<String, Object> sub = entry.getValue();
             String tid = str(sub.get("team_id"));
             String pid = problemIdToLabel(str(sub.get("problem_id")), problems);
             if (!results.containsKey(tid) || !problemOrder.contains(pid)) {
-                warnings.add("提交 " + subId + " 引用了不存在的队伍或题目"
-                        + "（team_id=" + tid + ", problem_id=" + pid + "），已忽略");
+                warnings.add("提交 " + subId + " 引用了不存在的队伍或题目（team_id=" + tid + ", problem_id=" + pid + "），已忽略");
                 continue;
             }
-            // contest_time 是比赛相对秒数（ICPC 规范）。内核要的是**分钟**，
-            // 两者在这里统一：timeSec 保持秒（与冻结边界同基准），
-            // 写进 cell 时再除 60。
             long timeSec = contestTimeSeconds(str(sub.get("contest_time")));
-            boolean inFreeze = freezeEnabled && timeSec >= frozenAtSec && timeSec <= endedAtSec;
-
+            if (endedAtSec >= 0 && timeSec > endedAtSec) continue;
+            boolean inFreeze = freezeEnabled && timeSec >= frozenAtSec;
             @SuppressWarnings("unchecked")
-            Map<String, Object> jr = results.get(tid) instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : null;
-            if (jr == null) {
-                continue;
-            }
+            Map<String, Object> frozenRow = (Map<String, Object>) results.get(tid);
             @SuppressWarnings("unchecked")
-            Map<String, Object> cell = jr.get(pid) instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : null;
-
-            // 尝试次数：所有提交都算（ICPC 罚时 = 20 × (尝试次数 − 1)）
-            int attempts = cell == null ? 1 : intOf(cell.get("attempts")) + 1;
-            // 该题是否已 AC（AC 之后的失败提交不再改变状态，但 Resolver 仍会揭晓）
-            boolean alreadySolved = cell != null && "SOLVED".equals(str(cell.get("status")));
-
-            List<Map<String, Object>> js = judgementsBySubmission.get(subId);
-            if (js == null || js.isEmpty()) {
-                // 无 judgement = OJ 侧未判完。若在冻结期内，仍算一次待揭晓（失败）
-                if (inFreeze) {
-                    jr.put(pid, newCell(attempts, timeSec, "PENDING", false));
-                    pending.add(pendingItem(tid, pid, attempts, timeSec, false));
-                } else if (cell == null) {
-                    jr.put(pid, newCell(attempts, timeSec, "FAILED", false));
+            Map<String, Object> finalRow = (Map<String, Object>) finalResults.get(tid);
+            String key = tid + "\u0000" + pid;
+            int attempts = attemptsByCell.merge(key, 1, Integer::sum);
+            List<Map<String, Object>> js = judgementsBySubmission.getOrDefault(subId, List.of());
+            // The last completed judgement wins; an unfinished update is not a WA.
+            Map<String, Object> judgement = null;
+            for (Map<String, Object> j : js) if (str(j.get("judgement_type_id")) != null) judgement = j;
+            String jt = judgement == null ? null : str(judgement.get("judgement_type_id"));
+            boolean ac = "AC".equals(jt) || "correct".equalsIgnoreCase(jt)
+                    || (judgement != null && Boolean.TRUE.equals(judgement.get("correct")));
+            Object previous = finalRow.get(pid);
+            boolean alreadySolved = previous instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"));
+            if (!alreadySolved) {
+                int wrong = penaltiesByCell.getOrDefault(key, 0);
+                Map<String, Object> finalCell = newCell(attempts, timeSec, ac ? "SOLVED" : "FAILED", false);
+                if (ac) {
+                    finalCell.put("penalty", timeSec / 60 + (long) penaltyTime * wrong);
+                    long[] first = firstSolve.get(pid);
+                    if (first == null || timeSec < first[0]) firstSolve.put(pid, new long[]{timeSec, teamIds.indexOf(tid)});
+                } else if (penaltyJudgementTypes.containsKey(jt)) {
+                    penaltiesByCell.put(key, wrong + 1);
                 }
-                continue;
+                finalRow.put(pid, finalCell);
             }
-
-            for (Map<String, Object> j : js) {
-                String jt = str(j.get("judgement_type_id"));
-                boolean ac = "AC".equals(jt) || "correct".equalsIgnoreCase(jt)
-                        || Boolean.TRUE.equals(j.get("correct"));
-                boolean penalised = penaltyJudgementTypes.containsKey(jt);
-
-                if (inFreeze) {
-                    /* 冻结期内提交 = 待揭晓。状态先记 PENDING，等揭晓时再定
-                       SOLVED / FAILED —— 这正是滚榜的素材。
-                       注意：**失败的也要进队列**（教练要念）。
-
-                       fts 一律留 false：这一格还没揭晓，提前标首杀等于剧透。
-
-                       但 **firstSolve 必须记**：冻结期内的 AC 也可能是全场
-                       首个 AC（即「封榜后一血」）。内核要靠 firstToSolve
-                       在揭晓瞬间判一血停顿，否则这题滚榜全程一个一血都不发
-                       （实测 120 队数据：K/L/M 三题封榜后零一血停顿）。
-                       分工：firstSolve = 事实（谁先 AC），
-                             results[].fts = 当前榜面（★ 只给已揭晓的格）。 */
-                    jr.put(pid, newCell(attempts, timeSec, "PENDING", false));
-                    pending.add(pendingItem(tid, pid, attempts, timeSec, ac));
-                    if (ac) {
-                        long[] cur = firstSolve.get(pid);
-                        if (cur == null || timeSec < cur[0]) {
-                            firstSolve.put(pid, new long[]{ timeSec, teamIds.indexOf(tid) });
-                        }
-                    }
-                } else if (ac) {
-                    if (!alreadySolved) {
-                        jr.put(pid, newCell(attempts, timeSec, "SOLVED", false));
-                        long[] cur = firstSolve.get(pid);
-                        if (cur == null || timeSec < cur[0]) {
-                            firstSolve.put(pid, new long[]{ timeSec, teamIds.indexOf(tid) });
-                        }
-                    }
-                } else if (penalised) {
-                    if (!alreadySolved) {
-                        jr.put(pid, newCell(attempts, timeSec, "FAILED", false));
-                    }
+            if (inFreeze) {
+                pending.add(pendingItem(tid, pid, attempts, timeSec, ac));
+                Object visible = frozenRow.get(pid);
+                if (!(visible instanceof Map<?, ?> m && "SOLVED".equals(m.get("status")))) {
+                    frozenRow.put(pid, newCell(attempts, timeSec, "PENDING", false));
                 }
-                // 既非 AC 也非罚分（如 CE/ Compilation Error）→ 记一次尝试但不改状态
-                else if (cell == null) {
-                    jr.put(pid, newCell(attempts, timeSec, "FAILED", false));
-                }
+            } else {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> finalCell = (Map<String, Object>) finalRow.get(pid);
+                frozenRow.put(pid, new LinkedHashMap<>(finalCell));
             }
         }
 
-        // ── 6. 首杀标记回填 ──
-        // 只回填**冻结前**已揭晓的首杀。封榜后的 AC 由内核在揭晓时判定 ——
-        // 官方 ResolverLogic 也是这么做的（dts 的 ftsGiven 初始只含封榜前的）。
         Map<String, Object> ftsOut = new LinkedHashMap<>();
         firstSolve.forEach((pid, v) -> {
-            if (v[0] < 0) {
-                return;
-            }
             String tid = teamIds.get((int) v[1]);
             @SuppressWarnings("unchecked")
-            Map<String, Object> cell = ((Map<String, Object>) results.get(tid)).get(pid) instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : null;
-            /* ★ 该题若因**冻结期内的提交**被置成 PENDING（步骤 5 的 inFreeze 分支
-               会 newCell(..., "PENDING", false) 覆盖掉），榜面现在还是蓝的，
-               不能预先标 ★ —— 否则剧透，且内核的 award 判定会和榜面对不上。
-               但 firstToSolve 仍要保留这一条：它是「谁先 AC」的权威来源，
-               内核要靠它在揭晓瞬间判一血（官方 Resolver 也是这么做的）。
-               两者的分工：firstToSolve = 事实；results[].fts = 当前榜面。 */
-            if (cell != null && !"PENDING".equals(str(cell.get("status")))) {
-                cell.put("fts", true);
+            Map<String, Object> frozenRow = (Map<String, Object>) results.get(tid);
+            @SuppressWarnings("unchecked")
+            Map<String, Object> finalRow = (Map<String, Object>) finalResults.get(tid);
+            if (frozenRow.get(pid) instanceof Map<?, ?> cell && "SOLVED".equals(cell.get("status"))) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> visible = (Map<String, Object>) cell;
+                visible.put("fts", true);
+            }
+            if (finalRow.get(pid) instanceof Map<?, ?> cell) {
+                @SuppressWarnings("unchecked")
+                Map<String, Object> finalCell = (Map<String, Object>) cell;
+                finalCell.put("fts", true);
             }
             ftsOut.put(pid, Map.of("team", tid, "time", v[0] / 60));
         });
-
         // ── 7. 组装 teams / problems / initialOrder ──
         List<Map<String, Object>> teamOut = new ArrayList<>();
         for (String tid : teamIds) {
@@ -301,6 +261,8 @@ public class RollcallDataAssembler {
                     "name", firstNonBlank(str(t.get("display_name")), str(t.get("name")), tid),
                     "org", orgId == null ? "" : (orgs.containsKey(orgId) ? str(orgs.get(orgId).get("name")) : orgId),
                     "label", shortLabel(firstNonBlank(str(t.get("name")), str(t.get("display_name")), tid)),
+                    "group", t.get("group_ids") instanceof List<?> groupIds && !groupIds.isEmpty()
+                            ? groups.getOrDefault(str(groupIds.get(0)), str(groupIds.get(0))) : "",
                     /* 队员名单：始终为空，这是**数据源的限制**而不是待补的 TODO。
                        ICPC Contest API 的 `person` 是顶层事件，由 Contest Data
                        导入（报名 CSV / 队伍管理）产生；本项目的 event feed 是
@@ -323,7 +285,7 @@ public class RollcallDataAssembler {
                     "members", List.of()));
         }
 
-        // 初始名次：按 (解题数 desc, 罚时 asc, 队名) —— 与内核 standing() 一致
+        // Same comparison chain as the frontend: solved, penalty, last AC, frozen tie order.
         List<String> initialOrder = new ArrayList<>(teamIds);
         initialOrder.sort((a, b) -> {
             long[] sa = scoreOf(results, a, problemOrder);
@@ -336,7 +298,17 @@ public class RollcallDataAssembler {
             if (c != 0) {
                 return c;
             }
+            c = Long.compare(sa[2], sb[2]);
+            if (c != 0) return c;
             return teamName(teams, a).compareTo(teamName(teams, b));
+        });
+        List<String> finalOrder = new ArrayList<>(initialOrder);
+        finalOrder.sort((a, b) -> {
+            long[] sa = scoreOf(finalResults, a, problemOrder), sb = scoreOf(finalResults, b, problemOrder);
+            int c = Long.compare(sb[0], sa[0]);
+            if (c == 0) c = Long.compare(sa[1], sb[1]);
+            if (c == 0) c = Long.compare(sa[2], sb[2]);
+            return c != 0 ? c : Integer.compare(initialOrder.indexOf(a), initialOrder.indexOf(b));
         });
 
         Map<String, Object> out = new LinkedHashMap<>();
@@ -344,11 +316,13 @@ public class RollcallDataAssembler {
                 "name", firstNonBlank(str(contest.get("name")), contestName, "Contest"),
                 "subtitle", contestName == null ? "" : contestName,
                 // duration 是 "H:MM:SS" 字符串，转成分钟供内核计算
-                "duration", reltimeMinutes(str(contest.get("duration")))));
+                "duration", reltimeMinutes(str(contest.get("duration"))), "penaltyTime", penaltyTime));
         out.put("problems", problemOrder);
         out.put("teams", teamOut);
         out.put("initialOrder", initialOrder);
         out.put("results", results);
+        out.put("finalResults", finalResults);
+        out.put("finalOrder", finalOrder);
         out.put("pending", pending);
         out.put("firstToSolve", ftsOut);
 
@@ -383,7 +357,7 @@ public class RollcallDataAssembler {
     /** 队伍得分：{解题数, 总罚时}。罚时与 ICPC 一致：每题 time + 20×(attempts−1)。 */
     @SuppressWarnings("unchecked")
     private static long[] scoreOf(Map<String, Object> results, String teamId, List<String> problems) {
-        long solved = 0, penalty = 0;
+        long solved = 0, penalty = 0, lastSolve = -1;
         Map<String, Object> row = results.get(teamId) instanceof Map<?, ?> m
                 ? (Map<String, Object>) m : Map.of();
         for (String p : problems) {
@@ -395,10 +369,12 @@ public class RollcallDataAssembler {
             if ("SOLVED".equals(str(cell.get("status")))) {
                 solved++;
                 // cell.time 已是分钟（newCell 里换算过）
-                penalty += longOf(cell.get("time")) + 20L * (longOf(cell.get("attempts")) - 1);
+                penalty += cell.containsKey("penalty") ? longOf(cell.get("penalty"))
+                        : longOf(cell.get("time")) + 20L * (longOf(cell.get("attempts")) - 1);
+                lastSolve = Math.max(lastSolve, longOf(cell.get("time")));
             }
         }
-        return new long[]{ solved, penalty };
+        return new long[]{ solved, penalty, lastSolve };
     }
 
     private static String problemIdToLabel(String pid, Map<String, Map<String, Object>> problems) {
