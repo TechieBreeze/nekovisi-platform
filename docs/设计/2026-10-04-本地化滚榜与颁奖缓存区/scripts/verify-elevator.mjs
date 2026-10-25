@@ -120,8 +120,18 @@ if (step > 0) {
 }
 
 // ── 2. 连按：速度持续上升，无归零 ──
+// ★ 复位后不能直接从头连按：开头有 13 步是**原地揭晓**（榜尾那一行就在
+//   屏幕焦点位上，镜头不用动），scroll/scrollVel 全程为 0。实测第 14 步才
+//   开始上移。原版 reset() 之后直接按 10 次，10 次全落在静止区 → 采到
+//   「0.00 → 0.00 行/秒」，然后判「越滚越快」失败 —— 那是测试踩空，
+//   不是内核不提速。跟第 1 部分一样先走到真正会动的步，再开始连按。
 console.log('\n=== 连按 10 次（间隔 380ms）===')
 await reset()
+if (step > 0) {
+  for (let i = 0; i < step - 1; i++) { await page.keyboard.press('Space'); await page.waitForTimeout(120) }
+  await settle()
+}
+console.log(`  起点：第 ${step} 步（前面是原地揭晓区间，镜头不动）`)
 // 连续按 10 次，**每按之间只等 120ms**（比单步时长短 → 速度必须能连续继承，
 // 如果实现是"每次归零"这里会立刻暴露成锯齿）
 const burst = []
@@ -184,6 +194,11 @@ check('连点后镜头能平滑到位', conv > 0, conv > 0 ? `${conv}ms` : '6s �
 console.log('\n=== 连点次数 vs 峰值速度 ===')
 async function runBurst(n) {
   await reset()
+  // 同上：跳过开头那段原地揭晓，否则 peak 恒为 0，三档全是 0.00
+  if (step > 0) {
+    for (let i = 0; i < step - 1; i++) { await page.keyboard.press('Space'); await page.waitForTimeout(120) }
+    await settle()
+  }
   let peak = 0
   for (let k = 0; k < n; k++) {
     await page.keyboard.press('Space')
