@@ -729,18 +729,20 @@ export function mountResolverKernel(
     S.total = S.plan.length
     const f = playback.focus
     // Preview a pending problem only within the current focus team. Do not borrow the next team's focus.
-    const preview = f && (playback.phase === 'ready' || playback.lastEvent?.k === 'row')
+    const preview = f && (playback.phase === 'ready' || playback.lastEvent?.k === 'row'
+      || f.team !== playback.lastEvent?.team)
     const problem = preview ? D.problems.find(p => S.results[f.team][p]?.status === 'PENDING') ?? '' : f?.problem ?? ''
     const r = f && problem ? S.results[f.team]?.[problem] : null
     S.cur = f ? { team: f.team, problem, attempts: r?.attempts ?? 0, time: r?.time ?? 0 } : null
     S.ftsGiven = new Set(D.problems.filter(p => S.order.some(id => S.results[id]?.[p]?.fts)))
     S.awarded = new Set(playback.announced)
     S.queue.forEach(q => { q.done = playback.revealed.has(cellKey(q.team, q.problem)) })
+    // Transfer the highlight before scheduling row movement on the next frame.
+    D.teams.forEach(t => el[t.id].row.classList.toggle('focus', S.cur?.team === t.id))
     S.anims.forEach((a, id) => {
       const rank = S.order.indexOf(id)
       if (jump) a.jump(rank)
       else a.setTarget(rank)
-      el[id].row.classList.toggle('focus', S.cur?.team === id)
     })
     // Keep the completed row on screen until the next select. An award never retargets the camera.
     if (playback.phase !== 'award') {

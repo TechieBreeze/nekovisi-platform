@@ -79,19 +79,31 @@ describe('rollcall kernel business regressions', () => {
     expect(k.getState().complete).toBe(true)
   }
 
-  it('shows the revealed team during its climb, then hands off on the next step', () => {
+  it('switches the DOM focus before moving rows and keeps it on the displaced team', () => {
     const k = mount(climbingContest())
     k.advance(); settle()
+    const rising = document.querySelector('.row[data-team="Y"]') as HTMLElement
+    const displaced = document.querySelector('.row[data-team="X"]') as HTMLElement
+    const startY = rising.style.transform, startX = displaced.style.transform
     k.advance()
-    expect(k.getState().cur?.team).toBe('Y')
+    expect(k.getState().cur).toEqual({ team: 'X', problem: 'A' })
+    expect(rising.classList.contains('focus')).toBe(false)
+    expect(displaced.classList.contains('focus')).toBe(true)
+    expect(rising.style.transform).toBe(startY)
+    expect(displaced.style.transform).toBe(startX)
     expect(k.getState().phase).toBe('moving')
     expect(k.getDebug().order.map(t => t.id)).toEqual(['Y', 'X'])
     const camera = k.getDebug().scrollTarget
-    k.advance(); k.advance(); k.advance() // Queue one handoff, not three actions.
+    vi.advanceTimersByTime(40)
+    expect(rising.style.transform).not.toBe(startY)
+    expect(k.getState().cur?.team).toBe('X')
+    expect(displaced.classList.contains('focus')).toBe(true)
+    k.advance(); k.advance(); k.advance()
     settle()
     expect(k.getState().cur?.team).toBe('X')
     expect(k.getState().step).toBe(3)
     expect(k.getDebug().scrollTarget).toBe(camera)
+    expect(k.getDebug().revealed).toHaveLength(1)
   })
 
   it('has the same full results and announcements in manual and automatic playback', () => {

@@ -56,6 +56,12 @@ export class RollcallPlayback {
       this.results[e.team]![e.problem!] = { ...e.result! }
       this.revealed.add(cellKey(e.team, e.problem!))
       this.order = rankTeams(this.results, this.plan.model.data)
+      const occupant = this.order[e.row]!
+      if (occupant !== e.team) {
+        // Selection belongs to the processing row before any rank animation starts.
+        // lastEvent still identifies the revealed cell for its flash and replay.
+        this.focus = { team: occupant, problem: '' }
+      }
     }
     this.announcement = e.k === 'award' ? e.announcement! : null
     if (this.announcement) this.announced.add(this.announcement.id)
@@ -88,7 +94,8 @@ export class RollcallPlayback {
     const next = this.plan.events[this.cursor]
     if (revealed?.k === 'reveal' && next?.k === 'row' && next.row === revealed.row
         && next.team !== revealed.team) {
-      // A handoff is part of completing the climb, not a second manual action.
+      // Focus already transferred before the climb. Acknowledge its row event
+      // without another click or revealing the displaced team's next cell.
       this.cursor++
       this.apply(next)
       this.phase = 'ready'

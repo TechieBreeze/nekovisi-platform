@@ -40,11 +40,13 @@ describe('row planner and playback', () => {
     expect(events.findIndex(e => e.k === 'award')).toBeGreaterThan(lastReveal)
   })
 
-  it('preserves reveal focus until settled and queues at most one early click', () => {
+  it('hands focus off before the climb and ignores repeated clicks during the handoff', () => {
     const p = new RollcallPlayback(buildRollcallPlan(contest()))
     p.advance(); p.settle() // row Y
     p.advance() // Y.A climbs
-    expect(p.focus?.team).toBe('Y')
+    expect(p.focus?.team).toBe('X')
+    expect(p.lastEvent?.team).toBe('Y') // Reveal identity stays separate from selection.
+    expect(p.phase).toBe('moving')
     expect(p.currentRow).toBe(1)
     const cursor = p.cursor
     p.advance(); p.advance(); p.advance()
@@ -53,15 +55,47 @@ describe('row planner and playback', () => {
     expect(p.focus?.team).toBe('X')
     expect(p.lastEvent?.k).toBe('row')
     expect(p.currentRow).toBe(1)
+    expect(p.revealed.size).toBe(1)
   })
 
-  it('hands focus to the original-row occupant as soon as the climb settles without another click', () => {
+  it('retains the displaced team focus throughout the climb without another click', () => {
     const p = new RollcallPlayback(buildRollcallPlan(contest()))
     p.advance(); p.settle(); p.advance()
-    expect(p.focus?.team).toBe('Y')
+    expect(p.focus?.team).toBe('X')
     p.settle()
     expect(p.focus?.team).toBe('X')
     expect(p.currentRow).toBe(1)
+    expect(p.revealed.size).toBe(1)
+  })
+
+  it('hands off to the original-row occupant when jumping multiple ranks and on replay', () => {
+    const d = contest()
+    d.teams.push({ id: 'Z', name: 'Z', label: 'Z', org: '', members: [] })
+    d.initialOrder.push('Z')
+    d.results.Z = { A: { status: 'PENDING', attempts: 1, time: 280, fts: false }, B: null }
+    d.pending.push({ team: 'Z', problem: 'A', attempts: 1, time: 280, solved: true })
+    const p = new RollcallPlayback(buildRollcallPlan(d))
+    p.advance(); p.settle(); p.advance()
+    expect(p.order).toEqual(['Z', 'X', 'Y'])
+    expect(p.focus?.team).toBe('Y')
+    expect(p.currentRow).toBe(2)
+    p.reverse(); p.settle()
+    expect(p.focus?.team).toBe('Z')
+    expect(p.revealed.size).toBe(0)
+    p.advance()
+    expect(p.focus?.team).toBe('Y')
+    expect(p.revealed.size).toBe(1)
+  })
+
+  it('keeps focus on the revealed team when the rank does not change', () => {
+    const d = contest()
+    d.pending.find(s => s.team === 'Y' && s.problem === 'A')!.solved = false
+    const p = new RollcallPlayback(buildRollcallPlan(d))
+    p.advance(); p.settle(); p.advance()
+    expect(p.order).toEqual(['X', 'Y'])
+    expect(p.focus).toEqual({ team: 'Y', problem: 'A' })
+    p.settle()
+    expect(p.focus?.team).toBe('Y')
     expect(p.revealed.size).toBe(1)
   })
 
