@@ -175,9 +175,9 @@ async function handleGenerate() {
     const result = await generateAccounts(props.contestId, parseInt(passwordLength.value) || 10)
     generateOpen.value = false
     if (result.generated_count > 0) {
-      toast.success(`成功生成 ${result.generated_count} 组账号（正赛+热身赛）`)
+      toast.success(`成功生成 ${result.generated_count} 个账号`)
     } else {
-      toast.info('没有需要生成账号的选手（所有已分配座位的选手都已有账号）')
+      toast.info('没有需要生成账号的选手（现有报名记录均已生成账号）')
     }
     result.errors.forEach((err) => toast.error(err))
     await loadAccounts()
@@ -212,24 +212,23 @@ async function handleVerify() {
   try {
     const result = await verifyPush(props.contestId, 'all')
     verifyResult.value = result
-    if (result.issues.length > 0 || (result.orphans?.length ?? 0) > 0) {
-      try {
-        const fix = await fixPush(props.contestId, 'all')
-        const msgs: string[] = []
-        if (fix.fixed > 0) msgs.push(`重置 ${fix.fixed} 条不一致账号`)
-        if (fix.deleted_orphans > 0) msgs.push(`清理 ${fix.deleted_orphans} 条孤儿数据`)
-        if (msgs.length > 0) toast.success(`${msgs.join('，')}，可重新推送`)
-        await loadAccounts()
-      } catch {
-        /* 修复失败不影响结果展示 */
-      }
-    }
     verifyOpen.value = true
   } catch (err) {
     toast.error(`校验失败：${(err as Error).message}`)
   } finally {
     verifying.value = false
   }
+}
+
+async function handleRepair() {
+  if (isPushRunning.value) return
+  try {
+    const result = await fixPush(props.contestId, 'all')
+    toast.success(`已标记 ${result.fixed} 个账号待同步，保留原账号与提交记录`)
+    verifyOpen.value = false
+    await loadAccounts()
+    await handlePush()
+  } catch (err) { toast.error(`修复失败：${(err as Error).message}`) }
 }
 
 // ── 账号表列 ──
@@ -264,6 +263,8 @@ const accountColumns: DataColumn<ContestAccount>[] = [
     cell: (a) =>
       h('div', { class: 'space-y-0.5' }, [
         h(StatusBadge, { status: a.push_status }),
+        a.push_status === 'pending' && a.pushed_at
+          ? h('p', { class: 'text-xs text-muted-foreground' }, '信息待更新') : null,
         a.push_status === 'failed' && a.push_error
           ? h('p', { class: 'max-w-48 truncate text-xs text-destructive', title: a.push_error }, a.push_error)
           : null,
@@ -353,7 +354,7 @@ const accountColumns: DataColumn<ContestAccount>[] = [
         <template #empty>
           <EmptyState
             title="暂无账号"
-            description="请先分配座位，然后点击「生成账号」；配置 OJ 后点击「推送到 OJ」同步到 DOMjudge。"
+            description="导入报名后即可生成账号，也可先排座再生成；配置 OJ 后点击「推送到 OJ」。"
           />
         </template>
       </DataTable>
@@ -371,7 +372,7 @@ const accountColumns: DataColumn<ContestAccount>[] = [
             <Input id="pwd-len-dialog" v-model="passwordLength" type="number" min="6" max="20" />
           </div>
           <p class="text-xs text-muted-foreground">
-            将同时生成正赛账号（随机密码）和热身赛账号（密码=用户名）两套。
+            仅补齐缺失账号，已有账号和密码保持不变。准备期配置热身赛后会补齐热身赛账号；赛中新增只生成正赛账号。
           </p>
         </div>
         <DialogFooter>
@@ -418,7 +419,7 @@ const accountColumns: DataColumn<ContestAccount>[] = [
 
           <div v-if="verifyResult.orphans && verifyResult.orphans.length > 0" class="space-y-2">
             <p class="text-sm font-medium text-warning">孤儿数据（{{ verifyResult.orphans.length }} 条）：</p>
-            <p class="text-xs text-muted-foreground">DOMjudge 上存在但本地无记录，修复时将直接删除。</p>
+            <p class="text-xs text-muted-foreground">这些资源需要核对，可能属于其他比赛。修复账号同步不会删除它们。</p>
             <div class="max-h-32 divide-y overflow-y-auto rounded-md border border-warning/30 bg-warning-muted/50">
               <div v-for="(item, idx) in verifyResult.orphans" :key="idx" class="px-3 py-1.5 text-sm text-warning">
                 {{ item.username }} — {{ item.display_name }}
@@ -427,10 +428,11 @@ const accountColumns: DataColumn<ContestAccount>[] = [
           </div>
 
           <p class="text-xs text-muted-foreground">
-            不一致的账号已重置为待推送，孤儿数据已清理。重新推送即可修复。
+            校验不会修改远端数据。「重新同步」会原地更新本场账号，保留密码、身份和提交记录。
           </p>
         </div>
         <DialogFooter>
+          <Button v-if="verifyResult && verifyResult.issues.length > 0" :disabled="isPushRunning || !canPush" @click="handleRepair">重新同步</Button>
           <Button variant="outline" @click="verifyOpen = false">关闭</Button>
         </DialogFooter>
       </DialogContent>

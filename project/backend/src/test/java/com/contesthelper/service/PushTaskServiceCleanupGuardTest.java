@@ -56,7 +56,7 @@ class PushTaskServiceCleanupGuardTest {
         // getTransaction/commit/rollback，模拟一个"什么都不做"的最简实现
         when(txManager.getTransaction(any())).thenReturn(new SimpleTransactionStatus());
         service = new PushTaskService(contestPushService, contests, contestAccounts,
-                formGuard, txManager);
+                formGuard, txManager, mock(ContestArchiveService.class));
     }
 
     private Contest contest(long id, Long formId, String status) {

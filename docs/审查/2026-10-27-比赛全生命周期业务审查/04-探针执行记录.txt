@@ -1,0 +1,28 @@
+Mockito is currently self-attaching to enable the inline-mock-maker. This will no longer work in future releases of the JDK. Please add Mockito as an agent to your build what is described in Mockito's documentation: https://javadoc.io/doc/org.mockito/mockito-core/latest/org/mockito/Mockito.html#0.3
+WARNING: A Java agent has been loaded dynamically (C:\Users\Lenovo\.m2\repository\net\bytebuddy\byte-buddy-agent\1.15.11\byte-buddy-agent-1.15.11.jar)
+WARNING: If a serviceability tool is in use, please run with -XX:+EnableDynamicAgentLoading to hide this warning
+WARNING: If a serviceability tool is not in use, please run with -Djdk.instrument.traceUsage for more information
+WARNING: Dynamic loading of agents will be disallowed by default in a future release
+Java HotSpot(TM) 64-Bit Server VM warning: Sharing is only supported for boot loader classes because bootstrap classpath has been appended
+CONFIRMED 1: all-invalid replacement import still deletes the old registrations, seats and contest accounts
+CONFIRMED 2: record PATCH accepts an empty required name and does not refresh derived contest account names
+CONFIRMED 3: a mixed room assigns a competitor to a placeholder seat with seat_no=null
+CONFIRMED 4: force reassign clears only pending account links; pushed/failed non-null links cannot enter relinking query
+CONFIRMED 5: removing all contest rooms never checks or cleans group mappings, assignments or account links
+CONFIRMED 6: repeat sync sends freeze at start+1h for a 5h contest whose freeze duration is 1h (expected start+4h)
+CONFIRMED 7: Web time formatting relabels UTC 01:00 as Shanghai 01:00 without converting to 09:00
+CONFIRMED 8: a not-started contest is marked finalized/user_confirmed_snapshot without checking time or asking for confirmation
+CONFIRMED 9: production renderEventFeed overload emits no groups/team group_ids; grouped rollcall awards no medal to solved team
+CONFIRMED 10: same medal counts 1/2/3 award 3 people globally versus 6 in grouped mode
+CONFIRMED 11: group medal quotas 0/0/0 still award one gold, silver and bronze
+CONFIRMED 12: cleanup prefix C attempts to delete unrelated C2School organization
+CONFIRMED 13: failed Web delete results count as two successes and erase OJ IDs/tracking
+08:35:52.997 [contest-cleanup-1] INFO com.contesthelper.service.PushTaskService -- [Contest] 归档完成并冻结报名表 contestId=1 formId=10
+CONFIRMED 14: cleanup failed=1 still archives contest and freezes its registration form
+08:35:53.008 [contest-cleanup-1] INFO com.contesthelper.service.PushTaskService -- [Contest] 归档完成并冻结报名表 contestId=1 formId=10
+CONFIRMED 15: operator cancellation archiving->finished does not stop worker; worker overwrites status back to archived
+CONFIRMED 16: OPERATOR can pass AdminOnlyFilter for DELETE /api/rollcall/slots/1
+CONFIRMED 17: scoreboard ignores matching team_id=C001 and looks up display/name, losing linked registration data
+CONFIRMED 18: print export mixes contest/warmup accounts as two rows at coordinate A1 and never exposes assigned seat_no=42
+CONFIRMED 19: legacy PUT room/seats deletes seats without the active-assignment guard used by DELETE and SeatService
+TOTAL_CONFIRMED=19

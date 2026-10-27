@@ -127,7 +127,9 @@ public class AccountAssembler {
             ? seatMap.get(sa.getSeatId()) : null;
         Room room = seat != null ? roomMap.get(seat.getRoomId()) : null;
 
-        m.put("seat_label", seat != null ? seat.getLabel() : null);
+        m.put("seat_label", seat != null ? (seat.getSeatNo() != null ? seat.getSeatNo().toString() : seat.getLabel()) : null);
+        m.put("seat_no", seat != null ? seat.getSeatNo() : null);
+        m.put("seat_coordinate", seat != null ? seat.getLabel() : null);
         m.put("room_name", room != null ? room.getName() : null);
 
         Map<String, Object> regData = new LinkedHashMap<>();

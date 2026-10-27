@@ -32,12 +32,12 @@ class ContestAccountServiceTest {
 
     private ContestAccountService newService() {
         return new ContestAccountService(
-            contests, forms, registrations, seatAssignments, contestAccounts);
+            contests, forms, registrations, seatAssignments, contestAccounts, mock(PushTaskService.class));
     }
 
     @Test
     void generateContestAccountsContestNotFoundThrows404() {
-        when(contests.findById(99L)).thenReturn(Optional.empty());
+        when(contests.findLockedById(99L)).thenReturn(Optional.empty());
         ContestAccountService svc = newService();
         ApiException ex = assertThrows(ApiException.class,
             () -> svc.generateContestAccounts(99L));
@@ -50,7 +50,7 @@ class ContestAccountServiceTest {
         Contest c = new Contest();
         c.setId(1L);
         c.setFormId(7L);
-        when(contests.findById(1L)).thenReturn(Optional.of(c));
+        when(contests.findLockedById(1L)).thenReturn(Optional.of(c));
         when(forms.findById(7L)).thenReturn(Optional.empty());
 
         ContestAccountService svc = newService();

@@ -74,13 +74,17 @@ public class ContestExportService {
      * @return [{"room_name": "机房A", "room_id": 1, "assignments": [...]}, ...]
      */
     public List<Map<String, Object>> getAssignmentsGroupedByRoom(Long contestId, List<Long> roomIds) {
+        return getAssignmentsGroupedByRoom(contestId, roomIds, "contest");
+    }
+
+    public List<Map<String, Object>> getAssignmentsGroupedByRoom(Long contestId, List<Long> roomIds, String accountType) {
         Contest contest = contests.findById(contestId).orElse(null);
         if (contest == null) {
             return List.of();
         }
 
         // 获取所有账号（含座位和报名信息）
-        List<ContestAccount> accounts = contestAccounts.findByContestIdOrderByIdAsc(contestId);
+        List<ContestAccount> accounts = contestAccounts.findByContestIdOrderByIdAsc(contestId).stream().filter(a -> accountType.equals(a.getAccountType())).toList();
 
         RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
         List<Map<String, Object>> formFields = castFieldList(form == null ? null : form.getFields());
@@ -147,7 +151,7 @@ public class ContestExportService {
             if (assignment != null && assignment.getSeatId() != null) {
                 Seat seat = seatMap.get(assignment.getSeatId());
                 if (seat != null) {
-                    seatLabel = seat.getLabel();
+                    seatLabel = seat.getSeatNo() == null ? seat.getLabel() : seat.getSeatNo().toString();
                     Room room = roomMapById.get(seat.getRoomId());
                     if (room != null) {
                         roomId = room.getId();
@@ -178,6 +182,7 @@ public class ContestExportService {
 
             Map<String, Object> entry = new LinkedHashMap<>();
             entry.put("seat_label", seatLabel);
+            entry.put("account_type", acc.getAccountType());
             entry.put("username", acc.getUsername());
             entry.put("password", acc.getPassword());
             entry.put("registration_data", labeledData);
@@ -218,7 +223,11 @@ public class ContestExportService {
      * @return Excel 文件的 bytes
      */
     public byte[] exportPrintTableExcel(Long contestId, List<String> fields, List<Long> roomIds) {
-        List<Map<String, Object>> roomGroups = getAssignmentsGroupedByRoom(contestId, roomIds);
+        return exportPrintTableExcel(contestId, fields, roomIds, "contest");
+    }
+
+    public byte[] exportPrintTableExcel(Long contestId, List<String> fields, List<Long> roomIds, String accountType) {
+        List<Map<String, Object>> roomGroups = getAssignmentsGroupedByRoom(contestId, roomIds, accountType);
 
         try (XSSFWorkbook wb = new XSSFWorkbook()) {
             // 注意：POI 5.x 的 XSSFWorkbook() 默认不含 sheet，直接 createSheet 即可
@@ -253,7 +262,7 @@ public class ContestExportService {
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> assignments =
                         (List<Map<String, Object>>) roomGroup.get("assignments");
-                assignments.sort(Comparator.comparing(a -> String.valueOf(a.get("seat_label"))));
+                assignments.sort(Comparator.comparingLong(a -> numericSeatLabel(a.get("seat_label"))));
 
                 int rowIdx = 1;
                 for (Map<String, Object> assignment : assignments) {
@@ -336,10 +345,14 @@ public class ContestExportService {
      * @return PDF 文件的 bytes
      */
     public byte[] exportPrintTablePdf(Long contestId, List<String> fields, List<Long> roomIds) {
+        return exportPrintTablePdf(contestId, fields, roomIds, "contest");
+    }
+
+    public byte[] exportPrintTablePdf(Long contestId, List<String> fields, List<Long> roomIds, String accountType) {
         Contest contest = contests.findById(contestId).orElse(null);
         String contestName = contest == null ? "比赛" : contest.getName();
 
-        List<Map<String, Object>> roomGroups = getAssignmentsGroupedByRoom(contestId, roomIds);
+        List<Map<String, Object>> roomGroups = getAssignmentsGroupedByRoom(contestId, roomIds, accountType);
 
         ByteArrayOutputStream out = new ByteArrayOutputStream();
         Document doc = new Document(PageSize.A4.rotate(), 36, 36, 36, 36); // 横向 A4
@@ -380,7 +393,7 @@ public class ContestExportService {
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> assignments =
                         (List<Map<String, Object>>) roomGroup.get("assignments");
-                assignments.sort(Comparator.comparing(a -> String.valueOf(a.get("seat_label"))));
+                assignments.sort(Comparator.comparingLong(a -> numericSeatLabel(a.get("seat_label"))));
 
                 for (Map<String, Object> assignment : assignments) {
                     PdfPTable rowTable = new PdfPTable(headers.size());
@@ -489,4 +502,10 @@ public class ContestExportService {
         }
         return out;
     }
+
+    private static long numericSeatLabel(Object value) {
+        try { return Long.parseLong(String.valueOf(value)); }
+        catch (NumberFormatException e) { return Long.MAX_VALUE; }
+    }
+
 }

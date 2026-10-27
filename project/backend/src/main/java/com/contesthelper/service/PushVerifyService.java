@@ -194,6 +194,7 @@ public class PushVerifyService {
             if (team == null) {
                 problems.add("team 不存在于 DOMjudge");
             } else {
+                if (!java.util.Objects.equals(account.getDisplayName(), team.get("name"))) problems.add("team 展示名称不一致");
                 // 检查 group 和 org 归属
                 if (account.getRegistrationId() != null) {
                     Registration reg = registrationRepository.findById(account.getRegistrationId()).orElse(null);
@@ -243,8 +244,16 @@ public class PushVerifyService {
             }
 
             // 检查 user 是否存在
-            if (!djUsers.containsKey(username2)) {
+            Map<String, Object> remoteUser = djUsers.get(username2);
+            if (remoteUser == null) {
                 problems.add("user 不存在于 DOMjudge");
+            } else {
+                if (!java.util.Objects.equals(account.getDisplayName(), remoteUser.get("name"))) problems.add("user 展示名称不一致");
+                Object bound = remoteUser.get("team_id");
+                if (bound == null || (!String.valueOf(bound).equals(username2)
+                        && (team == null || !String.valueOf(bound).equals(String.valueOf(team.get("teamid")))))) {
+                    problems.add("user 绑定的队伍不一致，需要人工核对");
+                }
             }
 
             if (!problems.isEmpty()) {
@@ -272,7 +281,7 @@ public class PushVerifyService {
                 Map<String, Object> o = new LinkedHashMap<>();
                 o.put("username", teamId);
                 o.put("display_name", String.valueOf(e.getValue().getOrDefault("name", "")));
-                o.put("issue", "孤儿 team：DOMjudge 上存在但本地无记录");
+                o.put("issue", "待核对 team：远端同前缀，但本地无记录；不会自动删除");
                 o.put("detail", "orphan_team");
                 orphans.add(o);
             }
@@ -285,7 +294,7 @@ public class PushVerifyService {
                 Map<String, Object> o = new LinkedHashMap<>();
                 o.put("username", orgId);
                 o.put("display_name", "Organization: " + orgId);
-                o.put("issue", "孤儿 organization：DOMjudge 上存在但本地不需要");
+                o.put("issue", "共享 organization：本地当前未使用，保留远端资源");
                 o.put("detail", "orphan_org");
                 orphans.add(o);
             }

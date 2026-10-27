@@ -16,7 +16,8 @@ import java.util.*;
 @Entity
 @Table(name = "contest_accounts"
 , uniqueConstraints = {
-        @UniqueConstraint(name = "uq_contest_id_username_account_type", columnNames = {"contest_id", "username", "account_type"})
+        @UniqueConstraint(name = "uq_contest_id_username_account_type", columnNames = {"contest_id", "username", "account_type"}),
+        @UniqueConstraint(name = "uq_contest_registration_account_type", columnNames = {"contest_id", "registration_id", "account_type"})
     }
 )
 public class ContestAccount {

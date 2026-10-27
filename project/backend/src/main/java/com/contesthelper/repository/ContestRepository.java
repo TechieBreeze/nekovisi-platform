@@ -14,6 +14,11 @@ import java.util.Optional;
 
 @Repository
 public interface ContestRepository extends JpaRepository<Contest, Long> {
+    List<Contest> findByStatus(String status);
+
+    @org.springframework.data.jpa.repository.Lock(jakarta.persistence.LockModeType.PESSIMISTIC_WRITE)
+    @Query("select c from Contest c where c.id = :id")
+    Optional<Contest> findLockedById(@Param("id") Long id);
     List<Contest> findByFormId(Long formId);
 
     /**

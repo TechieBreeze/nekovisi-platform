@@ -14,8 +14,9 @@ import java.util.*;
 @AllArgsConstructor
 @Builder
 @Entity
-@Table(name = "contests"
-)
+@Table(name = "contests", uniqueConstraints = {
+        @UniqueConstraint(name = "uq_contest_oj_prefix", columnNames = {"oj_config_id", "prefix"})
+})
 public class Contest {
 
     @Id

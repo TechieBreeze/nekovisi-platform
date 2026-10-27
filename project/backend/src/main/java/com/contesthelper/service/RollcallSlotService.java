@@ -80,6 +80,10 @@ public class RollcallSlotService {
         return slotDir(slot).resolve("slot-" + slot).resolve(DATA_FILE);
     }
 
+    private Path snapshotPath(int slot) {
+        return slotDir(slot).resolve("slot-" + slot).resolve("snapshot.json");
+    }
+
     private Path metaPath(int slot) {
         return slotDir(slot).resolve("slot-" + slot).resolve(META_FILE);
     }
@@ -93,7 +97,7 @@ public class RollcallSlotService {
     // ==================== 读 ====================
 
     /** 列出全部 4 个槽位（含未占用的空槽）。 */
-    public List<SlotMeta> listSlots() {
+    public synchronized List<SlotMeta> listSlots() {
         List<SlotMeta> out = new ArrayList<>(SLOT_COUNT);
         for (int i = 1; i <= SLOT_COUNT; i++) {
             out.add(readMeta(i));
@@ -101,8 +105,9 @@ public class RollcallSlotService {
         return out;
     }
 
-    public SlotMeta readMeta(int slot) {
+    public synchronized SlotMeta readMeta(int slot) {
         validateSlot(slot);
+        if (Files.exists(snapshotPath(slot))) return readSlot(slot).meta();
         Path p = metaPath(slot);
         if (!Files.exists(p)) {
             return SlotMeta.empty(slot);
@@ -114,9 +119,19 @@ public class RollcallSlotService {
         }
     }
 
-    /** 读槽位数据。空槽返回 404；元数据与数据不一致（半截写入）也返回 404。 */
-    public SlotContent readSlot(int slot) {
+    /** Read an atomic snapshot, falling back to legacy data.json/meta.json for existing slots. */
+    public synchronized SlotContent readSlot(int slot) {
         validateSlot(slot);
+        Path snapshot = snapshotPath(slot);
+        if (Files.exists(snapshot)) {
+            try {
+                SlotContent content = mapper.readValue(Files.readString(snapshot, StandardCharsets.UTF_8), SlotContent.class);
+                if (content.meta() == null || !content.meta().occupied() || content.meta().slot() != slot || content.data() == null) {
+                    throw new IOException("槽位元数据与内容不一致");
+                }
+                return content;
+            } catch (IOException e) { throw new IllegalStateException("槽位 " + slot + " 损坏，请重新生成", e); }
+        }
         Path dp = dataPath(slot);
         if (!Files.exists(dp)) {
             throw ApiException.notFound("槽位 " + slot + " 是空的");
@@ -139,7 +154,7 @@ public class RollcallSlotService {
      *                  误覆盖会丢掉刚存好的快照，必须显式确认。
      * @throws ApiException 槽位已占用且未指定 overwrite（409）
      */
-    public SlotMeta writeSlot(int slot, Long contestId, String contestName,
+    public synchronized SlotMeta writeSlot(int slot, Long contestId, String contestName,
                               Map<String, Object> data, boolean overwrite,
                               boolean freezeEnabled, int pendingCount) {
         validateSlot(slot);
@@ -169,12 +184,9 @@ public class RollcallSlotService {
             throw new RuntimeException("创建槽位目录失败: " + dir, e);
         }
         try {
-            String dataJson = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(data);
-            String metaJson = mapper.writerWithDefaultPrettyPrinter().writeValueAsString(meta);
-            // 先写数据再写 meta：meta 是「这个槽位有效」的标记，
-            // 反过来的话崩在中途会留下一个声称有数据、实际是空的槽位。
-            atomicWrite(dataPath(slot), dataJson);
-            atomicWrite(metaPath(slot), metaJson);
+            // One generation is one file, so a crash cannot combine new data with old metadata.
+            String snapshotJson = mapper.writeValueAsString(new SlotContent(meta, data));
+            atomicWrite(snapshotPath(slot), snapshotJson);
         } catch (com.fasterxml.jackson.core.JsonProcessingException e) {
             throw new RuntimeException("序列化槽位数据失败", e);
         }
@@ -182,7 +194,7 @@ public class RollcallSlotService {
     }
 
     /** 清空一个槽位。 */
-    public void clearSlot(int slot) {
+    public synchronized void clearSlot(int slot) {
         validateSlot(slot);
         Path dir = slotDir(slot).resolve("slot-" + slot);
         try {
@@ -191,9 +203,7 @@ public class RollcallSlotService {
                     s.forEach(f -> {
                         try {
                             Files.deleteIfExists(f);
-                        } catch (IOException ignored) {
-                            // 单个文件删不掉不影响清空语义
-                        }
+                        } catch (IOException e) { throw new java.io.UncheckedIOException(e); }
                     });
                 }
             }
@@ -205,7 +215,9 @@ public class RollcallSlotService {
     // ==================== 工具 ====================
 
     private void atomicWrite(Path target, String content) {
-        Path tmp = target.resolveSibling(target.getFileName() + ".tmp");
+        Path tmp;
+        try { tmp = Files.createTempFile(target.getParent(), "slot-", ".tmp"); }
+        catch (IOException e) { throw new IllegalStateException("无法创建槽位临时文件", e); }
         try {
             Files.writeString(tmp, content, StandardCharsets.UTF_8);
             try {

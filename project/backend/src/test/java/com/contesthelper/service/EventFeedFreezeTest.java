@@ -170,8 +170,7 @@ class EventFeedFreezeTest {
         Map<String, Object> state = invokeBuildStateData("5:00:00", "2:00:00", false, null);
         assertNotNull(state.get("frozen"), "有冻结期时 state.frozen 必须存在");
         assertNotNull(state.get("ended"));
-        assertNotNull(state.get("finalized"),
-                "finalized 必须保留（Resolver 要求完整快照；缺 judgement 才是被拒的原因）");
+        assertNull(state.get("finalized"), "本地结束时间不能冒充 OJ 审定");
         // 5h 赛 + 2h 冻结 → 冻结点 = ended − 2h
         String ended = (String) state.get("ended");
         String frozen = (String) state.get("frozen");
@@ -185,7 +184,7 @@ class EventFeedFreezeTest {
     void stateFrozen_isNull_withoutFreeze() throws Exception {
         Map<String, Object> state = invokeBuildStateData("5:00:00", null, false, null);
         assertNull(state.get("frozen"), "无冻结期时 frozen 应为 null");
-        assertNotNull(state.get("finalized"));
+        assertNull(state.get("finalized"));
     }
 
     // ==================== fixtures ====================
@@ -205,7 +204,7 @@ class EventFeedFreezeTest {
         c.setDuration(duration);
         c.setFreezeDuration(freeze);
         c.setPenaltyTime(20);
-        c.setStartTime("2026-12-15T09:00:00+08:00");
+        c.setStartTime("2020-01-01T09:00:00+08:00");
         c.setCreatedAt(LocalDateTime.now());
         c.setUpdatedAt(LocalDateTime.now());
         return c;

@@ -211,7 +211,8 @@ public class ScoreboardService {
             // 尝试通过 username 关联报名数据
             // 适配器返回的 team display_name 可能就是 username
             String username = teamInfo != null ? teamInfo.displayName() : "";
-            Map<String, Object> regData = regMap.getOrDefault(username, Map.of());
+            Map<String, Object> regData = regMap.getOrDefault(teamId, Map.of());
+            if (regData.isEmpty()) regData = regMap.getOrDefault(username, Map.of());
             if (regData.isEmpty() && teamInfo != null) {
                 regData = regMap.getOrDefault(teamInfo.name(), Map.of());
             }
@@ -248,9 +249,9 @@ public class ScoreboardService {
      *
      * medal_config:
      *   mode: "percent" | "count"
-     *   gold: 10 (前10%或前10人)
-     *   silver: 20 (前20%或前20人，累计)
-     *   bronze: 30 (前30%或前30人，累计)
+     *   gold: 10 (独立10%或10人)
+     *   silver: 20 (独立20%或20人)
+     *   bronze: 30 (独立30%或30人)
      *   groups: (可选) 分组配置，各组独立计算奖牌
      *       {"组名": {"gold": %, "gold_max": N, "silver": %, "silver_max": N, "bronze": %, "bronze_max": N}}
      *
@@ -258,196 +259,14 @@ public class ScoreboardService {
      */
     public List<Map<String, Object>> calculateMedals(List<Map<String, Object>> rows,
                                                      Map<String, Object> medalConfig) {
-        if (medalConfig == null || medalConfig.isEmpty()) {
-            medalConfig = defaultMedalConfig();
-        }
-
-        // 如果有 groups 配置，使用分组颁奖逻辑
-        Object groups = medalConfig.get("groups");
-        if (groups instanceof Map<?, ?> gm && !gm.isEmpty()) {
-            return calculateGroupMedals(rows, medalConfig);
-        }
-
-        String mode = String.valueOf(medalConfig.getOrDefault("mode", "percent"));
-        int goldVal = toInt(medalConfig.get("gold"), 10);
-        int silverVal = toInt(medalConfig.get("silver"), 20);
-        int bronzeVal = toInt(medalConfig.get("bronze"), 30);
-
-        // 只计算有解题的队伍
-        int total = 0;
-        for (Map<String, Object> r : rows) {
-            if (toInt(r.get("num_solved"), 0) > 0) {
-                total++;
-            }
-        }
-
-        int goldCount;
-        int silverCount;
-        int bronzeCount;
-        if ("percent".equals(mode)) {
-            goldCount = Math.max(1, (int) Math.ceil(total * goldVal / 100.0));
-            silverCount = Math.max(goldCount, (int) Math.ceil(total * silverVal / 100.0));
-            bronzeCount = Math.max(silverCount, (int) Math.ceil(total * bronzeVal / 100.0));
-        } else {
-            goldCount = Math.min(goldVal, total);
-            silverCount = Math.min(silverVal, total);
-            bronzeCount = Math.min(bronzeVal, total);
-        }
-
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (Map<String, Object> r : rows) {
-            Map<String, Object> rowCopy = new LinkedHashMap<>(r);
-            int rank = toInt(r.get("rank"), 0);
-            if (rank <= 0 || toInt(r.get("num_solved"), 0) == 0) {
-                rowCopy.put("medal", null);
-            } else if (rank <= goldCount) {
-                rowCopy.put("medal", "gold");
-            } else if (rank <= silverCount) {
-                rowCopy.put("medal", "silver");
-            } else if (rank <= bronzeCount) {
-                rowCopy.put("medal", "bronze");
-            } else {
-                rowCopy.put("medal", null);
-            }
-            result.add(rowCopy);
-        }
-        return result;
+        return MedalPolicy.calculate(rows, medalConfig);
     }
 
-    /**
-     * 分组颁奖计算。各组独立计算金银铜 — 对应 calculate_group_medals。
-     *
-     * 每行需要有 group 字段标识组别。没有 group 的行不参与分组颁奖（medal=null）。
-     * 组内按 rank 排序后独立分配奖牌。
-     *
-     * @param rows        榜单行数据，每行应有 group, rank, num_solved 等字段
-     * @param medalConfig 包含 groups 字段的奖牌配置
-     * @return rows 的副本，每行增加 "medal" 字段
-     */
-    @SuppressWarnings("unchecked")
     public List<Map<String, Object>> calculateGroupMedals(List<Map<String, Object>> rows,
                                                           Map<String, Object> medalConfig) {
-        Map<String, Object> groupsConfig = medalConfig.get("groups") instanceof Map<?, ?> m
-                ? (Map<String, Object>) m : Map.of();
-        String mode = String.valueOf(medalConfig.getOrDefault("mode", "percent"));
-
-        // 按组别分桶（记录行索引，避免 dict 等值匹配歧义）
-        Map<String, List<Integer>> groupBuckets = new LinkedHashMap<>();
-        for (int i = 0; i < rows.size(); i++) {
-            Object groupName = rows.get(i).get("group");
-            if (groupName != null && !String.valueOf(groupName).isEmpty()
-                    && groupsConfig.containsKey(String.valueOf(groupName))) {
-                groupBuckets.computeIfAbsent(String.valueOf(groupName), k -> new ArrayList<>()).add(i);
-            }
-        }
-
-        // 记录每行的奖牌结果（行索引 -> medal）
-        Map<Integer, String> medalMap = new HashMap<>();
-
-        for (Map.Entry<String, List<Integer>> entry : groupBuckets.entrySet()) {
-            String groupName = entry.getKey();
-            List<Integer> groupRows = entry.getValue();
-            Map<String, Object> gc = groupsConfig.get(groupName) instanceof Map<?, ?> m
-                    ? (Map<String, Object>) m : Map.of();
-
-            // 组内有解题的队伍
-            int total = 0;
-            for (int idx : groupRows) {
-                if (toInt(rows.get(idx).get("num_solved"), 0) > 0) {
-                    total++;
-                }
-            }
-
-            if (total == 0) {
-                // 该组无人解题，全部无奖牌
-                for (int idx : groupRows) {
-                    medalMap.put(idx, null);
-                }
-                continue;
-            }
-
-            // 计算各奖牌人数
-            int goldPct = toInt(gc.get("gold"), toInt(medalConfig.get("gold"), 10));
-            int silverPct = toInt(gc.get("silver"), toInt(medalConfig.get("silver"), 20));
-            int bronzePct = toInt(gc.get("bronze"), toInt(medalConfig.get("bronze"), 30));
-            int goldMax = toInt(gc.get("gold_max"), 0);
-            int silverMax = toInt(gc.get("silver_max"), 0);
-            int bronzeMax = toInt(gc.get("bronze_max"), 0);
-
-            int goldCount;
-            int silverCount;
-            int bronzeCount;
-            if ("percent".equals(mode)) {
-                goldCount = Math.max(1, (int) Math.ceil(total * goldPct / 100.0));
-                silverCount = Math.max(1, (int) Math.ceil(total * silverPct / 100.0));
-                bronzeCount = Math.max(1, (int) Math.ceil(total * bronzePct / 100.0));
-            } else {
-                goldCount = Math.min(goldPct, total);
-                silverCount = Math.min(silverPct, total);
-                bronzeCount = Math.min(bronzePct, total);
-            }
-
-            // 应用上限
-            if (goldMax > 0) {
-                goldCount = Math.min(goldCount, goldMax);
-            }
-            if (silverMax > 0) {
-                silverCount = Math.min(silverCount, silverMax);
-            }
-            if (bronzeMax > 0) {
-                bronzeCount = Math.min(bronzeCount, bronzeMax);
-            }
-
-            // 确保至少 1 人（基数 > 0 时）
-            goldCount = Math.max(1, goldCount);
-            silverCount = Math.max(1, silverCount);
-            bronzeCount = Math.max(1, bronzeCount);
-
-            // 累计阈值：银牌截止 = 金牌数 + 银牌数，铜牌截止 = 金 + 银 + 铜
-            int silverThreshold = goldCount + silverCount;
-            int bronzeThreshold = silverThreshold + bronzeCount;
-
-            // 组内按 rank 排序分配
-            List<Integer> sortedGroup = new ArrayList<>(groupRows);
-            sortedGroup.sort(Comparator.comparingInt(a -> toInt(rows.get(a).get("rank"), 0)));
-
-            int rankInGroup = 0;
-            for (int idx : sortedGroup) {
-                if (toInt(rows.get(idx).get("num_solved"), 0) == 0) {
-                    medalMap.put(idx, null);
-                    continue;
-                }
-                rankInGroup++;
-                if (rankInGroup <= goldCount) {
-                    medalMap.put(idx, "gold");
-                } else if (rankInGroup <= silverThreshold) {
-                    medalMap.put(idx, "silver");
-                } else if (rankInGroup <= bronzeThreshold) {
-                    medalMap.put(idx, "bronze");
-                } else {
-                    medalMap.put(idx, null);
-                }
-            }
-        }
-
-        // 构建结果
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (int i = 0; i < rows.size(); i++) {
-            Map<String, Object> rowCopy = new LinkedHashMap<>(rows.get(i));
-            if (medalMap.containsKey(i)) {
-                rowCopy.put("medal", medalMap.get(i));
-            } else {
-                // 没有 group 或 group 不在配置中的行，不参与分组颁奖
-                rowCopy.put("medal", null);
-            }
-            result.add(rowCopy);
-        }
-        return result;
+        return MedalPolicy.calculate(rows, medalConfig);
     }
 
-    // ==================== 分组映射与 Awards 构建 ====================
-
-    /** build_team_group_mapping 的返回结构 — 对应 Python 元组 (group_names, team_group_map) */
     public record TeamGroupMapping(List<String> groupNames, Map<String, String> teamGroupMap) {
     }
 
@@ -472,20 +291,18 @@ public class ScoreboardService {
         List<String> groupNames = new ArrayList<>(groupNameSet);
         Map<String, String> teamGroupMap = new LinkedHashMap<>();
 
-        if (groupNames.isEmpty()) {
-            // 无分组配置，所有队伍映射为 None
-            for (String tid : teamIds) {
-                teamGroupMap.put(tid, null);
-            }
-            return new TeamGroupMapping(groupNames, teamGroupMap);
-        }
-
-        // 获取报名表的 source_groups 配置
         RegistrationForm form = contest.getFormId() != null
-                ? registrationForms.findById(contest.getFormId()).orElse(null)
-                : null;
+                ? registrationForms.findById(contest.getFormId()).orElse(null) : null;
         Map<String, Object> sourceGroups = form != null && form.getSourceGroups() != null
                 ? form.getSourceGroups() : Map.of();
+        for (Object value : sourceGroups.values()) {
+            if (value != null && !String.valueOf(value).isBlank()) groupNameSet.add(String.valueOf(value));
+        }
+        groupNames = new ArrayList<>(groupNameSet);
+        if (groupNames.isEmpty()) {
+            for (String tid : teamIds) teamGroupMap.put(tid, null);
+            return new TeamGroupMapping(groupNames, teamGroupMap);
+        }
 
         // 查询比赛账号（仅 account_type == "contest"）
         List<ContestAccount> accounts = contestAccounts.findByContestId(contest.getId()).stream()

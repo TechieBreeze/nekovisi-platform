@@ -13,6 +13,14 @@ import java.util.List;
 
 @Repository
 public interface ContestAccountRepository extends JpaRepository<ContestAccount, Long> {
+    @Modifying
+    @Transactional
+    @Query("UPDATE ContestAccount ca SET ca.pushStatus='pending', ca.pushError=NULL WHERE ca.contestId=:contestId AND ca.accountType=:accountType")
+    int markPendingForSync(@Param("contestId") Long contestId, @Param("accountType") String accountType);
+    @Modifying(flushAutomatically = true)
+    @Transactional
+    @Query("UPDATE ContestAccount ca SET ca.seatAssignmentId = NULL WHERE ca.contestId = :contestId")
+    int clearSeatAssignmentIds(@Param("contestId") Long contestId);
     List<ContestAccount> findByContestId(Long contestId);
     List<ContestAccount> findByContestIdOrderByIdAsc(Long contestId);
     List<ContestAccount> findByContestIdAndSeatAssignmentIdIsNullAndRegistrationIdIsNotNull(Long contestId);

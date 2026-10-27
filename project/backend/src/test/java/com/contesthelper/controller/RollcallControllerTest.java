@@ -42,7 +42,7 @@ class RollcallControllerTest {
         ScoreboardService scoreboard = mock(ScoreboardService.class, CALLS_REAL_METHODS);
         RollcallSlotService slots = mock(RollcallSlotService.class);
         RollcallController controller = new RollcallController(contests, scoreboard, mock(EventFeedService.class),
-                cache, new RollcallDataAssembler(new ObjectMapper()), slots);
+                cache, new RollcallDataAssembler(new ObjectMapper()), slots, mock(ContestArchiveService.class));
         controller.snapshotFromCache(1L, 1, "last_good", false);
         var data = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(slots).writeSlot(eq(1), eq(1L), eq("Configured"), data.capture(), eq(false), eq(true), eq(1));

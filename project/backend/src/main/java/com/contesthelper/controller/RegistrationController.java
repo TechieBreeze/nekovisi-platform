@@ -40,6 +40,7 @@ public class RegistrationController {
     private final GroupRoomMappingRepository groupMappings;
     /** 冻结守卫：所有报名表写入口统一经它，避免逐个端点写守卫漏掉一个 */
     private final RegistrationFormGuard formGuard;
+    private final com.contesthelper.service.PushTaskService pushTasks;
 
     public RegistrationController(RegistrationFormRepository forms,
                                   RegistrationRepository records,
@@ -48,8 +49,9 @@ public class RegistrationController {
                                   SeatAssignmentRepository seatAssignments,
                                   ContestAccountRepository contestAccounts,
                                   GroupRoomMappingRepository groupMappings,
-                                  RegistrationFormGuard formGuard) {
+                                  RegistrationFormGuard formGuard, com.contesthelper.service.PushTaskService pushTasks) {
         this.formGuard = formGuard;
+        this.pushTasks = pushTasks;
         this.forms = forms;
         this.records = records;
         this.templates = templates;
@@ -157,7 +159,7 @@ public class RegistrationController {
             String key = (String) field.get("key");
             Object required = field.getOrDefault("required", false);
             Object value = data.get(key);
-            if (Boolean.TRUE.equals(required) && (value == null || "".equals(value))) {
+            if (Boolean.TRUE.equals(required) && (value == null || String.valueOf(value).isBlank())) {
                 errors.add("字段 '" + field.get("label") + "' 为必填项");
             }
         }
@@ -175,8 +177,8 @@ public class RegistrationController {
             return Map.of("contests_affected", 0, "seats_cleared", 0, "accounts_cleared", 0);
         }
         List<Long> contestIds = contestList.stream().map(Contest::getId).toList();
-        int seatsCleared = seatAssignments.deleteByContestIdInAndRegistrationIdIn(contestIds, registrationIds);
         int accountsCleared = contestAccounts.deleteByContestIdInAndRegistrationIdIn(contestIds, registrationIds);
+        int seatsCleared = seatAssignments.deleteByContestIdInAndRegistrationIdIn(contestIds, registrationIds);
         return Map.of("contests_affected", contestList.size(),
                 "seats_cleared", seatsCleared, "accounts_cleared", accountsCleared);
     }
@@ -251,6 +253,7 @@ public class RegistrationController {
     public FormResponse updateForm(@PathVariable Long formId, @Valid @RequestBody FormUpdate payload) {
         // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
         RegistrationForm form = formGuard.requireWritable(formId);
+        formGuard.assertDestructiveChangeAllowed(formId);
         if (payload.getName() != null) {
             form.setName(payload.getName());
         }
@@ -258,6 +261,19 @@ public class RegistrationController {
             List<String> keys = payload.getFields().stream().map(FieldDefSchema::getKey).toList();
             if (new HashSet<>(keys).size() != keys.size()) {
                 throw ApiException.badRequest("字段 key 不能重复");
+            }
+            List<Registration> existingRows = records.findByFormIdOrderByIdAsc(formId);
+            Set<String> newKeys = new HashSet<>(keys);
+            var fieldMapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            List<Object> definitions = payload.getFields().stream()
+                    .map(f -> fieldMapper.convertValue(f, Map.class)).map(f -> (Object) f).toList();
+            for (Registration row : existingRows) {
+                if (!newKeys.containsAll(row.getData().keySet())) {
+                    throw ApiException.conflict("已有报名数据的字段不能删除或改 key，请先迁移记录");
+                }
+                if (!validateRecordData(definitions, row.getData()).isEmpty()) {
+                    throw ApiException.conflict("新字段规则不兼容已有报名记录，请先补齐数据");
+                }
             }
             form.setFields(new ArrayList<>(payload.getFields()));
         }
@@ -319,12 +335,31 @@ public class RegistrationController {
     public RegistrationResponse updateRecord(@PathVariable Long formId, @PathVariable Long recordId,
                                              @RequestBody RegistrationUpdate payload) {
         // 冻结守卫：原实现直接按 recordId 查，不经过 forms，冻结表也拦不住
-        formGuard.requireWritable(formId);
+        RegistrationForm form = formGuard.requireWritable(formId);
         Registration rec = records.findByFormIdAndId(formId, recordId)
                 .orElseThrow(() -> ApiException.notFound("记录不存在"));
         Map<String, Object> merged = new HashMap<>(rec.getData());
         if (payload.getData() != null) {
             merged.putAll(payload.getData());
+        }
+        List<String> errors = validateRecordData(form.getFields(), merged);
+        if (!errors.isEmpty()) throw ApiException.badRequest(String.join("; ", errors));
+        String display = com.contesthelper.service.ContestAccountService.displayName(merged, form.getFields());
+        String previousDisplay = com.contesthelper.service.ContestAccountService.displayName(rec.getData(), form.getFields());
+        String schoolKey = com.contesthelper.service.ContestPushService.findSchoolKey(form.getFields());
+        boolean remoteChanged = !Objects.equals(display, previousDisplay)
+                || (schoolKey != null && !Objects.equals(merged.get(schoolKey), rec.getData().get(schoolKey)));
+        // Serialize dirtying the account with reservation of a background synchronization.
+        for (Contest contest : contests.findByFormId(formId)) {
+            contests.findLockedById(contest.getId()).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+            if (remoteChanged && pushTasks.hasRunningPush(contest.getId())) throw ApiException.conflict("账号正在同步，请完成后再修改姓名或学校");
+            if (!remoteChanged) continue;
+            for (ContestAccount account : contestAccounts.findByContestIdAndRegistrationIdIn(contest.getId(), List.of(recordId))) {
+                account.setPushStatus("pending");
+                account.setPushError(null);
+                account.setDisplayName(display);
+                contestAccounts.save(account);
+            }
         }
         rec.setData(merged);
         rec.setUpdatedAt(LocalDateTime.now());
@@ -337,6 +372,7 @@ public class RegistrationController {
     public Map<String, Object> deleteRecords(@PathVariable Long formId, @Valid @RequestBody BulkDeleteRequest payload) {
         // 冻结守卫：原实现直接删 records，完全绕过 forms，冻结表也拦不住
         formGuard.requireWritable(formId);
+        formGuard.assertDestructiveChangeAllowed(formId);
         Map<String, Object> cleanup = cascadeCleanupRegistrations(formId, payload.getIds());
         int deleted = records.deleteByFormIdAndIdIn(formId, payload.getIds());
         Map<String, Object> out = new HashMap<>();
@@ -350,6 +386,7 @@ public class RegistrationController {
     public FormResponse deleteBySource(@PathVariable Long formId, @PathVariable String source) {
         // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
         RegistrationForm form = formGuard.requireWritable(formId);
+        formGuard.assertDestructiveChangeAllowed(formId);
         List<Long> regIds = records.findIdsByFormIdAndSource(formId, source);
         cascadeCleanupRegistrations(formId, regIds);
         records.deleteByFormIdAndSource(formId, source);
@@ -382,6 +419,16 @@ public class RegistrationController {
         } else {
             groups.remove(source);
         }
+        if (!java.util.Objects.equals(groups.get(source), form.getSourceGroups().get(source))) {
+            Set<Long> affected = records.findByFormIdAndSourceOrderByIdAsc(formId, source).stream()
+                    .map(Registration::getId).collect(Collectors.toSet());
+            for (Contest owner : contests.findByFormId(formId)) {
+                if (contestAccounts.findByContestId(owner.getId()).stream().anyMatch(a -> affected.contains(a.getRegistrationId()))
+                        || seatAssignments.findByContestId(owner.getId()).stream().anyMatch(a -> affected.contains(a.getRegistrationId()))) {
+                    throw ApiException.conflict("该来源已生成账号或排座，不能直接改变分组，请先清理派生数据");
+                }
+            }
+        }
         form.setSourceGroups(groups);
         form.setUpdatedAt(LocalDateTime.now());
         cleanupEmptyGroupMappings(formId);
@@ -397,9 +444,25 @@ public class RegistrationController {
     public BulkImportResponse importRecords(@PathVariable Long formId, @Valid @RequestBody BulkImportRequest payload) {
         // 冻结守卫：表被归档比赛冻结时拒绝一切写操作
         RegistrationForm form = formGuard.requireWritable(formId);
+        // Validate the entire candidate import BEFORE any destructive replacement.
+        List<String> importErrors = new ArrayList<>();
+        int rowNumber = 0;
+        for (Map<String, Object> row : payload.getRecords()) {
+            rowNumber++;
+            for (String error : validateRecordData(form.getFields(), row)) {
+                importErrors.add("第 " + rowNumber + " 行：" + error);
+            }
+        }
+        if (!importErrors.isEmpty()) throw ApiException.badRequest(String.join("; ", importErrors));
         List<Long> oldIds = records.findIdsByFormIdAndSource(formId, payload.getSource());
         int oldCount = oldIds.size();
-        if (oldCount > 0) {
+        if (!"append".equals(payload.getMode()) && oldCount > 0) {
+            formGuard.assertDestructiveChangeAllowed(formId);
+            for (Contest owner : contests.findByFormId(formId)) {
+                if (!contestAccounts.findByContestId(owner.getId()).isEmpty() || !seatAssignments.findByContestId(owner.getId()).isEmpty()) {
+                    throw ApiException.conflict("此来源已经用于账号或排位，不能覆盖重建报名身份；请在原记录上修正信息或追加新选手");
+                }
+            }
             cascadeCleanupRegistrations(formId, oldIds);
             records.deleteByFormIdAndSource(formId, payload.getSource());
         }
@@ -430,7 +493,7 @@ public class RegistrationController {
         BulkImportResponse resp = new BulkImportResponse();
         resp.setSuccessCount(success);
         resp.setErrorCount(failed);
-        resp.setReplaced(oldCount > 0);
+        resp.setReplaced(!"append".equals(payload.getMode()) && oldCount > 0);
         resp.setOldCount(oldCount);
         resp.setErrors(errors);
         return resp;

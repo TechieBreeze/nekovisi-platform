@@ -42,10 +42,12 @@ const matches = ref<ColumnMatch[]>([])
 const errors = ref<Array<{ row: number; message: string }>>([])
 const source = ref(props.defaultSource ?? '')
 const importing = ref(false)
+const mode = ref<'append' | 'replace'>('append')
 const isDragging = ref(false)
 
 function reset() {
   step.value = 'upload'
+  mode.value = 'append'
   parseResult.value = null
   matches.value = []
   errors.value = []
@@ -151,6 +153,7 @@ async function handleImport() {
     const result = await importRecords(props.formId, {
       source: source.value.trim(),
       records: data,
+      mode: mode.value,
     })
     const replaceMsg = result.replaced ? `（已替换「${source.value.trim()}」的 ${result.old_count} 条旧数据）` : ''
     if (result.error_count === 0) {
@@ -210,9 +213,17 @@ const activeMatches = () => matches.value.filter((m) => m.matchedHeader !== null
         <div class="space-y-1.5">
           <Label>来源名称 *</Label>
           <p class="text-xs text-muted-foreground">
-            标识数据来源（如学校名称）。再次导入相同来源时将替换旧数据。
+            标识数据来源（如学校名称），追加选手可沿用原来源及分组。
           </p>
           <Input v-model="source" placeholder="如：XX大学、YY学院" />
+        </div>
+
+        <div class="space-y-1.5">
+          <Label>导入方式</Label>
+          <Select v-model="mode" :options="[{ value: 'append', label: '追加新选手' }, { value: 'replace', label: '替换该来源' }]" />
+          <p class="text-xs text-muted-foreground">
+            {{ mode === 'append' ? '只新增记录，不改已有选手。重复导入同一批数据会重复新增，请核对后提交。' : '删除该来源的旧记录后导入。仅准备期且未生成账号或排座时可用。' }}
+          </p>
         </div>
 
         <div class="space-y-2">

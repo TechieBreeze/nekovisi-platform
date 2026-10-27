@@ -89,7 +89,7 @@ class ScoreboardServiceTest {
         List<Map<String, Object>> out = service.calculateMedals(rows, cfg);
         assertEquals("gold", out.get(0).get("medal"));   // 前10% → 第1名
         assertEquals("silver", out.get(1).get("medal")); // 前20% → 第2名
-        assertEquals("bronze", out.get(2).get("medal")); // 前30% → 第3名
+        assertEquals("silver", out.get(2).get("medal")); // 前30% → 第3名
         assertNull(out.get(9).get("medal"));             // 第10名无牌
     }
 
@@ -133,7 +133,7 @@ class ScoreboardServiceTest {
         assertEquals("gold", out.get(1).get("medal"));
         assertEquals("silver", out.get(2).get("medal"));
         assertEquals("silver", out.get(3).get("medal"));
-        assertEquals("bronze", out.get(4).get("medal"));
+        assertEquals("silver", out.get(4).get("medal"));
     }
 
     @Test
@@ -146,8 +146,8 @@ class ScoreboardServiceTest {
         // 默认 percent 10/20/30，10 人 → 金1 银2 铜3
         assertEquals("gold", out.get(0).get("medal"));
         assertEquals("silver", out.get(1).get("medal"));
-        assertEquals("bronze", out.get(2).get("medal"));
-        assertNull(out.get(3).get("medal"));
+        assertEquals("silver", out.get(2).get("medal"));
+        assertEquals("bronze", out.get(3).get("medal"));
     }
 
     @Test

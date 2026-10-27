@@ -93,11 +93,11 @@ function groupConfig(groupName: string): GroupMedalConfig {
           <thead>
             <tr class="border-b">
               <th class="py-1.5 pr-3 text-left font-medium">组别</th>
-              <th class="px-1 py-1.5 text-center font-medium">金 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">金 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
               <th class="px-1 py-1.5 text-center font-medium">金上限</th>
-              <th class="px-1 py-1.5 text-center font-medium">银 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">银 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
               <th class="px-1 py-1.5 text-center font-medium">银上限</th>
-              <th class="px-1 py-1.5 text-center font-medium">铜 %</th>
+              <th class="px-1 py-1.5 text-center font-medium">铜 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
               <th class="px-1 py-1.5 text-center font-medium">铜上限</th>
             </tr>
           </thead>
@@ -118,10 +118,10 @@ function groupConfig(groupName: string): GroupMedalConfig {
     </div>
 
     <p v-if="medalConfig.mode === 'percent' && !hasGroups" class="text-xs text-muted-foreground">
-      百分比基于组内有提交的人数计算。金10% 银20% 铜30% 表示：前10%金、前10%-20%银、前20%-30%铜。
+      以有解题的队伍为基数，各奖级独立计算。金10%、银20%、铜30%表示总计60%获奖；0表示不发该奖。
     </p>
     <p v-if="medalConfig.mode === 'percent' && hasGroups" class="text-xs text-muted-foreground">
-      百分比基于各组内有提交的人数独立计算，上限为 0 表示不限制。
+      各组以有解题的队伍为基数，各奖级使用独立名额或比例；0表示不发该奖，上限为0表示不限。
     </p>
     <p class="text-xs text-muted-foreground">奖牌配置只影响 ContestHelper 榜单展示、Excel 导出和本系统颁奖页。</p>
     <div v-if="medalStats" class="flex gap-4 text-xs">

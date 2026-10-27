@@ -32,7 +32,7 @@ import java.nio.charset.StandardCharsets;
  *   <li>OPTIONS 预检</li>
  * </ul>
  *
- * <p>未来若新增 OPERATOR 可访问的端点，按 {@link #OPERATOR_ALLOWED_PREFIXES}
+ * <p>未来若新增 OPERATOR 可访问的端点，按 公开路径白名单
  * 加白名单前缀。**默认 deny**，避免漂移到「漏写默认放行」的 CWE-862 模式。
  *
  * <p>注：旧 session（如升级前已登录）不会有 {@code SESSION_USER_ROLE} 属性。
@@ -48,26 +48,6 @@ public class AdminOnlyFilter extends OncePerRequestFilter {
      * 旧 session 没有 SESSION_USER_ROLE 时按 ADMIN 处理（向后兼容，避免升级期全部踢出）。
      */
     public static final String ROLE_ADMIN = "ADMIN";
-
-    /**
-     * 严格 ADMIN-only 路径前缀。任何未列出的 /api/* 必须 ADMIN 角色才能访问。
-     * 路径前缀按 Spring @RequestMapping 实际段划分，便于审计。
-     */
-    private static final String[] ADMIN_ONLY_PREFIXES = {
-        // 比赛管理
-        "/api/contests",
-        "/api/registrations",
-        "/api/rooms",
-        "/api/seats",
-        "/api/files",
-        // 账号管理（含 push-to-oj/abandon 等）
-        "/api/accounts",
-        // OJ 配置（含密码）
-        "/api/oj-configs",
-        "/api/oj-proxy",
-        // 工具 / Tools
-        "/api/tools",
-    };
 
     /**
      * 公开路径前缀（任何角色都可访问）。注意：登录态校验仍由 AuthSessionFilter 负责，
@@ -102,22 +82,7 @@ public class AdminOnlyFilter extends OncePerRequestFilter {
     @Override
     protected void doFilterInternal(HttpServletRequest request, HttpServletResponse response,
                                     FilterChain filterChain) throws ServletException, IOException {
-        String path = request.getRequestURI();
-        // 找到属于哪个段（决定要不要 ADMIN-only）
-        boolean adminOnly = false;
-        for (String prefix : ADMIN_ONLY_PREFIXES) {
-            if (path.startsWith(prefix)) {
-                adminOnly = true;
-                break;
-            }
-        }
-        if (!adminOnly) {
-            // 不在 ADMIN-only 段内：AuthSessionFilter 已保证登录，直接放行
-            filterChain.doFilter(request, response);
-            return;
-        }
-
-        // ADMIN-only 段：检查角色
+        // All APIs outside the explicit public allowlist require ADMIN.
         HttpSession session = request.getSession(false);
         Object role = session == null ? null : session.getAttribute(AuthSessionFilter.SESSION_USER_ROLE);
         if (role == null) {

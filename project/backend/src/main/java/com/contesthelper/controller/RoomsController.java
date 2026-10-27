@@ -189,6 +189,8 @@ public class RoomsController {
             Seat seat = new Seat();
             seat.setRoomId(roomId);
             seat.setLabel(label);
+            applyLegacyCoordinates(seat, label);
+            seat.setSeatNo(maxOrder + i + 1);
             seat.setSortOrder(maxOrder + i + 1);
             seat.setCreatedAt(LocalDateTime.now());
             newSeats.add(seat);
@@ -210,12 +212,21 @@ public class RoomsController {
             throw ApiException.badRequest("座位号列表中存在重复");
         }
         // 清空现有座位
+        List<Long> occupiedCandidates = seats.findIdsByRoomId(roomId);
+        if (!occupiedCandidates.isEmpty() && seatAssignments.countActiveBySeatIds(occupiedCandidates) > 0) {
+            throw ApiException.conflict("机房座位已被比赛分配，不能替换。请先清除分配");
+        }
+        // Validate every coordinate before replacing the existing layout.
+        for (String label : labels) applyLegacyCoordinates(new Seat(), label);
         seats.deleteByRoomId(roomId);
+        seats.flush();
         List<Seat> newSeats = new ArrayList<>();
         for (int i = 0; i < labels.size(); i++) {
             Seat seat = new Seat();
             seat.setRoomId(roomId);
             seat.setLabel(labels.get(i));
+            applyLegacyCoordinates(seat, labels.get(i));
+            seat.setSeatNo(i + 1);
             seat.setSortOrder(i + 1);
             seat.setCreatedAt(LocalDateTime.now());
             newSeats.add(seat);
@@ -242,6 +253,18 @@ public class RoomsController {
         room.setUpdatedAt(LocalDateTime.now());
         rooms.save(room);
         return java.util.Map.of("ok", true);
+    }
+
+    private void applyLegacyCoordinates(Seat seat, String label) {
+        if (label == null || !label.matches("[A-Z]{1,3}[1-9][0-9]{0,3}")) {
+            throw ApiException.badRequest("旧座位接口仅接受 A1、AA2 形式的坐标，请用画布接口创建其他布局");
+        }
+        int split = 0, x = 0;
+        while (split < label.length() && Character.isLetter(label.charAt(split))) {
+            x = x * 26 + label.charAt(split++) - 'A' + 1;
+        }
+        if (x > 9999) throw ApiException.badRequest("座位横坐标不能超过 9999");
+        seat.setX(x);seat.setY(Integer.parseInt(label.substring(split)));
     }
 
     private List<SeatResponse> toSeatResponses(List<Seat> seatList) {

@@ -132,10 +132,11 @@ public class SeatAssignmentService {
         List<Seat> allSeats = seats.findByRoomIdOrderBySortOrder(roomId);
         List<Seat> result = new ArrayList<>();
         for (Seat s : allSeats) {
-            if (!occupiedIds.contains(s.getId())) {
+            if (s.getSeatNo() != null && s.getSeatNo() > 0 && !occupiedIds.contains(s.getId())) {
                 result.add(s);
             }
         }
+        result.sort(Comparator.comparing(Seat::getSeatNo).thenComparing(Seat::getId));
         return result;
     }
 
@@ -152,21 +153,20 @@ public class SeatAssignmentService {
      */
     @Transactional
     public Map<String, Object> assignSeatsForContest(Long contestId, boolean forceReassign, String mode) {
-        Contest contest = contests.findById(contestId).orElse(null);
+        Contest contest = contests.findLockedById(contestId).orElse(null);
         if (contest == null) {
             return result(0, List.of("比赛不存在"));
         }
+
+        if (!List.of("preparing", "running").contains(contest.getStatus())) throw com.contesthelper.exception.ApiException.conflict("当前比赛状态不允许排位");
+        if (!List.of("random", "sequential").contains(mode)) throw com.contesthelper.exception.ApiException.badRequest("无效分配方式");
 
         // force_reassign 只在 preparing 状态允许
         if (forceReassign) {
             if (!"preparing".equals(contest.getStatus())) {
                 return result(0, List.of("只有赛前状态可以全量重分配"));
             }
-            // 清除所有现有分配
-            seatAssignments.deleteByContestId(contestId);
-            // 同时清除未推送账号的 seat_assignment_id，重新分配后再次生成账号时会重新关联
-            contestAccounts.clearSeatAssignmentIdForPending(contestId);
-            seatAssignments.flush();
+
         }
 
         // 获取报名表信息（用于提取组别字段）
@@ -177,8 +177,8 @@ public class SeatAssignmentService {
         Map<String, Object> sourceGroups = form.getSourceGroups() == null ? new HashMap<>() : form.getSourceGroups();
 
         // 获取未分配的选手
-        List<Registration> unassigned = getUnassignedRegistrations(contest);
-        if (unassigned.isEmpty()) {
+        List<Registration> unassigned = forceReassign ? registrations.findByFormIdOrderByIdAsc(contest.getFormId()) : getUnassignedRegistrations(contest);
+        if (unassigned.isEmpty() && !forceReassign) {
             return result(0, List.of());
         }
 
@@ -201,6 +201,8 @@ public class SeatAssignmentService {
 
         List<String> errors = new ArrayList<>();
         int assignedCount = 0;
+        List<SeatAssignment> planned = new ArrayList<>();
+        Set<Long> reserved = new HashSet<>();
 
         for (Map.Entry<String, List<Registration>> groupEntry : groups.entrySet()) {
             String groupName = groupEntry.getKey();
@@ -263,7 +265,10 @@ public class SeatAssignmentService {
             Map<Long, Integer> roomCapacities = new LinkedHashMap<>();
             Map<Long, List<Seat>> roomAvailableSeats = new HashMap<>();
             for (Long roomId : roomIds) {
-                List<Seat> available = getAvailableSeats(contestId, roomId);
+                List<Seat> available = forceReassign
+                        ? seats.findByRoomIdOrderBySortOrder(roomId).stream().filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0).sorted(Comparator.comparing(Seat::getSeatNo)).toList()
+                        : getAvailableSeats(contestId, roomId);
+                available = available.stream().filter(s -> !reserved.contains(s.getId())).toList();
                 roomCapacities.put(roomId, available.size());
                 roomAvailableSeats.put(roomId, available);
             }
@@ -319,20 +324,29 @@ public class SeatAssignmentService {
                             .seatId(seat.getId())
                             .createdAt(LocalDateTime.now())
                             .build();
-                    seatAssignments.save(assignment);
+                    planned.add(assignment);
+                    reserved.add(seat.getId());
                     idx++;
                     assignedCount++;
                 }
             }
         }
 
+        // A failed full plan must leave the old seating untouched.
+        if (forceReassign && !errors.isEmpty()) return result(0, errors);
+        if (forceReassign) {
+            contestAccounts.clearSeatAssignmentIds(contestId);
+            seatAssignments.deleteByContestId(contestId);
+            seatAssignments.flush();
+        }
+        for (SeatAssignment assignment : planned) seatAssignments.save(assignment);
+
         // 重新关联已有账号的 seat_assignment_id（通过 registration_id 匹配）
-        // Round 6 M2：只查未关联账号的 registration_ids 对应的 seat_assignments，
-        // 而不是全量 findByContestId(contestId)（避免分配 1000 人时返回 1000 行 99% 不需要）
-        List<ContestAccount> accountsWithoutSeat =
-                contestAccounts.findByContestIdAndSeatAssignmentIdIsNullAndRegistrationIdIsNotNull(contestId);
-        if (!accountsWithoutSeat.isEmpty()) {
-            Set<Long> regIds = accountsWithoutSeat.stream()
+        // Relink every push status; pushed/failed accounts retain the same credentials.
+        List<ContestAccount> existingAccounts =
+                contestAccounts.findByContestId(contestId);
+        if (!existingAccounts.isEmpty()) {
+            Set<Long> regIds = existingAccounts.stream()
                 .map(ContestAccount::getRegistrationId)
                 .collect(Collectors.toSet());
             // 只查需要的 registration_ids
@@ -340,7 +354,7 @@ public class SeatAssignmentService {
             for (SeatAssignment a : seatAssignments.findByContestIdAndRegistrationIdIn(contestId, regIds)) {
                 regToAssignment.put(a.getRegistrationId(), a.getId());
             }
-            for (ContestAccount acc : accountsWithoutSeat) {
+            for (ContestAccount acc : existingAccounts) {
                 Long newSaId = regToAssignment.get(acc.getRegistrationId());
                 if (newSaId != null) {
                     acc.setSeatAssignmentId(newSaId);

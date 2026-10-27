@@ -42,8 +42,6 @@ import java.util.concurrent.Future;
 @Service
 public class ContestPushService {
 
-    // 删除操作并发数（DOMjudge 通常单机部署，不宜太高）
-    private static final int DELETE_CONCURRENCY = 5;
     // 推送操作并发数
     private static final int PUSH_CONCURRENCY = 10;
 
@@ -82,9 +80,6 @@ public class ContestPushService {
     @FunctionalInterface
     public interface ProgressCallback {
         void onProgress(int success, int failed, int total, List<String> errors);
-    }
-
-    private record DeleteItem(String entityType, String entityId) {
     }
 
     private record IdMaps(Map<String, Integer> userMap, Map<String, Integer> teamMap) {
@@ -157,6 +152,7 @@ public class ContestPushService {
     /** 记录已推送的实体 — 对应 _track_entity */
     private void trackEntity(Long contestId, String entityType, String entityId, String entityName) {
         if (contestOjEntityRepository.existsByContestIdAndEntityTypeAndEntityId(contestId, entityType, entityId)) {
+            contestOjEntityRepository.updateEntityName(contestId, entityType, entityId, entityName == null ? "" : entityName);
             return;
         }
         ContestOjEntity e = new ContestOjEntity();
@@ -202,10 +198,14 @@ public class ContestPushService {
 
     /** 计算期望的 Group 集合。返回 {group_id: group_name} — 对应 _compute_expected_groups */
     public Map<String, String> computeExpectedGroups(Contest contest) {
-        List<String> groupNames = groupRoomMappingRepository.findDistinctGroupNamesByContestId(contest.getId());
-        if (groupNames.isEmpty()) {
-            groupNames = List.of("__default__");
+        Set<String> groupNames = new LinkedHashSet<>(groupRoomMappingRepository.findDistinctGroupNamesByContestId(contest.getId()));
+        RegistrationForm form = contest.getFormId() == null ? null : registrationFormRepository.findById(contest.getFormId()).orElse(null);
+        if (form != null && form.getSourceGroups() != null) {
+            for (Object group : form.getSourceGroups().values()) {
+                if (group != null && !String.valueOf(group).isBlank()) groupNames.add(String.valueOf(group));
+            }
         }
+        if (groupNames.isEmpty()) groupNames.add("__default__");
         Map<String, String> result = new LinkedHashMap<>();
         for (String g : groupNames) {
             result.put(contest.getPrefix() + slugify(g), g);
@@ -282,7 +282,7 @@ public class ContestPushService {
             // 获取所有 users
             HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password, "/api/v4/users", 30);
             if (resp.statusCode() == 200) {
-                for (Map<String, Object> u : parseList(resp.body())) {
+                for (Map<String, Object> u : parseListStrict(resp.body())) {
                     Object unameObj = u.get("username");
                     Object uid = u.get("userid");
                     if (unameObj instanceof String uname && !uname.isEmpty() && uid != null) {
@@ -294,10 +294,11 @@ public class ContestPushService {
                     }
                 }
             }
+            if (resp.statusCode() != 200) throw new IllegalStateException("无法读取 OJ 用户列表");
             // 获取所有 teams
             resp = domjudgeClient.getRaw(baseUrl, username, password, "/api/v4/teams", 30);
             if (resp.statusCode() == 200) {
-                for (Map<String, Object> t : parseList(resp.body())) {
+                for (Map<String, Object> t : parseListStrict(resp.body())) {
                     // team 的 external id（即我们设置的 id）
                     Object extObj = t.get("externalid");
                     if (extObj == null || String.valueOf(extObj).isEmpty()) {
@@ -316,102 +317,11 @@ public class ContestPushService {
                     }
                 }
             }
+            if (resp.statusCode() != 200) throw new IllegalStateException("无法读取 OJ 队伍列表");
         } catch (Exception e) {
-            // 与 Python 一致：失败时静默返回已收集的映射
+            throw new IllegalStateException("无法确认远端实体，停止破坏性推送", e);
         }
         return new IdMaps(userMap, teamMap);
-    }
-
-    /**
-     * 并发批量删除 user/team — 对应 _batch_delete。
-     * to_delete: [(entity_type, entity_id), ...]，entity_type 为 "user" 或 "team"；返回错误列表。
-     */
-    private List<String> batchDelete(OjConfig ojConfig, List<DeleteItem> toDelete,
-                                     Map<String, Integer> userIdMap, Map<String, Integer> teamIdMap) {
-        if (toDelete == null || toDelete.isEmpty()) {
-            return List.of();
-        }
-        String baseUrl = ojConfig.getBaseUrl().replaceAll("/+$", "");
-        String username = ojConfig.getUsername();
-        String password = ojConfig.getPassword();
-
-        // 如果没有预查询的 ID 映射，先批量获取
-        Map<String, Integer> uMap = userIdMap;
-        Map<String, Integer> tMap = teamIdMap;
-        if (uMap == null || tMap == null) {
-            IdMaps maps = fetchIdMaps(baseUrl, username, password);
-            uMap = maps.userMap();
-            tMap = maps.teamMap();
-        }
-        Map<String, Integer> finalUMap = uMap;
-        Map<String, Integer> finalTMap = tMap;
-
-        List<String> errors = Collections.synchronizedList(new ArrayList<>());
-        int poolSize = Math.min(DELETE_CONCURRENCY, toDelete.size());
-        // 每个线程独立的 WebClient（DomjudgeWebClient 非线程安全，新建实例各自登录）
-        ThreadLocal<DomjudgeWebClient> threadLocal =
-                ThreadLocal.withInitial(() -> new DomjudgeWebClient(baseUrl, username, password));
-
-        ExecutorService executor = Executors.newFixedThreadPool(poolSize);
-        try {
-            List<Future<?>> futures = new ArrayList<>();
-            for (DeleteItem item : toDelete) {
-                futures.add(executor.submit(() -> {
-                    String err = doDelete(item, finalUMap, finalTMap, baseUrl, username, password, threadLocal);
-                    if (err != null) {
-                        errors.add(err);
-                    }
-                }));
-            }
-            for (Future<?> f : futures) {
-                try {
-                    f.get();
-                } catch (Exception ignored) {
-                    // 单条删除失败已在 doDelete 中记录
-                }
-            }
-        } finally {
-            executor.shutdown();
-        }
-        return errors;
-    }
-
-    /** 单个删除任务 — 对应 _do_delete；失败且为 session 过期时换新客户端重试一次 */
-    private String doDelete(DeleteItem item, Map<String, Integer> userIdMap, Map<String, Integer> teamIdMap,
-                            String baseUrl, String username, String password,
-                            ThreadLocal<DomjudgeWebClient> threadLocal) {
-        String etype = item.entityType();
-        String eid = item.entityId();
-        DomjudgeWebClient wc = threadLocal.get();
-        try {
-            if ("user".equals(etype)) {
-                Integer numericId = userIdMap.get(eid);
-                if (numericId != null) {
-                    Map<String, Object> result = wc.deleteUser(numericId);
-                    // 如果失败可能是 session 过期，换新客户端重试一次
-                    if (!Boolean.TRUE.equals(result.get("ok"))
-                            && String.valueOf(result.getOrDefault("error", "")).contains("Delete failed")) {
-                        DomjudgeWebClient fresh = new DomjudgeWebClient(baseUrl, username, password);
-                        threadLocal.set(fresh);
-                        fresh.deleteUser(numericId);
-                    }
-                }
-            } else if ("team".equals(etype)) {
-                Integer numericId = teamIdMap.get(eid);
-                if (numericId != null) {
-                    Map<String, Object> result = wc.deleteTeam(numericId);
-                    if (!Boolean.TRUE.equals(result.get("ok"))
-                            && String.valueOf(result.getOrDefault("error", "")).contains("Delete failed")) {
-                        DomjudgeWebClient fresh = new DomjudgeWebClient(baseUrl, username, password);
-                        threadLocal.set(fresh);
-                        fresh.deleteTeam(numericId);
-                    }
-                }
-            }
-        } catch (Exception e) {
-            return "删除 " + etype + " " + eid + ": " + truncate(String.valueOf(e.getMessage()), 100);
-        }
-        return null;
     }
 
     // ==================== 同步逻辑 ====================
@@ -420,7 +330,7 @@ public class ContestPushService {
      * 增删改同步比赛数据到 DOMjudge — 对应 push_contest_to_domjudge。
      *
      * account_type: "contest" 推送正赛账号，"warmup" 推送热身赛账号
-     * force: True 时强制重新推送所有账号（先删除已有的 team+user 再重建）
+     * force: preparing 状态下重新同步全部账号，保留远端 ID 和提交，不删除重建。
      * progress_cb: 可选回调 (success, failed, total, errors)，用于实时报告进度
      *
      * 返回: {"success": int, "failed": int, "errors": list[str]}
@@ -443,6 +353,10 @@ public class ContestPushService {
             return simpleResult("比赛不存在");
         }
 
+        if (!List.of("contest", "warmup").contains(accountType)) return simpleResult("无效账号类型");
+        if (!List.of("preparing", "running").contains(contest.getStatus())) return simpleResult("比赛当前状态不允许推送");
+        if (force && "running".equals(contest.getStatus())) return simpleResult("比赛进行中不能强制删除重建账号");
+
         // 恢复上次中断的 pushing 状态账号为 pending（只恢复对应类型）
         contestAccountRepository.resetPushingToPending(contestId, accountType);
         if (contest.getOjConfigId() == null) {
@@ -463,48 +377,8 @@ public class ContestPushService {
         int failed = 0;
         List<String> errors = new ArrayList<>();
 
-        // --- 强制模式：清除所有已推送的 team+user，重置账号状态 ---
-        if (force) {
-            // 只删除当前 account_type 对应的 team/user
-            Set<String> currentTypeUsernames =
-                    new HashSet<>(contestAccountRepository.findUsernamesByContestIdAndAccountType(contestId, accountType));
-            Map<String, ContestOjEntity> trackedTeamsOld = getTrackedEntities(contestId, "team");
-            Map<String, ContestOjEntity> trackedUsersOld = getTrackedEntities(contestId, "user");
-
-            // 收集需要删除的实体（先 user 后 team）
-            List<DeleteItem> forceDeleteList = new ArrayList<>();
-            for (String uid : trackedUsersOld.keySet()) {
-                if (currentTypeUsernames.contains(uid)) {
-                    forceDeleteList.add(new DeleteItem("user", uid));
-                }
-            }
-            for (String tid : trackedTeamsOld.keySet()) {
-                if (currentTypeUsernames.contains(tid)) {
-                    forceDeleteList.add(new DeleteItem("team", tid));
-                }
-            }
-
-            // 批量预查询 ID + 并发删除
-            String forceBaseUrl = ojConfig.getBaseUrl().replaceAll("/+$", "");
-            IdMaps maps = fetchIdMaps(forceBaseUrl, ojConfig.getUsername(), ojConfig.getPassword());
-            batchDelete(ojConfig, forceDeleteList, maps.userMap(), maps.teamMap());
-
-            // 清除跟踪记录
-            for (String uid : trackedUsersOld.keySet()) {
-                if (currentTypeUsernames.contains(uid)) {
-                    untrackEntity(contestId, "user", uid);
-                }
-            }
-            for (String tid : trackedTeamsOld.keySet()) {
-                if (currentTypeUsernames.contains(tid)) {
-                    untrackEntity(contestId, "team", tid);
-                }
-            }
-            // group/category 是 DOMjudge 全局资源，不可删除；
-            // force 模式不清理跟踪记录——由下方「按 external_id 复用已有 category」逻辑处理，避免重建撞唯一约束
-            // 重置当前类型账号为 pending
-            contestAccountRepository.resetPushStateByContestIdAndAccountType(contestId, accountType);
-        }
+        // Full resynchronization retains remote identities, passwords and submissions.
+        if (force) contestAccountRepository.markPendingForSync(contestId, accountType);
 
         // 计算期望状态
         Map<String, String> expectedOrgs = computeExpectedOrgs(contest, formFields);
@@ -525,64 +399,8 @@ public class ContestPushService {
         Map<String, ContestOjEntity> trackedTeams = getTrackedEntities(contestId, "team");
         Map<String, ContestOjEntity> trackedUsers = getTrackedEntities(contestId, "user");
 
-        // 获取另一类型的 username，避免误删
-        Set<String> otherTypeUsernames =
-                new HashSet<>(contestAccountRepository.findUsernamesByContestIdAndAccountTypeNot(contestId, accountType));
-
-        // --- 1. 删除多余的 User + Team + 需要重建的 Team（合并为一次批量删除）---
-        Set<String> teamsToDelete = new HashSet<>(trackedTeams.keySet());
-        teamsToDelete.removeAll(expectedTeams.keySet());
-        teamsToDelete.removeAll(otherTypeUsernames);
-
-        // --- 2. 检测需要更新的 Team（group/org 变化 → 删除重建）---
-        Set<String> teamsToRecreate = new HashSet<>();
-        for (Map.Entry<String, Map<String, String>> entry : expectedTeams.entrySet()) {
-            String teamId = entry.getKey();
-            if (trackedTeams.containsKey(teamId)) {
-                List<ContestAccount> pushed = contestAccountRepository
-                        .findByContestIdAndUsernameAndPushStatus(contestId, teamId, "pushed");
-                if (!pushed.isEmpty()) {
-                    // entity_name 格式: "display_name|org_id|group_id"
-                    String[] parts = trackedTeams.get(teamId).getEntityName().split("\\|");
-                    if (parts.length == 3) {
-                        String oldOrgId = parts[1];
-                        String oldGroupId = parts[2];
-                        Map<String, String> expected = entry.getValue();
-                        if (!oldOrgId.equals(expected.get("org_id")) || !oldGroupId.equals(expected.get("group_id"))) {
-                            teamsToRecreate.add(teamId);
-                        }
-                    }
-                }
-            }
-        }
-
-        // 合并所有需要删除的实体，一次性批量删除
-        Set<String> allDeleteIds = new HashSet<>(teamsToDelete);
-        allDeleteIds.addAll(teamsToRecreate);
-        if (!allDeleteIds.isEmpty()) {
-            List<DeleteItem> deleteList = new ArrayList<>();
-            for (String tid : allDeleteIds) {
-                if (trackedUsers.containsKey(tid)) {
-                    deleteList.add(new DeleteItem("user", tid));
-                }
-                deleteList.add(new DeleteItem("team", tid));
-            }
-
-            // 批量预查询 + 并发删除
-            String baseUrlDel = ojConfig.getBaseUrl().replaceAll("/+$", "");
-            IdMaps maps = fetchIdMaps(baseUrlDel, ojConfig.getUsername(), ojConfig.getPassword());
-            List<String> delErrors = batchDelete(ojConfig, deleteList, maps.userMap(), maps.teamMap());
-            errors.addAll(delErrors);
-
-            // 更新跟踪记录和账号状态
-            for (String tid : allDeleteIds) {
-                if (trackedUsers.containsKey(tid)) {
-                    untrackEntity(contestId, "user", tid);
-                }
-                untrackEntity(contestId, "team", tid);
-                contestAccountRepository.resetPushStateByContestIdAndUsername(contestId, tid);
-            }
-        }
+        // Resources removed from the local roster are reviewed separately and cleaned at archive.
+        // A normal synchronization never deletes a team/user to repair metadata.
 
         // --- 3. 删除多余的 Group（只处理当前 account_type 的）---
         Map<String, ContestOjEntity> currentTypeTrackedGroups = new LinkedHashMap<>();
@@ -973,6 +791,7 @@ public class ContestPushService {
 
             Map<String, Object> task = new LinkedHashMap<>();
             task.put("account_id", account.getId());
+            task.put("contest_id", contestId);
             task.put("team_id", teamId);
             task.put("name", expected.get("name"));
             task.put("org_id", actualOrgId);
@@ -981,30 +800,24 @@ public class ContestPushService {
             pushTasks.add(task);
         }
 
-        // 标记所有待推送为 pushing
+        // Resolve both resources before any writes; a confirmed create intent permits retry
+        // when the previous response was lost after DOMjudge committed creation.
+        if (!pushTasks.isEmpty()) {
+            IdMaps existing = fetchIdMaps(baseUrl, username, password);
+            Map<String, ContestOjEntity> teamIntents = getTrackedEntities(contestId, "team-create");
+            Map<String, ContestOjEntity> userIntents = getTrackedEntities(contestId, "user-create");
+            for (Map<String, Object> task : pushTasks) {
+                String id = String.valueOf(task.get("team_id"));
+                task.put("config_id", ojConfig.getId());
+                task.put("remote_team_id", existing.teamMap().get(id));
+                task.put("remote_user_id", existing.userMap().get(id));
+                task.put("owned_team", trackedTeams.containsKey(id) || teamIntents.containsKey(id));
+                task.put("owned_user", trackedUsers.containsKey(id) || userIntents.containsKey(id));
+            }
+        }
         for (ContestAccount account : pendingAccounts) {
             account.setPushStatus("pushing");
             contestAccountRepository.save(account);
-        }
-
-        // --- 预处理：批量检查并删除已存在的 team/user（避免创建时冲突）---
-        if (!pushTasks.isEmpty()) {
-            // 批量获取 DOMjudge 上所有 user/team 的 ID 映射
-            IdMaps preMaps = fetchIdMaps(baseUrl, username, password);
-            // 筛选出已存在于 DOMjudge 的 team/user
-            List<DeleteItem> preDeleteList = new ArrayList<>();
-            for (Map<String, Object> task : pushTasks) {
-                String tid = String.valueOf(task.get("team_id"));
-                if (preMaps.userMap().containsKey(tid)) {
-                    preDeleteList.add(new DeleteItem("user", tid));
-                }
-                if (preMaps.teamMap().containsKey(tid)) {
-                    preDeleteList.add(new DeleteItem("team", tid));
-                }
-            }
-            if (!preDeleteList.isEmpty()) {
-                batchDelete(ojConfig, preDeleteList, preMaps.userMap(), preMaps.teamMap());
-            }
         }
 
         // --- 并发推送（纯 HTTP 创建）---
@@ -1103,11 +916,11 @@ public class ContestPushService {
                         Map<String, Object> settings = new LinkedHashMap<>();
                         settings.put("teamCategoryIds", targetCatIds);
                         settings.put("openToAllTeams", false);
-                        wc.updateContestSettings(Integer.parseInt(String.valueOf(contestCid)), settings);
+                        requireDeleteSuccess(wc.updateContestSettings(Integer.parseInt(String.valueOf(contestCid)), settings));
                     }
                 }
             } catch (Exception ex) {
-                // pass
+                errors.add("参赛范围设置未成功，请重试推送核对：" + truncate(ex.getMessage(), 100));
             }
         }
 
@@ -1121,48 +934,60 @@ public class ContestPushService {
     /** 推送单个 team+user，返回结果 — 对应 _push_one */
     private Map<String, Object> pushOne(String baseUrl, String username, String password, Map<String, Object> task) {
         String teamId = String.valueOf(task.get("team_id"));
+        Long contestId = (Long) task.get("contest_id");
+        Integer remoteTeamId = (Integer) task.get("remote_team_id");
+        Integer remoteUserId = (Integer) task.get("remote_user_id");
         try {
-            // 创建 team
-            Map<String, String> teamData = new LinkedHashMap<>();
-            teamData.put("id", teamId);
+            if ((remoteTeamId != null && !Boolean.TRUE.equals(task.get("owned_team")))
+                    || (remoteUserId != null && !Boolean.TRUE.equals(task.get("owned_user")))) {
+                return failResult(teamId, "远端存在未由本场追踪的同名实体，未修改，请先核对所有权");
+            }
             String name = String.valueOf(task.get("name"));
-            teamData.put("name", name);
-            teamData.put("display_name", name);
-            Object orgId = task.get("org_id");
-            if (orgId != null && !String.valueOf(orgId).isEmpty()) {
-                teamData.put("organization_id", String.valueOf(orgId));
+            String orgId = java.util.Objects.toString(task.get("org_id"), "");
+            String groupId = java.util.Objects.toString(task.get("group_id"), "");
+            Map<String, String> teamData = new LinkedHashMap<>();
+            teamData.put("id", teamId);teamData.put("name", name);teamData.put("display_name", name);
+            if (remoteTeamId != null) {
+                var current = domjudgeClient.getRaw(baseUrl, username, password, "/api/v4/teams/" + teamId, 30);
+                if (current.statusCode() != 200) return failResult(teamId, "无法读取原队伍资料，未覆盖更新");
+                Map<String, Object> original = parseMap(current.body());
+                for (String field : List.of("label", "icpc_id", "public_description")) {
+                    if (original.get(field) != null) teamData.put(field, String.valueOf(original.get(field)));
+                }
+                if (original.get("location") instanceof Map<?, ?> location && location.get("description") != null) {
+                    teamData.put("location[description]", String.valueOf(location.get("description")));
+                }
             }
-            Object groupId = task.get("group_id");
-            if (groupId != null && !String.valueOf(groupId).isEmpty()) {
-                teamData.put("group_ids[]", String.valueOf(groupId));
+            teamData.put("organization_id", orgId);
+            if (!groupId.isEmpty()) teamData.put("group_ids[]", groupId);
+            if (remoteTeamId == null) trackEntity(contestId, "team-create", teamId, name + "|" + orgId + "|" + groupId);
+            // DOMjudge's team importer updates the existing external ID in place.
+            HttpResponse<String> response = domjudgeClient.postFormRaw(baseUrl, username, password, "/api/v4/teams", teamData, 30);
+            if (response.statusCode() != 200 && response.statusCode() != 201) return failResult(teamId, "Team: HTTP " + response.statusCode());
+            trackEntity(contestId, "team", teamId, name + "|" + orgId + "|" + groupId);
+            untrackEntity(contestId, "team-create", teamId);
+            if (remoteUserId != null) {
+                if (remoteTeamId == null) {
+                    var checked = domjudgeClient.getRaw(baseUrl, username, password, "/api/v4/teams/" + teamId, 30);
+                    if (checked.statusCode() != 200) return failResult(teamId, "无法确认新队伍内部ID，已保留追踪供重试");
+                    remoteTeamId = ((Number) parseMap(checked.body()).get("teamid")).intValue();
+                }
+                var web = webClientFactory.get((Long) task.get("config_id"), baseUrl, username, password);
+                Map<String, Object> result = web.updateUserPresentation(remoteUserId, name, remoteTeamId);
+                if (!Boolean.TRUE.equals(result.get("ok"))) return failResult(teamId, String.valueOf(result.get("error")));
+            } else {
+                trackEntity(contestId, "user-create", teamId, teamId);
+                Map<String, String> userData = new LinkedHashMap<>();
+                userData.put("username", teamId);userData.put("name", name);
+                userData.put("password", String.valueOf(task.get("password")));
+                userData.put("enabled", "true");userData.put("team_id", teamId);userData.put("roles[]", "team");
+                response = domjudgeClient.postFormRaw(baseUrl, username, password, "/api/v4/users", userData, 30);
+                if (response.statusCode() != 200 && response.statusCode() != 201) return failResult(teamId, "User: HTTP " + response.statusCode());
             }
-            HttpResponse<String> resp = domjudgeClient.postFormRaw(baseUrl, username, password,
-                    "/api/v4/teams", teamData, 30);
-            if (resp.statusCode() != 200 && resp.statusCode() != 201) {
-                return failResult(teamId, "Team: HTTP " + resp.statusCode() + " " + truncate(resp.body(), 100));
-            }
-
-            // 创建 user
-            Map<String, String> userData = new LinkedHashMap<>();
-            userData.put("username", teamId);
-            userData.put("name", name);
-            userData.put("password", String.valueOf(task.get("password")));
-            userData.put("enabled", "true");
-            userData.put("team_id", teamId);
-            userData.put("roles[]", "team");
-            resp = domjudgeClient.postFormRaw(baseUrl, username, password, "/api/v4/users", userData, 30);
-            if (resp.statusCode() != 200 && resp.statusCode() != 201) {
-                return failResult(teamId, "User: HTTP " + resp.statusCode() + " " + truncate(resp.body(), 100));
-            }
-
-            Map<String, Object> ok = new LinkedHashMap<>();
-            ok.put("team_id", teamId);
-            ok.put("ok", true);
-            ok.put("error", null);
-            return ok;
-        } catch (Exception e) {
-            return failResult(teamId, truncate(String.valueOf(e.getMessage()), 200));
-        }
+            trackEntity(contestId, "user", teamId, teamId);
+            untrackEntity(contestId, "user-create", teamId);
+            return Map.of("team_id", teamId, "ok", true);
+        } catch (Exception e) { return failResult(teamId, truncate(String.valueOf(e.getMessage()), 200)); }
     }
 
     private Map<String, Object> failResult(String teamId, String error) {
@@ -1178,164 +1003,87 @@ public class ContestPushService {
     /**
      * 归档清理：删除该比赛推送到 DOMjudge 的所有实体 — 对应 cleanup_contest_entities。
      *
-     * 删除顺序：user → team → group(category) → organization → contest
-     * 通过 external_id 前缀识别属于该比赛的资产。
+     * 仅清理本场追踪的 user/team 和明确绑定的 contest；共享 organization/category 保留。
+     * 每个成功的远端删除单独移除追踪，失败可重试。
      *
      * 返回: {"deleted": int, "failed": int, "errors": list[str]}
      */
     // 同 pushContestToDomjudge：清理流程含远程删除调用，不包长事务（B5）
     public Map<String, Object> cleanupContestEntities(Long contestId) {
         Contest contest = contestRepository.findById(contestId).orElse(null);
-        if (contest == null) {
-            return cleanupResult("比赛不存在");
-        }
-
-        if (contest.getOjConfigId() == null) {
-            return cleanupResult("OJ 配置不存在");
-        }
-        OjConfig ojConfig = ojConfigRepository.findById(contest.getOjConfigId()).orElse(null);
-        if (ojConfig == null) {
-            return cleanupResult("OJ 配置不存在");
-        }
-
-        String baseUrl = ojConfig.getBaseUrl().replaceAll("/+$", "");
-        String username = ojConfig.getUsername();
-        String password = ojConfig.getPassword();
+        if (contest == null) return cleanupResult("比赛不存在");
+        OjConfig config = contest.getOjConfigId() == null ? null : ojConfigRepository.findById(contest.getOjConfigId()).orElse(null);
+        if (config == null) return cleanupResult("OJ 配置不存在");
+        boolean archiveTask = "archiving".equals(contest.getStatus());
         int deleted = 0;
-        int failed = 0;
         List<String> errors = new ArrayList<>();
-
-        // --- 1. 删除 user + team（批量并发）---
-        List<DeleteItem> deleteList = new ArrayList<>();
-        for (String entityType : List.of("user", "team")) {
-            for (ContestOjEntity entity : contestOjEntityRepository.findByContestIdAndEntityType(contestId, entityType)) {
-                deleteList.add(new DeleteItem(entityType, entity.getEntityId()));
-            }
-        }
-
-        if (!deleteList.isEmpty()) {
-            List<String> delErrors = batchDelete(ojConfig, deleteList, null, null);
-            errors.addAll(delErrors);
-            failed += delErrors.size();
-            deleted += deleteList.size() - delErrors.size();
-        }
-
-        // --- 2. 删除 group (category) — 通过 API 查找以 prefix 开头的 category ---
-        DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(), username, password);
-
-        // 查询所有 groups，找到以比赛 prefix 开头的（我们创建的）
-        try {
-            // 用正赛 contest scope 查
-            String cidContest = contest.getOjContestId() != null ? contest.getOjContestId() : contest.getPrefix();
-            HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password,
-                    "/api/v4/contests/" + cidContest + "/groups", 10);
-            List<Map<String, Object>> allGroups = resp.statusCode() == 200 ? parseList(resp.body()) : new ArrayList<>();
-            // 也查热身赛
-            String cidWarmup = contest.getOjWarmupId();
-            if (cidWarmup != null) {
-                HttpResponse<String> resp2 = domjudgeClient.getRaw(baseUrl, username, password,
-                        "/api/v4/contests/" + cidWarmup + "/groups", 10);
-                if (resp2.statusCode() == 200) {
-                    Set<String> existingIds = new HashSet<>();
-                    for (Map<String, Object> g : allGroups) {
-                        existingIds.add(String.valueOf(g.get("id")));
-                    }
-                    for (Map<String, Object> g : parseList(resp2.body())) {
-                        if (!existingIds.contains(String.valueOf(g.get("id")))) {
-                            allGroups.add(g);
-                        }
-                    }
-                }
-            }
-
-            for (Map<String, Object> g : allGroups) {
-                String gid = String.valueOf(g.getOrDefault("id", ""));
-                if (gid.startsWith(contest.getPrefix() + "-")) {
-                    Object catId = g.get("categoryid");
-                    if (catId != null) {
-                        try {
-                            wc.deleteCategory(Integer.parseInt(String.valueOf(catId)));
-                            deleted++;
-                        } catch (Exception e) {
-                            failed++;
-                            errors.add("删除 category " + gid + ": " + truncate(String.valueOf(e.getMessage()), 100));
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            errors.add("查询 groups 失败: " + truncate(String.valueOf(e.getMessage()), 100));
-        }
-
-        // --- 3. 删除 organization (affiliation) — 以 prefix 开头的 ---
-        try {
-            HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password,
-                    "/api/v4/organizations", 10);
-            if (resp.statusCode() == 200) {
-                for (Map<String, Object> org : parseList(resp.body())) {
-                    String orgId = String.valueOf(org.getOrDefault("id", ""));
-                    if (orgId.startsWith(contest.getPrefix())) {
-                        // DOMjudge API 中 organization 的数字 ID 字段是 affilid
-                        Object orgNumericId = org.get("affilid");
-                        if (orgNumericId != null) {
-                            try {
-                                wc.deleteOrganization(Integer.parseInt(String.valueOf(orgNumericId)));
-                                deleted++;
-                            } catch (Exception e) {
-                                failed++;
-                            }
-                        }
-                    }
-                }
-            }
-        } catch (Exception e) {
-            errors.add("清理 affiliations 失败: " + truncate(String.valueOf(e.getMessage()), 100));
-        }
-
-        // --- 4. 删除 DOMjudge 上的比赛 ---
-        List<String> contestIds = new ArrayList<>();
-        if (contest.getOjContestId() != null) {
-            contestIds.add(contest.getOjContestId());
-        }
-        if (contest.getOjWarmupId() != null) {
-            contestIds.add(contest.getOjWarmupId());
-        }
-        for (String cidExt : contestIds) {
-            if (cidExt == null || cidExt.isEmpty()) {
-                continue;
-            }
+        String base = config.getBaseUrl().replaceAll("/+$", "");
+        DomjudgeWebClient web = webClientFactory.get(config.getId(), config.getBaseUrl(), config.getUsername(), config.getPassword());
+        // A successful list response is required before absence may count as deleted.
+        // Global organizations/categories are shared references, never prefix-owned assets.
+        for (String type : List.of("user", "team")) {
+            Map<String, ContestOjEntity> candidates = new LinkedHashMap<>();
+            for (ContestOjEntity entity : contestOjEntityRepository.findByContestIdAndEntityType(contestId, type)) candidates.put(entity.getEntityId(), entity);
+            for (ContestOjEntity entity : contestOjEntityRepository.findByContestIdAndEntityType(contestId, type + "-create")) candidates.putIfAbsent(entity.getEntityId(), entity);
+            List<ContestOjEntity> tracked = new ArrayList<>(candidates.values());
+            if (tracked.isEmpty()) continue;
             try {
-                HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password,
-                        "/api/v4/contests/" + cidExt, 10);
-                if (resp.statusCode() == 200) {
-                    Object numericCid = parseMap(resp.body()).get("cid");
-                    if (numericCid != null) {
-                        wc.deleteContest(Integer.parseInt(String.valueOf(numericCid)));
-                        deleted++;
-                    }
+                HttpResponse<String> response = domjudgeClient.getRaw(base, config.getUsername(), config.getPassword(), "/api/v4/" + type + "s", 30);
+                if (response.statusCode() != 200) throw new IllegalStateException("无法确认远端 " + type + " 列表，HTTP " + response.statusCode());
+                Map<String, Integer> ids = new HashMap<>();
+                for (Map<String, Object> item : parseListStrict(response.body())) {
+                    Object external = "user".equals(type) ? item.get("username") : item.getOrDefault("externalid", item.get("id"));
+                    Object numeric = item.get("user".equals(type) ? "userid" : "teamid");
+                    if (external != null && numeric != null) ids.put(String.valueOf(external), Integer.parseInt(String.valueOf(numeric)));
                 }
-            } catch (Exception e) {
-                failed++;
-                errors.add("删除 contest " + cidExt + ": " + truncate(String.valueOf(e.getMessage()), 100));
+                for (ContestOjEntity entity : tracked) {
+                    requireCleanupActive(contestId, archiveTask);
+                    try {
+                        Integer id = ids.get(entity.getEntityId());
+                        if (id != null) requireDeleteSuccess("user".equals(type) ? web.deleteUser(id) : web.deleteTeam(id));
+                        untrackEntity(contestId, type, entity.getEntityId());
+                        untrackEntity(contestId, type + "-create", entity.getEntityId());
+                        deleted++;
+                    } catch (Exception e) { errors.add(type + " " + entity.getEntityId() + ": " + truncate(e.getMessage(), 100)); }
+                }
+            } catch (java.util.concurrent.CancellationException e) { throw e; }
+            catch (Exception e) { errors.add(truncate(e.getMessage(), 150)); }
+        }
+        // Do not delete a contest while its team/user cleanup is incomplete.
+        if (errors.isEmpty()) {
+            for (String type : List.of("contest", "warmup")) {
+                String id = "contest".equals(type) ? contest.getOjContestId() : contest.getOjWarmupId();
+                if (id == null || id.isBlank()) continue;
+                requireCleanupActive(contestId, archiveTask);
+                try {
+                    HttpResponse<String> response = domjudgeClient.getRaw(base, config.getUsername(), config.getPassword(), "/api/v4/contests/" + id, 30);
+                    if (response.statusCode() == 200) {
+                        Object cid = parseMap(response.body()).get("cid");
+                        if (cid == null) throw new IllegalStateException("远端比赛缺少 cid");
+                        requireDeleteSuccess(web.deleteContest(Integer.parseInt(String.valueOf(cid))));
+                    } else if (response.statusCode() != 404) throw new IllegalStateException("查询比赛失败，HTTP " + response.statusCode());
+                    if ("contest".equals(type)) contest.setOjContestId(null); else contest.setOjWarmupId(null);
+                    contestRepository.updateOjIds(contestId, contest.getOjContestId(), contest.getOjWarmupId(), LocalDateTime.now());
+                    deleted++;
+                } catch (Exception e) { errors.add("contest " + id + ": " + truncate(e.getMessage(), 100)); }
             }
         }
+        if (errors.isEmpty()) {
+            // These remaining records only reference shared metadata, which stays in OJ.
+            contestOjEntityRepository.deleteByContestId(contestId);
+            contestAccountRepository.resetPushStateByContestId(contestId);
+        }
+        return Map.of("deleted", deleted, "failed", errors.size(), "errors", errors);
+    }
 
-        // 清除所有实体跟踪记录
-        contestOjEntityRepository.deleteByContestId(contestId);
+    private void requireCleanupActive(Long contestId, boolean archiveTask) {
+        if (archiveTask && !contestRepository.findById(contestId).map(c -> "archiving".equals(c.getStatus())).orElse(false)) {
+            throw new java.util.concurrent.CancellationException("归档已取消，停止后续清理");
+        }
+    }
 
-        // 重置账号推送状态
-        contestAccountRepository.resetPushStateByContestId(contestId);
-
-        // 清除比赛的 OJ contest ID（已删除）
-        contest.setOjContestId(null);
-        contest.setOjWarmupId(null);
-        contestRepository.save(contest);
-
-        Map<String, Object> results = new LinkedHashMap<>();
-        results.put("deleted", deleted);
-        results.put("failed", failed);
-        results.put("errors", errors);
-        return results;
+    private static void requireDeleteSuccess(Map<String, Object> result) {
+        if (result == null || !Boolean.TRUE.equals(result.get("ok"))) throw new IllegalStateException("远端删除未成功");
     }
 
     // ==================== 工具 ====================
@@ -1344,7 +1092,7 @@ public class ContestPushService {
     private Map<String, Object> simpleResult(String error) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("success", 0);
-        m.put("failed", 0);
+        m.put("failed", 1);
         List<String> errs = new ArrayList<>();
         errs.add(error);
         m.put("errors", errs);
@@ -1355,7 +1103,7 @@ public class ContestPushService {
     private Map<String, Object> cleanupResult(String error) {
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("deleted", 0);
-        m.put("failed", 0);
+        m.put("failed", 1);
         List<String> errs = new ArrayList<>();
         errs.add(error);
         m.put("errors", errs);
@@ -1376,6 +1124,17 @@ public class ContestPushService {
         } catch (Exception e) {
             return new LinkedHashMap<>();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<Map<String, Object>> parseListStrict(String body) {
+        try {
+            Object parsed = mapper.readValue(body, Object.class);
+            if (!(parsed instanceof List<?> list) || list.stream().anyMatch(item -> !(item instanceof Map<?, ?>))) {
+                throw new IllegalArgumentException("OJ 列表响应格式无效");
+            }
+            return (List<Map<String, Object>>) list;
+        } catch (Exception e) { throw new IllegalStateException("无法确认远端实体列表，停止清理", e); }
     }
 
     @SuppressWarnings("unchecked")

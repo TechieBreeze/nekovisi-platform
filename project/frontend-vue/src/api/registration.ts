@@ -180,10 +180,10 @@ export function setSourceGroup(formId: number, data: { source: string; group: st
 
 // ── 导入 / 导出 ───────────────────────────────────────────
 
-/** POST /api/registrations/forms/{formId}/import（同一来源重复导入将替换旧数据） */
+/** POST /api/registrations/forms/{formId}/import（显式追加或替换来源） */
 export function importRecords(
   formId: number,
-  data: { source: string; records: Record<string, unknown>[] },
+  data: { source: string; records: Record<string, unknown>[]; mode?: 'append' | 'replace' },
 ): Promise<BulkImportResult> {
   if (!assertFormWritable(formId, '导入报名')) return rejectFrozen('导入报名')
   return request<BulkImportResult>(`/api/registrations/forms/${formId}/import`, {

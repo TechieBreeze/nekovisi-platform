@@ -73,13 +73,13 @@ public class DomjudgeContestService {
         try {
             if (s.endsWith("Z")) {
                 OffsetDateTime dt = Instant.parse(s).atOffset(ZoneOffset.UTC);
-                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + "+00:00";
+                return web ? WEB_TIME.format(dt.atZoneSameInstant(SHANGHAI)) + " Asia/Shanghai" : DJ_TIME.format(dt) + "+00:00";
             }
             // 归一化 +0000 → +00:00（Java 的 OffsetDateTime 需要冒号）
             s = s.replaceAll("([+-]\\d{2})(\\d{2})$", "$1:$2");
             try {
                 OffsetDateTime dt = OffsetDateTime.parse(s);
-                return web ? WEB_TIME.format(dt) + " Asia/Shanghai" : DJ_TIME.format(dt) + dt.getOffset().getId();
+                return web ? WEB_TIME.format(dt.atZoneSameInstant(SHANGHAI)) + " Asia/Shanghai" : DJ_TIME.format(dt) + dt.getOffset().getId();
             } catch (DateTimeParseException e1) {
                 // 无时区的本地时间。后端契约：前端传的时间就是 Asia/Shanghai 墙钟时间
                 // （东华集训赛场景），不以 JVM systemDefault 为准 —— 容器 TZ 一变，
@@ -122,9 +122,8 @@ public class DomjudgeContestService {
                 if (checkResp.statusCode() == 200) {
                     // 已存在，通过 Web 更新时间配置
                     Object cidObj = parseJson(checkResp.body()).get("cid");
-                    if (cidObj != null) {
-                        updateContestTimesViaWeb(ojConfig, Integer.parseInt(String.valueOf(cidObj)), contestData);
-                    }
+                    if (cidObj == null) throw new IllegalStateException("OJ 响应缺少内部比赛 ID，无法同步设置");
+                    updateContestTimesViaWeb(ojConfig, Integer.parseInt(String.valueOf(cidObj)), contestData);
                     return Map.of("ok", true, "contest_id", contestId);
                 }
             }
@@ -190,10 +189,16 @@ public class DomjudgeContestService {
         }
 
         Object freeze = contestData.get("scoreboard_freeze_duration");
-        if (freeze != null && !String.valueOf(freeze).isBlank()) {
+        if (freeze != null && !String.valueOf(freeze).isBlank()
+                && ScoreboardService.parseDurationToSeconds(String.valueOf(freeze)) > 0) {
             // freeze 相对于结束时间的偏移，Web 表单格式: "+4:00:00"（从开始算的 freeze 时间点）
-            String f = String.valueOf(freeze);
-            settings.put("freezetimeString", f.startsWith("+") ? f : "+" + f);
+            long frozenAfter = ScoreboardService.parseDurationToSeconds(String.valueOf(duration))
+                    - ScoreboardService.parseDurationToSeconds(String.valueOf(freeze));
+            if (frozenAfter < 0) throw new IllegalArgumentException("封榜时长不能超过比赛时长");
+            settings.put("freezetimeString", "+" + (frozenAfter / 3600) + ":"
+                    + String.format("%02d:%02d", frozenAfter / 60 % 60, frozenAfter % 60));
+        } else {
+            settings.put("freezetimeString", "");
         }
 
         Object name = contestData.get("name");
@@ -207,7 +212,12 @@ public class DomjudgeContestService {
 
         DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
                 ojConfig.getUsername(), ojConfig.getPassword());
-        wc.updateContestSettings(cid, settings);
+        if (contestData.containsKey("penalty_time")) settings.put("penaltyTime", contestData.get("penalty_time"));
+        if (contestData.containsKey("public")) settings.put("public", contestData.get("public"));
+        Map<String, Object> result = wc.updateContestSettings(cid, settings);
+        if (result == null || !Boolean.TRUE.equals(result.get("ok"))) {
+            throw new IllegalStateException("DOMjudge 拒绝更新比赛设置");
+        }
     }
 
     /**
@@ -218,7 +228,7 @@ public class DomjudgeContestService {
     public Map<String, Object> buildContestJson(Contest contest, String contestType) {
         Map<String, Object> data = new LinkedHashMap<>();
         if ("warmup".equals(contestType)) {
-            data.put("id", contest.getPrefix() + "-warmup");
+            data.put("id", contest.getOjWarmupId() == null ? contest.getPrefix() + "-warmup" : contest.getOjWarmupId());
             data.put("name", contest.getName() + " - 热身赛");
             data.put("start_time", formatTimeForDj(contest.getWarmupStartTime()));
             data.put("duration", contest.getWarmupDuration() == null || contest.getWarmupDuration().isBlank()
@@ -228,7 +238,7 @@ public class DomjudgeContestService {
             data.put("process_balloons", false);
             data.put("medals", Map.of("enabled", false));
         } else {
-            data.put("id", contest.getPrefix());
+            data.put("id", contest.getOjContestId() == null ? contest.getPrefix() : contest.getOjContestId());
             data.put("name", contest.getName());
             data.put("start_time", formatTimeForDj(contest.getStartTime()));
             data.put("duration", contest.getDuration() == null || contest.getDuration().isBlank()

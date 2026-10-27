@@ -87,8 +87,8 @@ export const TRANSITION_CONSEQUENCES: Record<string, string> = {
   'running→preparing': '回退到准备中，可重新分配座位和账号。',
   'running→finished': '切换后比赛数据将变为只读。',
   'finished→running': '回退到进行中，可继续增量操作。',
-  'finished→archived': '归档是不可逆操作。将清理 DOMjudge 上该比赛的所有数据（team、user、group、organization、contest），清理完成后无法恢复。',
-  'archiving→finished': '中止归档清理，回退到已结束状态。已清理的数据无法恢复。',
+  'finished→archived': '先保存并校验比赛档案，再清理本场 DOMjudge 队伍、用户和比赛。共享组织与组别保留；历史赛果和滚榜可从档案读取。',
+  'archiving→finished': '申请停止后续归档清理，回退到已结束。已经发出的删除无法撤回；比赛档案保留。',
 }
 
 // ─── 座位分配 ─────────────────────────────────────────────────

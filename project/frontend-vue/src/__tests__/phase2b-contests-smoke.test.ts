@@ -154,6 +154,7 @@ const fixtures: Record<string, unknown> = {
   'POST /api/contests/2/scoreboard/fetch': { source: 'draft', scoreboard: scoreboardData, warnings: [] },
   'POST /api/contests/2/create-oj-contests': { contest: 'final2026', warmup: null, errors: [] },
   'PUT /api/contests/2/status': { ...contest2, status: 'running' },
+  'POST /api/contests/2/fix-push?account_type=all': { fixed: 2, deleted_orphans: 0, errors: [] },
   'GET /api/contests/2/verify-push?account_type=all': {
     total_checked: 2,
     consistent: 1,
@@ -483,6 +484,9 @@ describe('Phase 2b 比赛详情 /contests/:contestId', () => {
     expect(document.body.textContent).toContain('推送校验结果')
     expect(document.body.textContent).toContain('一致：1 条')
     expect(document.body.textContent).toContain('孤儿数据（1 条）')
+    expect(calls.some((c) => c.method === 'POST' && c.url === '/api/contests/2/fix-push?account_type=all')).toBe(false)
+    expect(document.body.textContent).toContain('不会删除它们')
+    await clickBodyButton('重新同步')
     const fix = calls.find((c) => c.method === 'POST' && c.url === '/api/contests/2/fix-push?account_type=all')
     expect(fix).toBeTruthy()
   })

@@ -20,11 +20,14 @@ public class ContestCreate {
     private Long ojConfigId;
     private String ojContestId;
     private String ojWarmupId;
+    @jakarta.validation.constraints.Min(6)
+    @jakarta.validation.constraints.Max(20)
     private Integer passwordLength = 10;
     private List<Long> roomIds = new ArrayList<>();
     private String startTime;
     private String duration;
     private String freezeDuration;
+    @jakarta.validation.constraints.Min(0)
     private Integer penaltyTime = 20;
     private String warmupStartTime;
     private String warmupDuration;

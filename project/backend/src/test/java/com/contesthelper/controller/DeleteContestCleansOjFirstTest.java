@@ -309,25 +309,8 @@ class DeleteContestCleansOjFirstTest {
         }
     }
 
-    /**
-     * ⑤ 边界：{@code ojContestId != null} 但 OJ 配置行已被删 → <b>告警但不拦</b>，删除照做。
-     *
-     * <p>这正是 cleanupContestEntities 的静默早返回：{@code ojConfigId == null} 或
-     * {@code findById} 为空时 {@code return cleanupResult("OJ 配置不存在")}，不抛
-     * 异常、一个远端请求都不发、id 也不清。
-     *
-     * <p><b>为什么不拦</b>：没有 base_url/凭据，物理上无从删起；拦下来 = 这场
-     * 比赛永远删不掉，正是本次要消灭的死局换个形式复活。残留的
-     * {@code oj_contest_id} 随比赛行一起消失，代价是 DJ 上可能留一个孤儿比赛，
-     * 由 {@code cleanupOjBeforeDelete} 的 WARN 日志兜底（里面带 id/prefix/ojContestId，
-     * 运维要手工清时找得到）。这与 {@code createContest} 里"同步 OJ 失败不影响建赛"
-     * 是同一个约定：本地主数据归用户决定，外部系统只留告警。
-     *
-     * <p><b>判别力</b>：本条断的是"返回 {deleted:0, errors:[OJ 配置不存在]} 之后
-     * 比赛仍然被删掉"。若实现改成对这个 errors 抛 400 → 比赛还在 → 断言红。
-     */
     @Test
-    void ojContestId在但OJ配置已删_告警不拦_删除成功() {
+    void ojContestId在但OJ配置已删_保留比赛供修复重试() {
         Long formId = newForm("coj-e-" + System.nanoTime());
         Long ojId = newOjConfig("http://127.0.0.1:1/never-used");
         Contest c = newContest("配置已删", pfx("COJE"), formId, ojId, "archived", "coj-e-contest");
@@ -337,41 +320,30 @@ class DeleteContestCleansOjFirstTest {
         doReturn(cleanupResult(0, 0, List.of("OJ 配置不存在")))
                 .when(contestPushService).cleanupContestEntities(anyLong());
         try {
-            assertThat(controller.deleteContest(c.getId()))
-                    .as("配置没了也要删得掉，否则又回到死局").isNotNull();
+            assertThatThrownBy(() -> controller.deleteContest(c.getId())).isInstanceOf(ApiException.class);
 
             verify(contestPushService).cleanupContestEntities(c.getId());
             assertThat(contests.findById(c.getId()))
-                    .as("OJ 配置不存在只是告警，不构成拒删理由").isEmpty();
+                    .as("清理失败必须保留比赛").isPresent();
         } finally {
             contests.deleteById(c.getId());
             forms.deleteById(formId);
         }
     }
 
-    /**
-     * ⑥ 边界：cleanup <b>部分失败</b>（user/team 删了但 contest 删失败）→ 放行 + 留痕。
-     *
-     * <p>策略与 ⑤ 同源：{@code failed > 0} / {@code errors} 非空只记 WARN。
-     * 理由：DJ 侧残留不影响本地这行数据的删除价值，而拦着会让用户再也删不掉
-     * 这场比赛；残留物的去路是日志（含 contestId/prefix/ojContestId/errors）。
-     *
-     * <p><b>判别力</b>：断的是"有 failed/errors 之后比赛仍被删掉"。
-     * 若把策略改成遇错即抛 → 比赛还在 → 红。
-     */
     @Test
-    void cleanup部分失败_放行删除且比赛真被删() {
+    void cleanup部分失败_保留比赛与追踪() {
         Long formId = newForm("coj-f-" + System.nanoTime());
         Long ojId = newOjConfig("http://127.0.0.1:1/never-used");
         Contest c = newContest("部分失败", pfx("COJF"), formId, ojId, "archived", "coj-f-contest");
         doReturn(cleanupResult(2, 1, List.of("删除 contest coj-f-contest: 500")))
                 .when(contestPushService).cleanupContestEntities(anyLong());
         try {
-            assertThat(controller.deleteContest(c.getId())).isNotNull();
+            assertThatThrownBy(() -> controller.deleteContest(c.getId())).isInstanceOf(ApiException.class);
 
             verify(contestPushService).cleanupContestEntities(c.getId());
             assertThat(contests.findById(c.getId()))
-                    .as("部分失败不构成拒删理由（否则比赛永远删不掉）").isEmpty();
+                    .as("清理失败必须保留比赛").isPresent();
         } finally {
             contests.deleteById(c.getId());
             forms.deleteById(formId);
@@ -379,26 +351,18 @@ class DeleteContestCleansOjFirstTest {
         }
     }
 
-    /**
-     * ⑦ 边界：cleanup <b>抛异常</b>（网络不可达等）→ 放行删除。
-     *
-     * <p>与 ⑤⑥ 同一个约定。这里额外锁住"异常被吞掉而不是冒泡"：冒泡会让
-     * DELETE 回 500，而本地删除本来就不该被外部系统拖垮。
-     * 若实现改成不 catch → 异常冒出 → 断言红。
-     */
     @Test
-    void cleanup抛异常_仍然放行删除() {
+    void cleanup抛异常_保留比赛供重试() {
         Long formId = newForm("coj-g-" + System.nanoTime());
         Long ojId = newOjConfig("http://127.0.0.1:1/never-used");
         Contest c = newContest("cleanup 炸了", pfx("COJG"), formId, ojId, "archived", "coj-g-contest");
         doThrow(new IllegalStateException("模拟 DJ 不可达"))
                 .when(contestPushService).cleanupContestEntities(anyLong());
         try {
-            assertThat(controller.deleteContest(c.getId()))
-                    .as("cleanup 抛异常不得冒泡成 500，本地删除继续").isNotNull();
+            assertThatThrownBy(() -> controller.deleteContest(c.getId())).isInstanceOf(ApiException.class);
 
             verify(contestPushService).cleanupContestEntities(c.getId());
-            assertThat(contests.findById(c.getId())).isEmpty();
+            assertThat(contests.findById(c.getId())).isPresent();
         } finally {
             contests.deleteById(c.getId());
             forms.deleteById(formId);
@@ -474,6 +438,7 @@ class DeleteContestCleansOjFirstTest {
         Long formId = newForm("coj-i-" + System.nanoTime());
         Long ojId = newOjConfig("http://127.0.0.1:1/never-used");
         Contest c = newContest("解冻时序", pfx("COJI"), formId, ojId, "archived", "coj-i-contest");
+        doReturn(cleanupResult(1, 0, List.of())).when(contestPushService).cleanupContestEntities(c.getId());
         guard.freeze(formId);
         assertThat(forms.findFrozenFlag(formId)).as("前置：表确实冻上了").isEqualTo(Boolean.TRUE);
 

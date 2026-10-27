@@ -1,0 +1,511 @@
+{
+  "date": "2026-10-27",
+  "branch": "codex/contest-lifecycle",
+  "prefix": "NVLC1027122143",
+  "postgresql": "16.14",
+  "domjudge": "9.0.0",
+  "postgres_tests": {
+    "tests": 61,
+    "failures": 0,
+    "errors": 0,
+    "skipped": 0
+  },
+  "test_classes": [
+    {
+      "name": "PostgresBaselineMigrationTest",
+      "tests": 2,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "ContestFormUniqueIndexPredicateTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "RegistrationFormFreezeIntegrationTest",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "DeleteContestCleansOjFirstTest",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "DeleteContestUnfreezeOrderTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "ContestsSyncAndArchiveGuardTest",
+      "tests": 10,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "RegistrationControllerFrozenResponseTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "ContestInQueryIntegrationTest",
+      "tests": 5,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "SeatServiceIntegrationTest",
+      "tests": 4,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    },
+    {
+      "name": "BatchUpsertIntegrationTest",
+      "tests": 8,
+      "failures": 0,
+      "errors": 0,
+      "skipped": 0
+    }
+  ],
+  "live_checks": [
+    {
+      "check": "formal and warmup contests created",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "repeat sync including Web settings",
+      "pass": true,
+      "detail": {
+        "contest": "NVLC1027122143",
+        "warmup": "NVLC1027122143-warmup",
+        "errors": []
+      }
+    },
+    {
+      "check": "formal and warmup generated",
+      "pass": true,
+      "detail": {
+        "generated_count": 12,
+        "errors": []
+      }
+    },
+    {
+      "check": "all six assigned",
+      "pass": true,
+      "detail": {
+        "assigned_count": 6,
+        "errors": []
+      }
+    },
+    {
+      "check": "seat numbers used",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "push completed with zero failures",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 12,
+        "success": 12,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T04:27:15.729359",
+        "finished_at": "2026-10-27T04:27:19.201672"
+      }
+    },
+    {
+      "check": "formal contest only contains formal teams",
+      "pass": true,
+      "detail": [
+        "NVLC1027122143003",
+        "NVLC1027122143004",
+        "NVLC1027122143005",
+        "NVLC1027122143001",
+        "NVLC1027122143006",
+        "NVLC1027122143002"
+      ]
+    },
+    {
+      "check": "pushed accounts keep passwords and new seat links",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "import problem A",
+      "pass": true,
+      "detail": {
+        "problem_id": "nvlc1027122143a",
+        "messages": {
+          "info": [
+            "Added/updated problem statement from: problem.pdf",
+            "Added/updated 1 sample testcase(s): {1}.{in,ans}",
+            "Saved problem 52"
+          ],
+          "warning": [
+            "No jury solutions added: must associate team with your user first."
+          ],
+          "danger": []
+        }
+      }
+    },
+    {
+      "check": "import problem B",
+      "pass": true,
+      "detail": {
+        "problem_id": "nvlc1027122143b",
+        "messages": {
+          "info": [
+            "Added/updated problem statement from: problem.pdf",
+            "Added/updated 1 sample testcase(s): {1}.{in,ans}",
+            "Saved problem 53"
+          ],
+          "warning": [
+            "No jury solutions added: must associate team with your user first."
+          ],
+          "danger": []
+        }
+      }
+    },
+    {
+      "check": "import problem C",
+      "pass": true,
+      "detail": {
+        "problem_id": "nvlc1027122143c",
+        "messages": {
+          "info": [
+            "Added/updated problem statement from: problem.pdf",
+            "Added/updated 1 sample testcase(s): {1}.{in,ans}",
+            "Saved problem 54"
+          ],
+          "warning": [
+            "No jury solutions added: must associate team with your user first."
+          ],
+          "danger": []
+        }
+      }
+    },
+    {
+      "check": "three real problems attached",
+      "pass": true,
+      "detail": [
+        {
+          "id": "nvlc1027122143a",
+          "label": "A"
+        },
+        {
+          "id": "nvlc1027122143b",
+          "label": "B"
+        },
+        {
+          "id": "nvlc1027122143c",
+          "label": "C"
+        }
+      ]
+    },
+    {
+      "check": "judgehost produced all expected verdicts",
+      "pass": true,
+      "detail": {
+        "182": "AC",
+        "183": "WA",
+        "184": "AC",
+        "185": "AC",
+        "186": "AC",
+        "187": "WA",
+        "188": "WA",
+        "189": "AC",
+        "190": "AC",
+        "191": "AC",
+        "192": "CE",
+        "193": "AC",
+        "194": "AC"
+      }
+    },
+    {
+      "check": "frozen snapshot built",
+      "pass": true,
+      "detail": {
+        "slot": {
+          "slot": 1,
+          "occupied": true,
+          "contest_id": 1,
+          "contest_name": "NVLC1027122143",
+          "saved_at": "2026-10-27T12:31:38+08:00",
+          "team_count": 6,
+          "problem_count": 3,
+          "pending_count": 9,
+          "freeze_enabled": true
+        },
+        "warnings": [],
+        "freeze_enabled": true,
+        "pending_count": 9
+      }
+    },
+    {
+      "check": "zero submission team retained",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "first blood after freeze hidden initially",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "CE does not add a penalty",
+      "pass": true,
+      "detail": {
+        "status": "SOLVED",
+        "attempts": 2,
+        "time": 105,
+        "fts": false,
+        "penalty": 105
+      }
+    },
+    {
+      "check": "recomputed terminal order matches real OJ",
+      "pass": true,
+      "detail": [
+        "NVLC1027122143001",
+        "NVLC1027122143004",
+        "NVLC1027122143003",
+        "NVLC1027122143002",
+        "NVLC1027122143005",
+        "NVLC1027122143006"
+      ]
+    },
+    {
+      "check": "independent grouped awards including zero quotas",
+      "pass": true,
+      "detail": {
+        "NVLC1027122143001": "gold",
+        "NVLC1027122143004": "gold",
+        "NVLC1027122143003": "silver",
+        "NVLC1027122143002": null,
+        "NVLC1027122143005": "silver",
+        "NVLC1027122143006": null
+      }
+    },
+    {
+      "check": "unfinalized OJ archive rejected",
+      "pass": true,
+      "detail": {
+        "status": "failed",
+        "deleted": 0,
+        "failed": 0,
+        "errors": [
+          "OJ 尚未审定终榜，不能归档清理；请先在 OJ 完成比赛审定"
+        ],
+        "started_at": "2026-10-27T04:32:11.613647",
+        "finished_at": "2026-10-27T04:32:12.413946"
+      }
+    },
+    {
+      "check": "failed archive keeps finished state",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "failed archive keeps all remote teams",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "jury login",
+      "pass": true,
+      "detail": 200
+    },
+    {
+      "check": "jury finalize action accepted",
+      "pass": true,
+      "detail": {
+        "status": 200,
+        "url": "http://127.0.0.1/jury/contests/13"
+      }
+    },
+    {
+      "check": "OJ marks contest finalized",
+      "pass": true,
+      "detail": {
+        "started": "2026-10-27T09:21:44.000+08:00",
+        "ended": "2026-10-27T11:21:44.000+08:00",
+        "frozen": "2026-10-27T10:21:44.000+08:00",
+        "thawed": null,
+        "finalized": "2026-10-27T12:32:13.920+08:00",
+        "end_of_updates": null
+      }
+    },
+    {
+      "check": "real archive cleanup completed",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "deleted": 26,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T04:32:49.673055",
+        "finished_at": "2026-10-27T04:32:54.572808"
+      }
+    },
+    {
+      "check": "archived and remote IDs cleared",
+      "pass": true,
+      "detail": "archived"
+    },
+    {
+      "check": "archive preserves judged event feed and all accounts",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "registration frozen",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "remote contest removed ",
+      "pass": true,
+      "detail": 404
+    },
+    {
+      "check": "remote contest removed -warmup",
+      "pass": true,
+      "detail": 404
+    },
+    {
+      "check": "test teams and users actually removed",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "rollcall reads permanent archive after OJ deletion",
+      "pass": true,
+      "detail": {
+        "warnings": [],
+        "source": "archive",
+        "freeze_enabled": true,
+        "slot": {
+          "slot": 2,
+          "occupied": true,
+          "contest_id": 1,
+          "contest_name": "NVLC1027122143",
+          "saved_at": "2026-10-27T12:32:55+08:00",
+          "team_count": 6,
+          "problem_count": 3,
+          "pending_count": 9,
+          "freeze_enabled": true
+        },
+        "pending_count": 9
+      }
+    },
+    {
+      "check": "offline rollcall data exactly matches captured snapshot",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "offline replay source is immutable archive",
+      "pass": true,
+      "detail": {
+        "warnings": [],
+        "source": "archive",
+        "freeze_enabled": true,
+        "slot": {
+          "slot": 3,
+          "occupied": true,
+          "contest_id": 1,
+          "contest_name": "NVLC1027122143",
+          "saved_at": "2026-10-27T13:39:49+08:00",
+          "team_count": 6,
+          "problem_count": 3,
+          "pending_count": 9,
+          "freeze_enabled": true
+        },
+        "pending_count": 9
+      }
+    },
+    {
+      "check": "offline replay data unchanged",
+      "pass": true,
+      "detail": null
+    }
+  ],
+  "rendered_board": {
+    "pending": 0,
+    "rows": [
+      {
+        "name": "NVLC1027122143School-Alice",
+        "penalty": "125",
+        "rank": "1",
+        "solved": "2",
+        "top": 27
+      },
+      {
+        "name": "NVLC1027122143School-Carol",
+        "penalty": "130",
+        "rank": "2",
+        "solved": "2",
+        "top": 82
+      },
+      {
+        "name": "NVLC1027122143School-Eve",
+        "penalty": "155",
+        "rank": "3",
+        "solved": "2",
+        "top": 136
+      },
+      {
+        "name": "NVLC1027122143School-Bob",
+        "penalty": "155",
+        "rank": "4",
+        "solved": "2",
+        "top": 191
+      },
+      {
+        "name": "NVLC1027122143School-Dave",
+        "penalty": "110",
+        "rank": "5",
+        "solved": "1",
+        "top": 246
+      },
+      {
+        "name": "NVLC1027122143School-Zero",
+        "penalty": "0",
+        "rank": "6",
+        "solved": "0",
+        "top": 300
+      }
+    ]
+  },
+  "cleanup": {
+    "existing_identity_sets_unchanged": {
+      "contests": true,
+      "team_ids": true,
+      "user_ids": true
+    },
+    "remaining_test_metadata": {
+      "problem": 0,
+      "team_category": 0,
+      "team_affiliation": 0
+    },
+    "temporary_admin_count": 0
+  }
+}

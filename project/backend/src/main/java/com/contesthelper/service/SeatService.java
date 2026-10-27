@@ -101,6 +101,7 @@ public class SeatService {
         Seat seat = seats.findById(seatId)
                 .orElseThrow(() -> ApiException.notFound("座位不存在"));
 
+        assertUnassigned(List.of(seatId));
         if (Boolean.TRUE.equals(clearSeatNo)) {
             seat.setSeatNo(null);
         }
@@ -198,6 +199,7 @@ public class SeatService {
                 skipped.add(new SkippedSeat(seat.getId(), seat.getX(), seat.getY(), "seat_no_conflict"));
                 continue;
             }
+            assertUnassigned(List.of(seat.getId()));
             seat.setSeatNo(no);
             assigned.add(seat);
         }
@@ -211,6 +213,7 @@ public class SeatService {
     @Transactional
     public int clearNumber(List<Long> seatIds) {
         if (seatIds == null || seatIds.isEmpty()) return 0;
+        assertUnassigned(seatIds);
         List<Seat> list = seats.findByIdIn(seatIds);
         int cleared = 0;
         for (Seat s : list) {
@@ -226,6 +229,12 @@ public class SeatService {
     }
 
     // ───────── 内部工具 ─────────
+
+    private void assertUnassigned(List<Long> ids) {
+        if (!ids.isEmpty() && seatAssignments.countActiveBySeatIds(ids) > 0) {
+            throw ApiException.conflict("座位已被未归档比赛分配，不能改变坐标或编号，请先清除分配");
+        }
+    }
 
     private void validateCoord(int x, int y) {
         if (x < COORD_MIN || x > COORD_MAX || y < COORD_MIN || y > COORD_MAX) {
@@ -332,7 +341,8 @@ public class SeatService {
                     // 无变化
                     continue;
                 }
-                // 重号允许：不做冲突检查（前端高亮提醒）
+                assertUnassigned(List.of(seat.getId()));
+                // Canvas may contain duplicate numbers; assignment validates the entire layout.
                 seat.setSeatNo(newNo);
                 updated.add(seat);
             } else {

@@ -161,7 +161,7 @@ export function updateExportFields(id: number, fields: string[]): Promise<{ ok: 
 export async function exportPrintTable(
   id: number,
   contestName: string,
-  data: { format: 'excel' | 'pdf'; fields: string[]; room_ids: number[] | null },
+  data: { format: 'excel' | 'pdf'; fields: string[]; room_ids: number[] | null; account_type?: 'contest' | 'warmup' },
 ): Promise<void> {
   const res = await fetch(`/api/contests/${id}/export`, {
     method: 'POST',

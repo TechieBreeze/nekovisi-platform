@@ -15,12 +15,19 @@ public class ContestUpdate {
     @Pattern(regexp = "^[a-zA-Z0-9_-]+$")
     private String prefix;
     private Long ojConfigId;
+    @com.fasterxml.jackson.annotation.JsonIgnore
+    private boolean ojConfigIdPresent;
+    @com.fasterxml.jackson.annotation.JsonSetter("oj_config_id")
+    public void setOjConfigId(Long value) { this.ojConfigId = value; this.ojConfigIdPresent = true; }
     private String ojContestId;
     private String ojWarmupId;
+    @jakarta.validation.constraints.Min(6)
+    @jakarta.validation.constraints.Max(20)
     private Integer passwordLength;
     private String startTime;
     private String duration;
     private String freezeDuration;
+    @jakarta.validation.constraints.Min(0)
     private Integer penaltyTime;
     private String warmupStartTime;
     private String warmupDuration;

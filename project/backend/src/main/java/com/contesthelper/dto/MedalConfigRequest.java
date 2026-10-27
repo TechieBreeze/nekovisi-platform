@@ -20,7 +20,7 @@ import java.util.List;
 @Data
 public class MedalConfigRequest {
     @NotBlank
-    @Pattern(regexp = "percent|count|groups", message = "mode 必须是 percent / count / groups 之一")
+    @Pattern(regexp = "percent|count", message = "mode 必须是 percent / count 之一")
     private String mode = "percent";
 
     @Min(value = 0, message = "gold 不能为负数")

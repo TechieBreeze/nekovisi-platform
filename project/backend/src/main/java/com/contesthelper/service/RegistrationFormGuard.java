@@ -83,7 +83,16 @@ public class RegistrationFormGuard {
             throw ApiException.badRequest(
                     "报名表已随比赛归档冻结，不可编辑。如需修改请复制该表新建一张");
         }
+        if (contests.findByFormId(formId).stream().anyMatch(c -> List.of("finished", "archiving", "archived").contains(c.getStatus()))) {
+            throw ApiException.badRequest("比赛已结束或正在归档，报名数据只读");
+        }
         return form;
+    }
+
+    public void assertDestructiveChangeAllowed(Long formId) {
+        if (contests.findByFormId(formId).stream().anyMatch(c -> !"preparing".equals(c.getStatus()))) {
+            throw ApiException.conflict("只有准备期可以替换或删除报名；赛中请使用追加选手或受控信息修正");
+        }
     }
 
     /**

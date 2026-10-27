@@ -75,6 +75,11 @@ class ContestsSyncAndArchiveGuardTest {
     // 同步路径的远程 HTTP：mock 掉以保证测试不依赖 DOMjudge 可用。
     @MockitoSpyBean DomjudgeContestService domjudgeContestService;
 
+    @org.junit.jupiter.api.BeforeEach
+    void reserveCleanupWithoutStartingRemoteWorker() {
+        org.mockito.Mockito.doReturn(true).when(pushTaskService).startCleanupTask(any());
+    }
+
     // ─────────────────── fixture ───────────────────
 
     private Long newForm(String name) {

@@ -105,8 +105,15 @@ public class ContestRoomMappingService {
         if (roomIds == null) {
             return contest;
         }
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
+        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
             throw ApiException.badRequest("已结束/归档的比赛不允许修改机房配置");
+        }
+        Set<Long> removedRooms = contestRooms.findByContestId(contestId).stream()
+                .map(ContestRoom::getRoomId).collect(java.util.stream.Collectors.toSet());
+        removedRooms.removeAll(roomIds);
+        if (!removedRooms.isEmpty() && (!seatAssignments.findByContestId(contestId).isEmpty()
+                || groupMappings.findByContestId(contestId).stream().anyMatch(m -> removedRooms.contains(m.getRoomId())))) {
+            throw ApiException.conflict("移除机房前请先清除座位分配，并移除该机房的组别映射");
         }
         if ("running".equals(contest.getStatus())) {
             Set<Long> current = new HashSet<>();
@@ -172,7 +179,7 @@ public class ContestRoomMappingService {
     @Transactional
     public Contest updateGroupMappings(Long contestId, GroupRoomMappingUpdate data) {
         Contest contest = requireContest(contestId);
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
+        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
             throw ApiException.badRequest("已结束/归档的比赛不允许修改组别映射");
         }
 

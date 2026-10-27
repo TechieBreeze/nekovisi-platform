@@ -7,6 +7,7 @@ import { toast } from 'vue-sonner'
 import { exportPrintTable, getExportCheck, getSeatAssignments } from '@/api/contests'
 import { getForm } from '@/api/registration'
 import { SkeletonTable } from '@/components/common'
+import { Select } from '@/components/ui/select'
 import type { Contest, ExportCheckResult } from '@/types/contest'
 
 import ExportConfigPanel from './ExportConfigPanel.vue'
@@ -21,6 +22,7 @@ const formFields = ref<{ key: string; label: string }[]>([])
 const rooms = ref<{ id: number; name: string; hasAssignments: boolean }[]>([])
 const exportCheck = ref<ExportCheckResult | null>(null)
 const isExporting = ref(false)
+const accountType = ref<'contest' | 'warmup'>('contest')
 
 const hasAccounts = computed(() => props.contest.account_count > 0)
 
@@ -49,7 +51,7 @@ onMounted(async () => {
 async function handleExport(format: 'excel' | 'pdf', fields: string[], roomIds: number[] | null) {
   isExporting.value = true
   try {
-    await exportPrintTable(props.contestId, props.contest.name, { format, fields, room_ids: roomIds })
+    await exportPrintTable(props.contestId, props.contest.name, { format, fields, room_ids: roomIds, account_type: accountType.value })
     toast.success('导出成功')
   } catch (err) {
     toast.error(`导出失败：${(err as Error).message}`)
@@ -75,6 +77,10 @@ async function handleExport(format: 'excel' | 'pdf', fields: string[], roomIds: 
     </p>
 
     <template v-else>
+      <label class="flex items-center gap-3 text-sm">
+        账号类型
+        <Select v-model="accountType" class="w-36" :options="[{ value: 'contest', label: '正赛账号' }, { value: 'warmup', label: '热身赛账号' }]" />
+      </label>
       <!-- 导出前检查警告 -->
       <div v-if="exportCheck && exportCheck.warnings.length > 0" class="space-y-1 rounded-lg border border-warning/30 bg-warning-muted p-3">
         <div class="flex items-center gap-2 text-sm font-medium text-warning">

@@ -46,19 +46,21 @@ public class RollcallController {
     private final ScoreboardCacheService scoreboardCacheService;
     private final RollcallDataAssembler assembler;
     private final RollcallSlotService slotService;
+    private final com.contesthelper.service.ContestArchiveService archives;
 
     public RollcallController(ContestRepository contests,
                               ScoreboardService scoreboardService,
                               EventFeedService eventFeedService,
                               ScoreboardCacheService scoreboardCacheService,
                               RollcallDataAssembler assembler,
-                              RollcallSlotService slotService) {
+                              RollcallSlotService slotService, com.contesthelper.service.ContestArchiveService archives) {
         this.contests = contests;
         this.scoreboardService = scoreboardService;
         this.eventFeedService = eventFeedService;
         this.scoreboardCacheService = scoreboardCacheService;
         this.assembler = assembler;
         this.slotService = slotService;
+        this.archives = archives;
     }
 
     // ==================== 槽位 ====================
@@ -133,6 +135,7 @@ public class RollcallController {
                                         @RequestParam int slot,
                                         @RequestParam(defaultValue = "false") boolean overwrite) {
         Contest contest = requireContest(contestId);
+        if ("archived".equals(contest.getStatus())) return archivedSnapshot(contest, slot, overwrite);
         Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, null);
         String content = String.valueOf(rendered.get("content"));
 
@@ -189,29 +192,22 @@ public class RollcallController {
 
     // ==================== 辅助 ====================
 
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> archivedSnapshot(Contest contest, int slot, boolean overwrite) {
+        Map<String, Object> archived = archives.read(contest.getId());
+        if (!(archived.get("rollcall") instanceof Map<?, ?>)) throw ApiException.notFound("该比赛档案没有赛果");
+        Map<String, Object> data = (Map<String, Object>) archived.get("rollcall");
+        boolean freeze = Boolean.TRUE.equals(archived.get("freeze_enabled"));
+        int pending = data.get("pending") instanceof List<?> list ? list.size() : 0;
+        var meta = slotService.writeSlot(slot, contest.getId(), contest.getName(), data, overwrite, freeze, pending);
+        return Map.of("slot", meta, "warnings", archived.getOrDefault("warnings", List.of()),
+                "freeze_enabled", freeze, "pending_count", pending, "source", "archive");
+    }
+
     /** Freeze award assignments with the data, using the same contest policy as the scoreboard. */
     @SuppressWarnings("unchecked")
     private RollcallDataAssembler.AssembleResult assembleForContest(String content, Contest contest) {
-        RollcallDataAssembler.AssembleResult r = assembler.assemble(content, contest.getName());
-        Map<String, Object> data = r.data();
-        List<String> order = (List<String>) data.get("finalOrder");
-        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
-        List<Map<String, Object>> teams = (List<Map<String, Object>>) data.get("teams");
-        List<Map<String, Object>> rows = new ArrayList<>();
-        for (int i = 0; i < order.size(); i++) {
-            String id = order.get(i);
-            Map<String, Object> team = teams.stream().filter(t -> id.equals(t.get("id"))).findFirst().orElseThrow();
-            Map<String, Object> cells = (Map<String, Object>) finals.get(id);
-            long solved = cells.values().stream().filter(c -> c instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"))).count();
-            rows.add(new LinkedHashMap<>(Map.of("team_id", id, "rank", i + 1, "num_solved", solved,
-                    "group", team.getOrDefault("group", ""))));
-        }
-        Map<String, Object> medals = new LinkedHashMap<>();
-        for (Map<String, Object> row : scoreboardService.calculateMedals(rows, contest.getMedalConfig())) {
-            medals.put(String.valueOf(row.get("team_id")), row.get("medal"));
-        }
-        data.put("medals", medals);
-        return r;
+        return com.contesthelper.service.RollcallSnapshotBuilder.assemble(assembler, scoreboardService, content, contest);
     }
 
     private String readCachedEventFeed(Long contestId, String source) {

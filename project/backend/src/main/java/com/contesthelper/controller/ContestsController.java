@@ -225,8 +225,8 @@ public class ContestsController {
         contest.setStatus("preparing");
         contest.setFormId(data.getFormId());
         contest.setOjConfigId(data.getOjConfigId());
-        contest.setOjContestId(data.getOjContestId());
-        contest.setOjWarmupId(data.getOjWarmupId());
+        contest.setOjContestId(isSet(data.getOjContestId()) ? data.getOjContestId() : null);
+        contest.setOjWarmupId(isSet(data.getOjWarmupId()) ? data.getOjWarmupId() : null);
         contest.setPasswordLength(data.getPasswordLength() == null ? 10 : data.getPasswordLength());
         contest.setStartTime(data.getStartTime());
         contest.setDuration(data.getDuration());
@@ -246,6 +246,7 @@ public class ContestsController {
             contest = transactionTemplate.execute(tx -> {
                 // 占用校验放进事务：与 INSERT 同一事务，冲突由唯一索引兜底。
                 registrationFormGuard.assertNotUsedByOccupyingContest(data.getFormId(), null);
+                assertUniqueOjIdentity(toSave);
                 Contest saved = contests.save(toSave);
                 if (data.getRoomIds() != null) {
                     for (Long roomId : data.getRoomIds()) {
@@ -307,10 +308,10 @@ public class ContestsController {
     public ContestResponse updateContest(@PathVariable Long contestId, @Valid @RequestBody ContestUpdate data) {
         Contest contest = requireContest(contestId);
         // Bug-5/6 修复：archived 比赛任何字段都不允许修改（先前守卫仅拦截 finished/archived 基本字段）
-        if ("archived".equals(contest.getStatus())) {
-            throw ApiException.badRequest("已归档比赛不允许修改");
+        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("已结束或归档中的比赛不允许修改基本信息");
         }
-        if (List.of("finished", "archived").contains(contest.getStatus())) {
+        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
             if (data.getName() != null || data.getPrefix() != null
                     || data.getOjConfigId() != null || data.getPasswordLength() != null) {
                 throw ApiException.badRequest("已结束/归档的比赛不允许修改基本信息");
@@ -326,17 +327,26 @@ public class ContestsController {
         // 所以 updateContest 不需要一表一比赛校验（form_id 建后不变，
         // 归档/删除时的冻结逻辑不受影响）。若将来加 formId，这里要补
         // assertNotUsedByActiveContest(formId, contestId)。
+        boolean identityChange = (data.getPrefix() != null && !java.util.Objects.equals(data.getPrefix(), contest.getPrefix()))
+                || (data.isOjConfigIdPresent() && !java.util.Objects.equals(data.getOjConfigId(), contest.getOjConfigId()))
+                || (data.getOjContestId() != null && !java.util.Objects.equals(data.getOjContestId(), java.util.Objects.toString(contest.getOjContestId(), "")))
+                || (data.getOjWarmupId() != null && !java.util.Objects.equals(data.getOjWarmupId(), java.util.Objects.toString(contest.getOjWarmupId(), "")));
+        if (identityChange && (!"preparing".equals(contest.getStatus())
+                || !contestAccounts.findByContestId(contestId).isEmpty()
+                || contest.getOjContestId() != null || contest.getOjWarmupId() != null
+                || ojEntities.countByContestId(contestId) > 0)) {
+            throw ApiException.conflict("比赛身份已被账号或 OJ 使用，不能修改前缀或 OJ 绑定");
+        }
+        Contest proposed = new Contest();
+        proposed.setId(contestId);
+        proposed.setPrefix(data.getPrefix() == null ? contest.getPrefix() : data.getPrefix());
+        proposed.setOjConfigId(data.isOjConfigIdPresent() ? data.getOjConfigId() : contest.getOjConfigId());
+        proposed.setOjContestId(data.getOjContestId() == null ? contest.getOjContestId() : data.getOjContestId());
+        proposed.setOjWarmupId(data.getOjWarmupId() == null ? contest.getOjWarmupId() : data.getOjWarmupId());
+        assertUniqueOjIdentity(proposed);
         if (data.getName() != null) contest.setName(data.getName());
         if (data.getPrefix() != null) contest.setPrefix(data.getPrefix());
-        // 注意：显式传 {"oj_config_id": null} 目前无法表达「解绑」—— Jackson
-        // 无法区分「显式 null」与「字段缺省」，两者都让 data.getOjConfigId() 为 null，
-        // 于是这里保持不动（返回 200 但没解绑）。
-        // 这是已知的语义缺口，需要解绑时应走 PUT {"oj_config_id": ""} 之类的显式约定，
-        // 或给 ContestUpdate 加一个 Boolean ojConfigIdPresent 标志位区分二者。
-        // 当前不擅自改语义（会影响现有前端调用），仅记录在此。
-        if (data.getOjConfigId() != null) {
-            contest.setOjConfigId(data.getOjConfigId());
-        }
+        if (data.isOjConfigIdPresent()) contest.setOjConfigId(data.getOjConfigId());
         if (data.getOjContestId() != null) contest.setOjContestId(data.getOjContestId().isEmpty() ? null : data.getOjContestId());
         if (data.getOjWarmupId() != null) contest.setOjWarmupId(data.getOjWarmupId().isEmpty() ? null : data.getOjWarmupId());
         if (data.getPasswordLength() != null) contest.setPasswordLength(data.getPasswordLength());
@@ -361,6 +371,7 @@ public class ContestsController {
     public ContestResponse deleteContest(@PathVariable Long contestId) {
         // ── 1. 只读 + 守卫（无事务，不持连接）──
         Contest snapshot = requireContest(contestId);
+        if (pushTaskService.hasRunningPush(contestId)) throw ApiException.conflict("账号推送尚未结束，不能删除比赛");
         if ("archiving".equals(snapshot.getStatus())) {
             // 这条守卫与 OJ 残留无关，必须保留：archiving 意味着 PushTaskService
             // 的后台 cleanup 任务正在跑（startCleanupTask 只认 archiving），
@@ -399,56 +410,33 @@ public class ContestsController {
         });
     }
 
-    /**
-     * 删除比赛前把该场在 DOMjudge 上的残留清掉（"先清后删"）。
-     *
-     * <p><b>为什么清理失败也照样删</b>：这个方法只影响 DJ 侧，本地数据该不该被
-     * 删除是另一件事。三种失败一律"记 WARN + 放行删除"，理由分别是——
-     * <ul>
-     *   <li><b>OJ 配置不存在</b>（{@code ojConfigId} 为 null 或配置行已删）：
-     *       cleanupContestEntities 在开头就 {@code return cleanupResult("OJ 配置不存在")}
-     *       且**不抛异常**，一个远端请求都没发、也不清 id。此时物理上无从删起
-     *       （没有 base_url/凭据），拦下来只会让比赛永远删不掉 —— 正是本次要
-     *       消灭的死局换个形式复活。残留的 oj_contest_id 随比赛行一起消失，
-     *       所以日志必须把 id/prefix 一起打出来，运维要手工清 DJ 时还能找得到。</li>
-     *   <li><b>部分失败</b>（user/team 删了但 contest 删失败，failed&gt;0 或
-     *       errors 非空）：DJ 侧残留不影响本地这行数据的删除价值，而拦着会让
-     *       用户再也删不掉这场比赛，权衡下来放行 + 记 errors 更合理。</li>
-     *   <li><b>cleanup 抛异常</b>（网络不可达、序列化炸了等）：同上，放行。</li>
-     * </ul>
-     * 三种情形的兜底都是日志 —— 与 createContest 里"同步 OJ 失败不影响建赛"
-     * 同一个约定：**本地主数据归用户决定，外部系统只留告警**。
-     */
+    /** Preserve tracking and credentials until remote cleanup has actually succeeded. */
     private void cleanupOjBeforeDelete(Contest contest) {
         Map<String, Object> result;
-        try {
-            result = contestPushService.cleanupContestEntities(contest.getId());
-        } catch (Exception e) {
-            log.warn("[Contests] 删除比赛前清理 OJ 数据抛异常，已放行删除（DOMjudge 侧可能残留）"
-                            + " contestId={} name={} prefix={} ojConfigId={} ojContestId={} ojWarmupId={} cause={}",
-                    contest.getId(), contest.getName(), contest.getPrefix(), contest.getOjConfigId(),
-                    contest.getOjContestId(), contest.getOjWarmupId(), e.toString(), e);
-            return;
+        try { result = contestPushService.cleanupContestEntities(contest.getId()); }
+        catch (Exception e) { throw ApiException.conflict("远端清理失败，已保留比赛供重试：" + e.getMessage()); }
+        if (result == null || toInt(result.get("failed")) > 0
+                || (result.get("errors") instanceof List<?> errors && !errors.isEmpty())) {
+            throw ApiException.conflict("远端清理未完成，已保留比赛及实体追踪，请修复 OJ 连接后重试");
         }
-        if (result == null) {
-            log.warn("[Contests] 删除比赛前清理 OJ 数据未返回结果，已放行删除（DOMjudge 侧可能残留）"
-                            + " contestId={} name={} prefix={} ojContestId={} ojWarmupId={}",
-                    contest.getId(), contest.getName(), contest.getPrefix(),
-                    contest.getOjContestId(), contest.getOjWarmupId());
-            return;
+    }
+
+    private void assertUniqueOjIdentity(Contest candidate) {
+        if (candidate.getOjConfigId() == null) return;
+        Set<String> ids = ojIdentityIds(candidate);
+        for (Contest other : contests.findAllByOrderByIdDesc()) {
+            if (java.util.Objects.equals(other.getId(), candidate.getId())
+                    || !java.util.Objects.equals(other.getOjConfigId(), candidate.getOjConfigId())) continue;
+            Set<String> overlap = new HashSet<>(ids);overlap.retainAll(ojIdentityIds(other));
+            if (!overlap.isEmpty()) throw ApiException.conflict("同一 OJ 上的比赛身份与「" + other.getName() + "」冲突，请使用独立前缀和 OJ 比赛 ID");
         }
-        int failed = toInt(result.get("failed"));
-        List<?> errors = result.get("errors") instanceof List<?> l ? l : List.of();
-        // 判据是"有 failed 或有 errors"，不是 deleted==0：deleted==0 在
-        // 「OJ 配置不存在」和「本就没有可删的东西」两种完全相反的情形下都成立。
-        if (failed > 0 || !errors.isEmpty()) {
-            log.warn("[Contests] 删除比赛前清理 OJ 数据未完全成功，已放行删除（DOMjudge 侧有残留）"
-                            + " contestId={} name={} prefix={} ojConfigId={} ojContestId={} ojWarmupId={}"
-                            + " deleted={} failed={} errors={}",
-                    contest.getId(), contest.getName(), contest.getPrefix(), contest.getOjConfigId(),
-                    contest.getOjContestId(), contest.getOjWarmupId(),
-                    toInt(result.get("deleted")), failed, errors);
-        }
+    }
+
+    private Set<String> ojIdentityIds(Contest c) {
+        Set<String> ids = new HashSet<>(List.of(c.getPrefix(), c.getPrefix() + "-warmup"));
+        if (isSet(c.getOjContestId())) ids.add(c.getOjContestId());
+        if (isSet(c.getOjWarmupId())) ids.add(c.getOjWarmupId());
+        return ids;
     }
 
     private static int toInt(Object o) {
@@ -461,7 +449,8 @@ public class ContestsController {
     @Transactional
     public ContestResponse updateContestStatus(@PathVariable Long contestId,
                                                    @Valid @RequestBody ContestStatusUpdate data) {
-        Contest contest = requireContest(contestId);
+        Contest contest = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (pushTaskService.hasRunningPush(contestId)) throw ApiException.conflict("账号推送尚未结束，请等待完成后再切换比赛状态");
         List<String> allowed = VALID_TRANSITIONS.getOrDefault(contest.getStatus(), List.of());
         if (!allowed.contains(data.getStatus())) {
             throw ApiException.badRequest("不允许从「" + contest.getStatus() + "」切换到「" + data.getStatus() + "」");
@@ -492,23 +481,7 @@ public class ContestsController {
                     || contest.getOjWarmupId() != null
                     || ojEntityCount > 0;
             if (claimsOj) {
-                // 边界：声称同步过、但 OJ 配置已被删（DELETE /api/oj-configs/{id}
-                // 不检查是否有比赛在用它，且 contests.oj_config_id 上没有外键，
-                // 所以这个状态是真实可达的）。此时**拒绝归档**而不是静默归档。
-                //
-                // 理由：cleanupContestEntities 在 ojConfigId 缺失/配置行不存在时
-                // 返回 {"deleted":0,"failed":0,"errors":["OJ 配置不存在"]} 且**不抛异常**，
-                // runCleanup 于是照常把比赛置 archived —— 而它的清库副作用
-                // （清 entities、清 oj_contest_id）全在那个提前 return 之后，
-                // 一次都没执行。结果是「archived + oj_contest_id 还在」，
-                // 既没清掉 OJ 数据，又因为 deleteContest 见到 ojContestId != null
-                // 永久拒绝删除（VALID_TRANSITIONS 里 archived → 空，状态也回不去）
-                // —— 正是本次修复要消灭的死局，换个入口复活而已。
-                //
-                // 拒绝归档让用户仍停在 finished（可重试、可改配置），报错里直接给出
-                // 恢复动作：重建该 OJ 配置后重新归档；确实不需要了就手动清空
-                // oj_contest_id 再归档。与 deleteContest 的「先归档清 OJ 再删」
-                // 是同一套"不制造半吊子状态"的约定。
+                // Keep remote references recoverable; never archive an unreachable OJ as success.
                 String missingOjConfig = describeUnreachableOjConfig(contest.getOjConfigId());
                 if (missingOjConfig != null) {
                     throw ApiException.badRequest(missingOjConfig);
@@ -519,7 +492,9 @@ public class ContestsController {
                 contest.setStatus("archiving");
                 contest.setUpdatedAt(LocalDateTime.now());
                 contests.save(contest);
-                pushTaskService.startCleanupTask(contestId);
+                if (!pushTaskService.startCleanupTask(contestId)) {
+                    throw ApiException.conflict("上一次清理任务尚未结束，请等待任务停止后重试");
+                }
                 return buildContestResponse(contest);
             } else {
                 pushTaskService.archiveContest(contestId);
@@ -547,9 +522,7 @@ public class ContestsController {
                 ? "该比赛记录了 OJ 比赛 ID，但未关联 OJ 实例（OJ 配置已被删除或解绑）"
                 : "该比赛记录了 OJ 比赛 ID，但它关联的 OJ 配置（id=" + ojConfigId + "）已不存在";
         return "无法归档：" + reason
-                + "，OJ 数据无法清理（归档会留下 oj_contest_id 脏数据且比赛再也删不掉）。"
-                + "请先在「账号 → OJ 配置」中重建该 OJ 配置后重新归档；"
-                + "若确认 OJ 侧已无残留，请在比赛概览中手动清空 oj_contest_id / oj_warmup_id 后再归档。";
+                + "，OJ 数据无法清理。请恢复原 OJ 配置与连接后重试；已保留本地比赛和追踪记录。";
     }
 
     // ==================== Room Association ====================
@@ -584,11 +557,12 @@ public class ContestsController {
     public Map<String, Object> assignSeats(@PathVariable Long contestId,
                                            @RequestParam(defaultValue = "false") boolean force,
                                            @RequestParam(defaultValue = "random") String mode) {
-        Contest contest = requireContest(contestId);
+        Contest contest = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (pushTaskService.hasRunningPush(contestId)) throw ApiException.conflict("账号正在同步，请完成后再调整座位");
         if (force && !"preparing".equals(contest.getStatus())) {
             throw ApiException.badRequest("只有赛前状态可以全量重分配");
         }
-        if (!force && List.of("finished", "archived").contains(contest.getStatus())) {
+        if (!force && List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
             throw ApiException.badRequest("比赛已结束，无法分配座位");
         }
         return seatAssignmentService.assignSeatsForContest(contestId, force, mode);
@@ -641,7 +615,9 @@ public class ContestsController {
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", a.getId());
             item.put("seat_id", seat.getId());
-            item.put("seat_label", seat.getLabel());
+            item.put("seat_label", seat.getSeatNo() == null ? seat.getLabel() : seat.getSeatNo().toString());
+            item.put("seat_no", seat.getSeatNo());
+            item.put("seat_coordinate", seat.getLabel());
             item.put("room_id", room.getId());
             item.put("room_name", room.getName());
             item.put("registration_id", a.getRegistrationId() == null ? 0 : a.getRegistrationId());
@@ -654,7 +630,7 @@ public class ContestsController {
             Room room = roomMap.get(roomId);
             if (room == null) continue;
             List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
-            long totalSeats = roomSeats.size();
+            long totalSeats = roomSeats.stream().filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0).count();
             List<Map<String, Object>> groupAssignments = roomGroups.getOrDefault(roomId, List.of());
             Map<String, Object> rg = new LinkedHashMap<>();
             rg.put("room_id", roomId);
@@ -682,11 +658,13 @@ public class ContestsController {
     @DeleteMapping("/{contestId}/seat-assignments")
     @Transactional
     public Map<String, Object> clearSeatAssignments(@PathVariable Long contestId) {
-        Contest contest = requireContest(contestId);
+        Contest contest = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (pushTaskService.hasRunningPush(contestId)) throw ApiException.conflict("账号正在同步，请完成后再调整座位");
         if (!"preparing".equals(contest.getStatus())) {
             throw ApiException.badRequest("只有赛前状态可以清除座位分配");
         }
         List<SeatAssignment> all = seatAssignments.findByContestId(contestId);
+        contestAccounts.clearSeatAssignmentIds(contestId);
         seatAssignments.deleteAll(all);
         return Map.of("ok", true, "deleted_count", all.size());
     }
@@ -743,8 +721,8 @@ public class ContestsController {
     // 长事务会一直占着 Hikari 连接（Round 4 B5）。落库走短事务。
     public Map<String, Object> createOjContests(@PathVariable Long contestId) {
         Contest contest = requireContest(contestId);
-        if ("archived".equals(contest.getStatus())) {
-            throw ApiException.badRequest("已归档的比赛不能同步到 OJ");
+        if (List.of("archiving", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("归档中的比赛不能同步到 OJ");
         }
         if (contest.getOjConfigId() == null) {
             throw ApiException.badRequest("比赛未关联 OJ 实例");
@@ -825,7 +803,8 @@ public class ContestsController {
             if (Boolean.TRUE.equals(result.get("ok"))) {
                 contest.setOjContestId(String.valueOf(result.get("contest_id")));
                 results.put("contest", result.get("contest_id"));
-                applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                String settingsError = applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                if (settingsError != null) errors.add(settingsError);
                 syncedContest = true;
             } else {
                 errors.add("正赛: " + result.get("error"));
@@ -837,7 +816,8 @@ public class ContestsController {
             if (Boolean.TRUE.equals(result.get("ok"))) {
                 contest.setOjWarmupId(String.valueOf(result.get("contest_id")));
                 results.put("warmup", result.get("contest_id"));
-                applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                String settingsError = applyContestWebSettings(ojConfig, String.valueOf(result.get("contest_id")), null);
+                if (settingsError != null) errors.add(settingsError);
                 syncedWarmup = true;
             } else {
                 errors.add("热身赛: " + result.get("error"));
@@ -907,7 +887,7 @@ public class ContestsController {
     }
 
     /** 创建比赛后通过 Web 界面设置 — 对应 _apply_contest_web_settings */
-    private void applyContestWebSettings(OjConfig ojConfig, String contestExtId, List<String> groupIds) {
+    private String applyContestWebSettings(OjConfig ojConfig, String contestExtId, List<String> groupIds) {
         try {
             Object data = domjudge.getJson(ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword(),
                     "/api/v4/contests/" + contestExtId, 10);
@@ -915,20 +895,23 @@ public class ContestsController {
             if (data instanceof Map<?, ?> m && m.get("cid") != null) {
                 cid = String.valueOf(m.get("cid"));
             }
-            if (cid == null) return;
+            if (cid == null) return "OJ 比赛已同步，但无法确认内部 ID，Web 设置未完成，请重试同步";
             var wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(), ojConfig.getUsername(), ojConfig.getPassword());
             Map<String, Object> settings = new LinkedHashMap<>();
             settings.put("openToAllTeams", false);
             settings.put("medalsEnabled", false);
             if (groupIds != null) {
-                settings.put("teamCategories", groupIds);
+                settings.put("teamCategoryIds", groupIds);
             }
-            wc.updateContestSettings(Integer.parseInt(cid), settings);
+            Map<String, Object> updated = wc.updateContestSettings(Integer.parseInt(cid), settings);
+            if (updated == null || !Boolean.TRUE.equals(updated.get("ok"))) return "OJ 比赛已同步，但参赛范围设置失败，请重试同步";
+            return null;
         } catch (Exception e) {
             // Web 设置失败不影响比赛创建/同步（比赛已在 DJ 侧建好），
             // 但必须留痕：openToAllTeams / medals 没关掉是真实的安全与业务问题。
             log.warn("[Contests] 同步后设置 DOMjudge Web 选项失败 contestExtId={} cause={}",
                     contestExtId, e.getMessage(), e);
+            return "OJ 比赛已同步，但 Web 设置未完成，请检查连接后重试";
         }
     }
 
@@ -1001,11 +984,11 @@ public class ContestsController {
         String mediaType;
         String filename;
         if ("excel".equals(data.getFormat())) {
-            content = contestExportService.exportPrintTableExcel(contestId, data.getFields(), data.getRoomIds());
+            content = contestExportService.exportPrintTableExcel(contestId, data.getFields(), data.getRoomIds(), data.getAccountType());
             filename = contest.getName() + "_打印表.xlsx";
             mediaType = "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet";
         } else {
-            content = contestExportService.exportPrintTablePdf(contestId, data.getFields(), data.getRoomIds());
+            content = contestExportService.exportPrintTablePdf(contestId, data.getFields(), data.getRoomIds(), data.getAccountType());
             filename = contest.getName() + "_打印表.pdf";
             mediaType = "application/pdf";
         }
@@ -1193,6 +1176,8 @@ public class ContestsController {
     @Transactional
     public Map<String, Object> updateMedalConfig(@PathVariable Long contestId, @Valid @RequestBody MedalConfigRequest config) {
         Contest contest = requireContest(contestId);
+        com.contesthelper.service.MedalPolicy.validate(medalToMap(config));
+        if (List.of("archiving", "archived").contains(contest.getStatus())) throw ApiException.conflict("归档期间奖项配置只读");
         contest.setMedalConfig(medalToMap(config));
         contest.setUpdatedAt(LocalDateTime.now());
         contests.save(contest);
@@ -1585,184 +1570,20 @@ public class ContestsController {
         }
     }
 
-    /** 修复校验问题：重置不一致账号为 pending，删除孤儿数据 — 对应 routers/contests.py fix_push */
-    @Transactional
+    /** Requeue owned accounts without discarding their remote ownership or deleting resources. */
     public Map<String, Object> fixPushInternal(Long contestId, String accountType) {
-        Contest contest = requireContest(contestId);
-        // 归档守卫（ADV40）：与 push-to-oj / syncContestToOj / fix-push 同口径——
-        // 已归档的比赛不允许再调用任何会改动账号状态的端点。归档时 cleanup
-        // 已经把 OJ 数据清掉（9796418）、表已冻结（10d1ef5），再 fix 是 no-op。
-        if ("archived".equals(contest.getStatus())) {
-            throw ApiException.badRequest("已归档的比赛不能修复推送不一致");
-        }
-        // 必须先挡 ojConfigId == null：findById(null) 会让 Hibernate 抛
-        // InvalidDataAccessApiUsageException("The given id must not be null")，
-        // 被 GlobalExceptionHandler 兜成 500。
-        // 实测：未关联 OJ 的比赛调 fix-push 稳定 500（ADV40）。
-        // 同 mockGenerate 的做法：缺关联是客户端/业务状态问题，回 400。
-        if (contest.getOjConfigId() == null) {
-            throw ApiException.badRequest("比赛未关联 OJ 实例");
-        }
-        OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId())
-                .orElseThrow(() -> ApiException.badRequest("OJ 配置不存在"));
-
-        Map<String, Object> result = pushVerifyService.verifyPushStatus(contestId, accountType);
-        List<Map<String, Object>> issues = castListOfMaps(result.get("issues"));
-        List<Map<String, Object>> orphans = castListOfMaps(result.get("orphans"));
-
-        Set<String> SKIP_DETAILS = Set.of("org_name_mismatch", "group_name_mismatch",
-                "missing_team_categories", "incomplete_team_categories", "wrong_team_categories");
-
-        int fixed = 0;
-        int deletedOrphans = 0;
-        List<String> errors = new ArrayList<>();
-
-        // 重置不一致账号为 pending
-        for (Map<String, Object> issue : issues) {
-            String detail = String.valueOf(issue.getOrDefault("detail", ""));
-            if (SKIP_DETAILS.contains(detail)) {
-                continue;
+        if (!List.of("contest", "warmup", "all").contains(accountType)) throw ApiException.badRequest("无效账号类型");
+        return transactionTemplate.execute(tx -> {
+            Contest contest = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+            if (!List.of("preparing", "running").contains(contest.getStatus())) throw ApiException.conflict("当前比赛状态不允许修复账号同步");
+            if (contest.getOjConfigId() == null || !ojConfigs.existsById(contest.getOjConfigId())) throw ApiException.badRequest("OJ 配置不存在");
+            if (pushTaskService.hasRunningPush(contestId)) throw ApiException.conflict("账号正在同步，请完成后再修复");
+            int fixed = 0;
+            for (String type : "all".equals(accountType) ? List.of("contest", "warmup") : List.of(accountType)) {
+                fixed += contestAccounts.markPendingForSync(contestId, type);
             }
-            Object usernameObj = issue.get("username");
-            if (usernameObj == null) {
-                continue;
-            }
-            String username = String.valueOf(usernameObj);
-            if (username.isBlank()) {
-                continue;
-            }
-            untrack(contestId, "user", username);
-            untrack(contestId, "team", username);
-            List<ContestAccount> accs = contestAccounts.findByContestIdAndUsername(contestId, username);
-            for (ContestAccount acc : accs) {
-                if (!"all".equals(accountType) && !accountType.equals(acc.getAccountType())) {
-                    continue;
-                }
-                acc.setPushStatus("pending");
-                acc.setPushedAt(null);
-                acc.setPushError(null);
-                contestAccounts.save(acc);
-            }
-            fixed++;
-        }
-
-        // 处理孤儿数据
-        List<String[]> orphanDeleteList = new ArrayList<>();
-        for (Map<String, Object> orphan : orphans) {
-            Object orphanIdObj = orphan.get("username");
-            if (orphanIdObj == null) {
-                continue;
-            }
-            String orphanId = String.valueOf(orphanIdObj);
-            if (orphanId.isBlank()) {
-                continue;
-            }
-            String detail = String.valueOf(orphan.getOrDefault("detail", ""));
-            if ("orphan_team".equals(detail)) {
-                orphanDeleteList.add(new String[]{"user", orphanId});
-                orphanDeleteList.add(new String[]{"team", orphanId});
-            } else if ("orphan_org".equals(detail)) {
-                try {
-                    Object orgData = domjudge.getJson(ojConfig.getBaseUrl(), ojConfig.getUsername(),
-                            ojConfig.getPassword(), "/api/v4/organizations/" + orphanId, 10);
-                    if (orgData instanceof Map<?, ?> om && om.get("affilid") != null) {
-                        var wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
-                                ojConfig.getUsername(), ojConfig.getPassword());
-                        wc.deleteOrganization(Integer.parseInt(String.valueOf(om.get("affilid"))));
-                    }
-                } catch (Exception e) {
-                    errors.add("删除 org " + orphanId + ": " + truncateMsg(e.getMessage()));
-                }
-                untrack(contestId, "organization", orphanId);
-            } else if ("orphan_group".equals(detail) || "empty_group".equals(detail)) {
-                if (orphanId.contains("/")) {
-                    String cidPart = orphanId.split("/", 2)[0];
-                    String groupExtId = orphanId.split("/", 2)[1];
-                    try {
-                        Object groupData = domjudge.getJson(ojConfig.getBaseUrl(), ojConfig.getUsername(),
-                                ojConfig.getPassword(), "/api/v4/contests/" + cidPart + "/groups/" + groupExtId, 10);
-                        if (groupData instanceof Map<?, ?> gm && gm.get("categoryid") != null) {
-                            var wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
-                                    ojConfig.getUsername(), ojConfig.getPassword());
-                            wc.deleteCategory(Integer.parseInt(String.valueOf(gm.get("categoryid"))));
-                        }
-                    } catch (Exception e) {
-                        errors.add("删除 group " + groupExtId + ": " + truncateMsg(e.getMessage()));
-                    }
-                }
-                String orphanGroupExt = orphanId.contains("/") ? orphanId.split("/", 2)[1] : orphanId;
-                Map<String, ContestOjEntity> trackedGroups = contestPushService.getTrackedEntities(contestId, "group");
-                for (ContestOjEntity entity : trackedGroups.values()) {
-                    if (entity.getEntityName() != null && !entity.getEntityName().isBlank()
-                            && entity.getEntityName().split("\\|")[0].equals(orphanGroupExt)) {
-                        ojEntities.delete(entity);
-                        break;
-                    }
-                }
-            }
-            deletedOrphans++;
-        }
-
-        // 批量删除孤儿 team/user（通过 API 查询 id + Web 删除）
-        for (String[] item : orphanDeleteList) {
-            String type = item[0];
-            String username = item[1];
-            try {
-                String apiPath = "user".equals(type)
-                        ? "/api/v4/users/" + username : "/api/v4/teams/" + username;
-                Object data = domjudge.getJson(ojConfig.getBaseUrl(), ojConfig.getUsername(),
-                        ojConfig.getPassword(), apiPath, 10);
-                if (data instanceof Map<?, ?> dm) {
-                    Object idObj = "user".equals(type) ? dm.get("userid") : dm.get("teamid");
-                    if (idObj != null) {
-                        var wc = webClientFactory.get(ojConfig.getId(), ojConfig.getBaseUrl(),
-                                ojConfig.getUsername(), ojConfig.getPassword());
-                        if ("user".equals(type)) {
-                            wc.deleteUser(Integer.parseInt(String.valueOf(idObj)));
-                        } else {
-                            wc.deleteTeam(Integer.parseInt(String.valueOf(idObj)));
-                        }
-                    }
-                }
-            } catch (Exception e) {
-                errors.add("删除 " + type + " " + username + ": " + truncateMsg(e.getMessage()));
-            }
-        }
-
-        // group_name_mismatch：重置跟踪让推送时更新
-        for (Map<String, Object> issue : issues) {
-            String detail = String.valueOf(issue.getOrDefault("detail", ""));
-            if ("group_name_mismatch".equals(detail)) {
-                Object groupRefObj = issue.get("username");
-                String groupRef = groupRefObj == null ? "" : String.valueOf(groupRefObj);
-                if (groupRef.contains("/")) {
-                    String cidPart = groupRef.split("/", 2)[0];
-                    String prefix = (contest.getOjWarmupId() != null && cidPart.equals(contest.getOjWarmupId()))
-                            ? "warmup:" : "contest:";
-                    Map<String, ContestOjEntity> trackedGroups = contestPushService.getTrackedEntities(contestId, "group");
-                    List<ContestOjEntity> toDelete = new ArrayList<>();
-                    for (Map.Entry<String, ContestOjEntity> e : trackedGroups.entrySet()) {
-                        if (e.getKey().startsWith(prefix)) {
-                            toDelete.add(e.getValue());
-                        }
-                    }
-                    ojEntities.deleteAll(toDelete);
-                    fixed++;
-                }
-            }
-        }
-
-        Map<String, Object> out = new LinkedHashMap<>();
-        out.put("fixed", fixed);
-        out.put("deleted_orphans", deletedOrphans);
-        out.put("errors", errors);
-        return out;
-    }
-
-    private String truncateMsg(String msg) {
-        if (msg == null) {
-            return "";
-        }
-        return msg.length() <= 100 ? msg : msg.substring(0, 100);
+            return Map.<String, Object>of("fixed", fixed, "deleted_orphans", 0, "errors", List.of(),
+                    "message", "已保留原远端身份并标记待同步；未删除孤儿或共享资源");
+        });
     }
 }

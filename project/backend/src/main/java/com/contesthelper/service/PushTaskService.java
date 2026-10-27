@@ -42,7 +42,7 @@ public class PushTaskService {
     public static class PushTaskStatus {
         private Long contestId;
         private String accountType;
-        private String status = "idle";
+        private volatile String status = "idle";
         private int total;
         private int success;
         private int failed;
@@ -56,7 +56,7 @@ public class PushTaskService {
     @Setter
     public static class CleanupTaskStatus {
         private Long contestId;
-        private String status = "idle";
+        private volatile String status = "idle";
         private int deleted;
         private int failed;
         private List<String> errors = new ArrayList<>();
@@ -73,17 +73,19 @@ public class PushTaskService {
     private final ContestAccountRepository contestAccounts;
     private final RegistrationFormGuard formGuard;
     private final TransactionTemplate transactionTemplate;
+    private final ContestArchiveService archives;
 
     public PushTaskService(ContestPushService contestPushService,
                            ContestRepository contests,
                            ContestAccountRepository contestAccounts,
                            RegistrationFormGuard formGuard,
-                           PlatformTransactionManager txManager) {
+                           PlatformTransactionManager txManager, ContestArchiveService archives) {
         this.contestPushService = contestPushService;
         this.contests = contests;
         this.contestAccounts = contestAccounts;
         this.formGuard = formGuard;
         this.transactionTemplate = new TransactionTemplate(txManager);
+        this.archives = archives;
     }
 
     // ==================== 推送任务 ====================
@@ -105,19 +107,29 @@ public class PushTaskService {
 
     /** 启动后台推送任务。如果已在运行则返回 False — 对应 start_push_task */
     public boolean startPushTask(Long contestId, String accountType, boolean force) {
+        if (!List.of("contest", "warmup", "all").contains(accountType)) throw ApiException.badRequest("无效账号类型");
         String key = taskKey(contestId, accountType);
-        synchronized (tasks) {
-            PushTaskStatus existing = tasks.get(key);
-            if (existing != null && "running".equals(existing.getStatus())) {
-                return false; // 已在运行
+        Boolean reserved = transactionTemplate.execute(tx -> {
+            Contest current = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+            if (!List.of("preparing", "running").contains(current.getStatus())) throw ApiException.conflict("比赛当前状态不允许推送");
+            if (force && "running".equals(current.getStatus())) throw ApiException.conflict("比赛进行中不能删除重建账号");
+            synchronized (tasks) {
+                if (tasks.values().stream().anyMatch(t -> contestId.equals(t.getContestId()) && "running".equals(t.getStatus()))
+                        || "running".equals(getCleanupStatus(contestId).getStatus())) return false;
+                PushTaskStatus existing = tasks.get(key);
+                if (existing != null && "running".equals(existing.getStatus())) {
+                    return false; // 已在运行
+                }
+                PushTaskStatus task = new PushTaskStatus();
+                task.setContestId(contestId);
+                task.setAccountType(accountType);
+                task.setStatus("running");
+                task.setStartedAt(nowIso());
+                tasks.put(key, task);
             }
-            PushTaskStatus task = new PushTaskStatus();
-            task.setContestId(contestId);
-            task.setAccountType(accountType);
-            task.setStatus("running");
-            task.setStartedAt(nowIso());
-            tasks.put(key, task);
-        }
+            return true;
+        });
+        if (!Boolean.TRUE.equals(reserved)) return false;
 
         // 在后台线程执行
         Thread thread = new Thread(() -> runPush(contestId, accountType, key, force),
@@ -125,6 +137,10 @@ public class PushTaskService {
         thread.setDaemon(true);
         thread.start();
         return true;
+    }
+
+    public boolean hasRunningPush(Long contestId) {
+        return tasks.values().stream().anyMatch(t -> contestId.equals(t.getContestId()) && "running".equals(t.getStatus()));
     }
 
     /** 后台线程执行推送 — 对应 _run_push */
@@ -207,12 +223,12 @@ public class PushTaskService {
             synchronized (tasks) {
                 PushTaskStatus task = tasks.get(key);
                 if (task != null) {
-                    task.setStatus("completed");
                     task.setSuccess(toInt(result.get("success")));
                     task.setFailed(toInt(result.get("failed")));
                     task.setErrors(castErrors(result.get("errors")));
                     task.setTotal(task.getSuccess() + task.getFailed());
                     task.setFinishedAt(nowIso());
+                    task.setStatus(task.getErrors().isEmpty() ? "completed" : "failed");
                 }
             }
         } catch (Exception e) {
@@ -239,9 +255,9 @@ public class PushTaskService {
         synchronized (tasks) {
             PushTaskStatus task = tasks.get(key);
             if (task != null) {
-                task.setStatus("failed");
                 task.setErrors(List.of(message));
                 task.setFinishedAt(nowIso());
+                task.setStatus("failed");
             }
         }
     }
@@ -273,7 +289,12 @@ public class PushTaskService {
      * @return true 已启动；false 已在运行
      * @throws ApiException 400 比赛不存在或状态不允许
      */
-    public boolean startCleanupTask(Long contestId) {
+    public synchronized boolean startCleanupTask(Long contestId) {
+        synchronized (tasks) {
+            if (tasks.values().stream().anyMatch(t -> contestId.equals(t.getContestId()) && "running".equals(t.getStatus()))) {
+                throw ApiException.conflict("账号推送尚未结束，不能启动清理");
+            }
+        }
         Contest contest = contests.findById(contestId)
                 .orElseThrow(() -> ApiException.notFound("比赛不存在"));
         String status = contest.getStatus();
@@ -299,9 +320,21 @@ public class PushTaskService {
             cleanupTasks.put(contestId, task);
         }
 
-        Thread thread = new Thread(() -> runCleanup(contestId), "contest-cleanup-" + contestId);
-        thread.setDaemon(true);
-        thread.start();
+        Runnable launch = () -> {
+            Thread thread = new Thread(() -> runCleanup(contestId), "contest-cleanup-" + contestId);
+            thread.setDaemon(true);
+            thread.start();
+        };
+        // The worker must not observe the old finished state before archiving commits.
+        if (org.springframework.transaction.support.TransactionSynchronizationManager.isSynchronizationActive()) {
+            org.springframework.transaction.support.TransactionSynchronizationManager.registerSynchronization(
+                    new org.springframework.transaction.support.TransactionSynchronization() {
+                        @Override public void afterCommit() { launch.run(); }
+                        @Override public void afterCompletion(int status) {
+                            if (status != STATUS_COMMITTED) failCleanup(contestId, "归档启动事务已回滚");
+                        }
+                    });
+        } else launch.run();
         return true;
     }
 
@@ -311,7 +344,19 @@ public class PushTaskService {
         try {
             Contest contest = contests.findById(contestId).orElse(null);
             formId = contest == null ? null : contest.getFormId();
+            archives.ensureArchive(contestId);
             Map<String, Object> result = contestPushService.cleanupContestEntities(contestId);
+            synchronized (cleanupTasks) {
+                CleanupTaskStatus task = cleanupTasks.get(contestId);
+                if (task != null) {
+                    task.setDeleted(toInt(result.get("deleted")));
+                    task.setFailed(toInt(result.get("failed")));
+                    task.setErrors(castErrors(result.get("errors")));
+                }
+            }
+            if (toInt(result.get("failed")) > 0 || !castErrors(result.get("errors")).isEmpty()) {
+                throw new IllegalStateException("清理未完成：" + String.join("；", castErrors(result.get("errors"))));
+            }
 
             // 归档的唯一入口：状态 → archived 与冻结报名表必须原子完成。
             // 原先只有 status→archived 在这里（B2，绕过了 ContestsController 的冻结），
@@ -322,16 +367,20 @@ public class PushTaskService {
             // runCleanup 跑在裸 daemon 线程上，**自调用绕过 Spring 代理**，
             // @Transactional 根本不生效（Round 4 B5 同一个坑）。守卫抛异常时
             // 状态与冻结必须一起回滚，所以必须是真事务。
-            transactionTemplate.executeWithoutResult(tx -> doArchive(contestId));
+            transactionTemplate.executeWithoutResult(tx -> {
+                Contest current = contests.findLockedById(contestId).orElseThrow();
+                if (!"archiving".equals(current.getStatus())) throw new java.util.concurrent.CancellationException("归档已取消");
+                doArchive(contestId);
+            });
 
             synchronized (cleanupTasks) {
                 CleanupTaskStatus task = cleanupTasks.get(contestId);
                 if (task != null) {
-                    task.setStatus("completed");
                     task.setDeleted(toInt(result.get("deleted")));
                     task.setFailed(toInt(result.get("failed")));
                     task.setErrors(castErrors(result.get("errors")));
                     task.setFinishedAt(nowIso());
+                    task.setStatus("completed");
                 }
             }
         } catch (Exception e) {
@@ -357,7 +406,16 @@ public class PushTaskService {
      */
     @Transactional
     public void archiveContest(Long contestId) {
+        archives.ensureArchive(contestId);
         doArchive(contestId);
+    }
+
+    @org.springframework.context.event.EventListener(org.springframework.boot.context.event.ApplicationReadyEvent.class)
+    public void resumeInterruptedCleanup() {
+        for (Contest c : contests.findByStatus("archiving")) {
+            try { startCleanupTask(c.getId()); }
+            catch (Exception e) { log.error("无法恢复归档任务 contestId={}", c.getId(), e); }
+        }
     }
 
     /**
@@ -418,9 +476,9 @@ public class PushTaskService {
         synchronized (cleanupTasks) {
             CleanupTaskStatus task = cleanupTasks.get(contestId);
             if (task != null) {
-                task.setStatus("failed");
                 task.setErrors(List.of(message));
                 task.setFinishedAt(nowIso());
+                task.setStatus("failed");
             }
         }
     }

@@ -66,6 +66,12 @@ public class EventFeedService {
     private final ContestRepository contestRepository;
     private final OjConfigRepository ojConfigRepository;
     private final OjScoreboardFactory adapterFactory;
+    private ScoreboardService scoreboardService;
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public void setScoreboardService(ScoreboardService scoreboardService) {
+        this.scoreboardService = scoreboardService;
+    }
 
     public EventFeedService(AppProperties props, ContestRepository contestRepository,
                             OjConfigRepository ojConfigRepository, OjScoreboardFactory adapterFactory) {
@@ -315,7 +321,25 @@ public class EventFeedService {
      * 返回 Map（key 与 Python RenderResult 字段一致），供上层直接读取 content / warnings。
      */
     public Map<String, Object> renderEventFeed(Long contestId, OjScoreboardBase.RawScoreboardData raw) {
-        RenderResult r = renderEventFeed(contestId, false, null, null, null, null, raw);
+        List<Map<String, Object>> groups = null;
+        Map<String, String> teamGroups = null;
+        if (scoreboardService != null) {
+            if (raw == null) raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
+            Contest contest = contestRepository.findById(contestId).orElseThrow();
+            var mapping = scoreboardService.buildTeamGroupMapping(contest, new ArrayList<>(raw.teams().keySet()));
+            groups = new ArrayList<>();
+            teamGroups = new LinkedHashMap<>();
+            Map<String, String> groupIds = new LinkedHashMap<>();
+            for (String name : mapping.groupNames()) {
+                String id = "g-" + java.util.UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8));
+                groups.add(Map.of("id", id, "name", name));
+                groupIds.put(name, id);
+            }
+            for (var entry : mapping.teamGroupMap().entrySet()) {
+                if (groupIds.containsKey(entry.getValue())) teamGroups.put(entry.getKey(), groupIds.get(entry.getValue()));
+            }
+        }
+        RenderResult r = renderEventFeed(contestId, false, groups, teamGroups, null, null, raw);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("content", r.content());
         m.put("warnings", r.warnings());
@@ -516,6 +540,7 @@ public class EventFeedService {
             Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
 
             OffsetDateTime endedDt = startDt.plus(durationDelta);
+            if (!testMode && endedDt.isAfter(OffsetDateTime.now())) return null;
             boolean freezeEnabled = !freezeDelta.isZero() && !freezeDelta.isNegative();
             OffsetDateTime frozenDt = freezeEnabled ? endedDt.minus(freezeDelta) : null;
 
@@ -523,9 +548,10 @@ public class EventFeedService {
             stateData.put("started", formatIsoDatetime(startDt));
             stateData.put("frozen", frozenDt != null ? formatIsoDatetime(frozenDt) : null);
             stateData.put("ended", formatIsoDatetime(endedDt));
-            stateData.put("finalized", formatIsoDatetime(endedDt.plusMinutes(1)));
-            result.setFinalizedSnapshot(true);
-            result.setFinalizedSource("user_confirmed_snapshot");
+            stateData.put("finalized", null);
+            result.setFinalizedSnapshot(false);
+            result.setFinalizedSource(testMode ? "test_only" : "ended_unfinalized");
+            result.getWarnings().add("比赛已结束，但 OJ 尚未审定终榜；本快照仅用于预览，不能作为正式归档");
             return stateData;
         }
 

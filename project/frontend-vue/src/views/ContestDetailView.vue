@@ -207,7 +207,7 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
 
     <!-- 归档清理任务卡（AsyncTaskBar card 形态，轮询 cleanup-status） -->
     <AsyncTaskBar
-      v-if="isArchiving && cleanupStatus"
+      v-if="cleanupStatus && (isArchiving || cleanupStatus.status === 'failed')"
       variant="card"
       title="正在清理 DOMjudge 数据..."
       :status="cleanupStatus.status === 'idle' ? 'running' : cleanupStatus.status"

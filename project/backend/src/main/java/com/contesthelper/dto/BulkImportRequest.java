@@ -13,6 +13,9 @@ import java.util.Map;
 @Data
 public class BulkImportRequest {
     @NotBlank
+    @jakarta.validation.constraints.Pattern(regexp = "append|replace")
+    private String mode = "replace";
+    @NotBlank
     private String source;
     @NotEmpty
     private List<Map<String, Object>> records;

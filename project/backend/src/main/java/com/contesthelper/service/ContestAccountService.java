@@ -21,17 +21,19 @@ public class ContestAccountService {
     private final RegistrationRepository registrations;
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
+    private final PushTaskService pushTasks;
 
     public ContestAccountService(ContestRepository contests,
                                  RegistrationFormRepository forms,
                                  RegistrationRepository registrations,
                                  SeatAssignmentRepository seatAssignments,
-                                 ContestAccountRepository contestAccounts) {
+                                 ContestAccountRepository contestAccounts, PushTaskService pushTasks) {
         this.contests = contests;
         this.forms = forms;
         this.registrations = registrations;
         this.seatAssignments = seatAssignments;
         this.contestAccounts = contestAccounts;
+        this.pushTasks = pushTasks;
     }
 
     /**
@@ -113,8 +115,9 @@ public class ContestAccountService {
      */
     @Transactional
     public Map<String, Object> generateContestAccounts(Long contestId, Integer passwordLength) {
-        Contest contest = contests.findById(contestId)
+        Contest contest = contests.findLockedById(contestId)
             .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (pushTasks.hasRunningPush(contestId)) throw ApiException.conflict("账号正在同步，请完成后再生成增量账号");
         // Round 11 / R11-B-06 + 已知 R10/A-11 修正：守卫补 archiving + frozen 两个状态
         // - finished/archived：比赛已结束/已归档（已知）
         // - archiving：归档流程中（OJ cleanup 异步期间），状态从 finished→archived 中间态
@@ -184,6 +187,7 @@ public class ContestAccountService {
         }
 
         // --- 生成热身赛账号 ---
+        if ("running".equals(contest.getStatus()) || (contest.getWarmupStartTime() == null && contest.getOjWarmupId() == null)) return result(totalGenerated, errors);
         String warmupPrefix = contest.getPrefix() + "-";
         int warmupMax = getMaxAccountIndex(contestId, warmupPrefix);
         List<Registration> ungeneratedWarmup =
@@ -220,19 +224,21 @@ public class ContestAccountService {
 
     /** 从报名数据构建 display_name — 对应 _build_display_name */
     private String buildDisplayName(Map<String, Object> regData, List<Map<String, Object>> formFields) {
-        String school = extractField(regData, formFields, "学校");
-        String name = extractField(regData, formFields, "姓名");
+        return displayName(regData, new ArrayList<>(formFields));
+    }
 
-        if (!school.isEmpty() && !name.isEmpty()) {
-            return school + "-" + name;
-        } else if (!name.isEmpty()) {
-            return name;
-        } else if (!school.isEmpty()) {
-            return school;
-        } else {
-            List<Object> values = new ArrayList<>(regData.values());
-            return values.isEmpty() ? "" : String.valueOf(values.get(0));
+    public static String displayName(Map<String, Object> data, List<Object> fields) {
+        List<Map<String, Object>> definitions = new ArrayList<>();
+        for (Object field : fields) if (field instanceof Map<?, ?> map) {
+            @SuppressWarnings("unchecked") Map<String, Object> definition = (Map<String, Object>) map;
+            definitions.add(definition);
         }
+        String school = extractField(data, definitions, "学校"), name = extractField(data, definitions, "姓名");
+        if (!school.isBlank() && !name.isBlank()) return school + "-" + name;
+        if (!name.isBlank()) return name;
+        if (!school.isBlank()) return school;
+        return definitions.stream().map(f -> data.get(String.valueOf(f.get("key"))))
+                .filter(Objects::nonNull).map(String::valueOf).findFirst().orElse("");
     }
 
     /** 将 JSON 存储的字段定义（List<Object> of Map）转为 List<Map<String,Object>> */

@@ -1,0 +1,643 @@
+{
+  "date": "2026-10-27",
+  "fixture_prefix": "NVLC1027141043",
+  "environment": {
+    "domjudge": "9.0.0",
+    "postgresql": "16.14",
+    "judging": "real C compiler / judgehost"
+  },
+  "discovered_and_fixed": {
+    "nested_contest_form": "Old parser omitted nested contest problem fields; test submissions were lost in the disposable contest. Restored problem associations and created a new AC/WA/AC baseline before final verification.",
+    "user_team_choice": "DOMjudge user team selection is a transient choice index; verify API binding and preserve form selection."
+  },
+  "baseline": {
+    "identities": {
+      "NVLC1027141043003": {
+        "team": 3822,
+        "user": 3536
+      },
+      "NVLC1027141043001": {
+        "team": 3823,
+        "user": 3538
+      },
+      "NVLC1027141043005": {
+        "team": 3824,
+        "user": 3537
+      },
+      "NVLC1027141043002": {
+        "team": 3825,
+        "user": 3539
+      },
+      "NVLC1027141043006": {
+        "team": 3826,
+        "user": 3541
+      },
+      "NVLC1027141043004": {
+        "team": 3827,
+        "user": 3540
+      },
+      "NVLC1027141043-003": {
+        "team": 3828,
+        "user": 3543
+      },
+      "NVLC1027141043-001": {
+        "team": 3829,
+        "user": 3542
+      },
+      "NVLC1027141043-005": {
+        "team": 3830,
+        "user": 3544
+      },
+      "NVLC1027141043-006": {
+        "team": 3831,
+        "user": 3545
+      },
+      "NVLC1027141043-004": {
+        "team": 3832,
+        "user": 3546
+      },
+      "NVLC1027141043-002": {
+        "team": 3833,
+        "user": 3547
+      },
+      "NVLC1027141043007": {
+        "team": 3834,
+        "user": 3548
+      }
+    },
+    "history": {
+      "submissions": [
+        {
+          "language_id": "c",
+          "time": "2026-10-27T13:20:44.255+08:00",
+          "contest_time": "0:10:00.255",
+          "team_id": "NVLC1027141043001",
+          "problem_id": "nvlc1027141043a",
+          "files": [
+            {
+              "href": "contests/NVLC1027141043/submissions/198/files",
+              "mime": "application/zip",
+              "filename": "submission.zip"
+            }
+          ],
+          "submitid": 198,
+          "id": "198",
+          "entry_point": null,
+          "import_error": null
+        },
+        {
+          "language_id": "c",
+          "time": "2026-10-27T13:30:44.255+08:00",
+          "contest_time": "0:20:00.255",
+          "team_id": "NVLC1027141043002",
+          "problem_id": "nvlc1027141043a",
+          "files": [
+            {
+              "href": "contests/NVLC1027141043/submissions/199/files",
+              "mime": "application/zip",
+              "filename": "submission.zip"
+            }
+          ],
+          "submitid": 199,
+          "id": "199",
+          "entry_point": null,
+          "import_error": null
+        },
+        {
+          "language_id": "c",
+          "time": "2026-10-27T13:40:44.255+08:00",
+          "contest_time": "0:30:00.255",
+          "team_id": "NVLC1027141043002",
+          "problem_id": "nvlc1027141043a",
+          "files": [
+            {
+              "href": "contests/NVLC1027141043/submissions/200/files",
+              "mime": "application/zip",
+              "filename": "submission.zip"
+            }
+          ],
+          "submitid": 200,
+          "id": "200",
+          "entry_point": null,
+          "import_error": null
+        }
+      ],
+      "judgements": [
+        {
+          "start_time": "2026-10-27T14:30:16.867+08:00",
+          "start_contest_time": "1:19:32.867",
+          "end_time": "2026-10-27T14:30:17.650+08:00",
+          "end_contest_time": "1:19:33.650",
+          "max_run_time": 0.002,
+          "submission_id": "198",
+          "id": "301",
+          "valid": true,
+          "judgement_type_id": "AC"
+        },
+        {
+          "start_time": "2026-10-27T14:30:17.634+08:00",
+          "start_contest_time": "1:19:33.634",
+          "end_time": "2026-10-27T14:30:18.293+08:00",
+          "end_contest_time": "1:19:34.292",
+          "max_run_time": 0.001,
+          "submission_id": "199",
+          "id": "302",
+          "valid": true,
+          "judgement_type_id": "WA"
+        },
+        {
+          "start_time": "2026-10-27T14:30:18.396+08:00",
+          "start_contest_time": "1:19:34.396",
+          "end_time": "2026-10-27T14:30:19.050+08:00",
+          "end_contest_time": "1:19:35.050",
+          "max_run_time": 0.001,
+          "submission_id": "200",
+          "id": "303",
+          "valid": true,
+          "judgement_type_id": "AC"
+        }
+      ],
+      "scores": {
+        "NVLC1027141043001": {
+          "num_solved": 1,
+          "total_time": 10
+        },
+        "NVLC1027141043002": {
+          "num_solved": 1,
+          "total_time": 50
+        },
+        "NVLC1027141043004": {
+          "num_solved": 0,
+          "total_time": 0
+        },
+        "NVLC1027141043005": {
+          "num_solved": 0,
+          "total_time": 0
+        },
+        "NVLC1027141043003": {
+          "num_solved": 0,
+          "total_time": 0
+        },
+        "NVLC1027141043007": {
+          "num_solved": 0,
+          "total_time": 0
+        },
+        "NVLC1027141043006": {
+          "num_solved": 0,
+          "total_time": 0
+        }
+      }
+    }
+  },
+  "checks": [
+    {
+      "check": "only edited contestant accounts marked dirty",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "synchronization result 0",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 2,
+        "success": 2,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T06:31:05.326508",
+        "finished_at": "2026-10-27T06:31:08.333640"
+      }
+    },
+    {
+      "check": "name and school updated in place",
+      "pass": true,
+      "detail": {
+        "teamid": 3823,
+        "userid": 3538
+      }
+    },
+    {
+      "check": "old competitor password still works",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "local-only edit does not dirty OJ account",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "all original Team/User numeric IDs preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old submissions and judgements unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old scores unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old passwords and seat numbers preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "only one new formal account generated 2",
+      "pass": true,
+      "detail": {
+        "generated_count": 1,
+        "errors": []
+      }
+    },
+    {
+      "check": "only new contestant gets a seat 2",
+      "pass": true,
+      "detail": {
+        "assigned_count": 1,
+        "errors": []
+      }
+    },
+    {
+      "check": "warmup accounts not added after start 2",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "synchronization result 1",
+      "pass": true,
+      "detail": {
+        "status": "failed",
+        "total": 1,
+        "success": 0,
+        "failed": 1,
+        "errors": [
+          "NVLC1027141043008: User: HTTP 502"
+        ],
+        "started_at": "2026-10-27T06:31:10.553056",
+        "finished_at": "2026-10-27T06:31:12.468234"
+      }
+    },
+    {
+      "check": "partial success retained 2",
+      "pass": true,
+      "detail": {
+        "team": 3835,
+        "user": 3549
+      }
+    },
+    {
+      "check": "synchronization result 0",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 1,
+        "success": 1,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T06:31:12.911655",
+        "finished_at": "2026-10-27T06:31:15.199516"
+      }
+    },
+    {
+      "check": "retry retains partial resource IDs 2",
+      "pass": true,
+      "detail": {
+        "team": 3835,
+        "user": 3549
+      }
+    },
+    {
+      "check": "all original Team/User numeric IDs preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old submissions and judgements unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old scores unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old passwords and seat numbers preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "only one new formal account generated 3",
+      "pass": true,
+      "detail": {
+        "generated_count": 1,
+        "errors": []
+      }
+    },
+    {
+      "check": "only new contestant gets a seat 3",
+      "pass": true,
+      "detail": {
+        "assigned_count": 1,
+        "errors": []
+      }
+    },
+    {
+      "check": "warmup accounts not added after start 3",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "synchronization result 1",
+      "pass": true,
+      "detail": {
+        "status": "failed",
+        "total": 1,
+        "success": 0,
+        "failed": 1,
+        "errors": [
+          "NVLC1027141043009: User: HTTP 503"
+        ],
+        "started_at": "2026-10-27T06:32:02.912651",
+        "finished_at": "2026-10-27T06:32:04.713529"
+      }
+    },
+    {
+      "check": "partial success retained 3",
+      "pass": true,
+      "detail": {
+        "team": 3836,
+        "user": null
+      }
+    },
+    {
+      "check": "synchronization result 0",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 1,
+        "success": 1,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T06:32:05.274993",
+        "finished_at": "2026-10-27T06:32:07.332960"
+      }
+    },
+    {
+      "check": "retry retains partial resource IDs 3",
+      "pass": true,
+      "detail": {
+        "team": 3836,
+        "user": 3550
+      }
+    },
+    {
+      "check": "all original Team/User numeric IDs preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old submissions and judgements unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old scores unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old passwords and seat numbers preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "verification detects presentation drift",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "verification is read only",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "repair preserves tracking and does not delete orphans",
+      "pass": true,
+      "detail": {
+        "message": "已保留原远端身份并标记待同步；未删除孤儿或共享资源",
+        "deleted_orphans": 0,
+        "fixed": 15,
+        "errors": []
+      }
+    },
+    {
+      "check": "synchronization result 0",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 15,
+        "success": 15,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T06:32:11.394763",
+        "finished_at": "2026-10-27T06:32:19.511006"
+      }
+    },
+    {
+      "check": "all original Team/User numeric IDs preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old submissions and judgements unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old scores unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old passwords and seat numbers preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "resynchronized accounts pass verification",
+      "pass": true,
+      "detail": {
+        "total_checked": 15,
+        "consistent": 15,
+        "issues": [],
+        "orphans": [
+          {
+            "username": "NVLC10271410432Foreign",
+            "display_name": "Independent sentinel",
+            "issue": "待核对 team：远端同前缀，但本地无记录；不会自动删除",
+            "detail": "orphan_team"
+          }
+        ]
+      }
+    },
+    {
+      "check": "all identities including sentinel preserved by repair",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "no delete requests during normal synchronization",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "synchronization result 0",
+      "pass": true,
+      "detail": {
+        "status": "completed",
+        "total": 1,
+        "success": 1,
+        "failed": 0,
+        "errors": [],
+        "started_at": "2026-10-27T06:39:01.257227",
+        "finished_at": "2026-10-27T06:39:03.157560"
+      }
+    },
+    {
+      "check": "all original Team/User numeric IDs preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old submissions and judgements unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old scores unchanged",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "old passwords and seat numbers preserved",
+      "pass": true,
+      "detail": null
+    },
+    {
+      "check": "OJ labels locations and descriptions preserved",
+      "pass": true,
+      "detail": {
+        "label": "Seat-42",
+        "location": {
+          "description": "Hall A / 42"
+        },
+        "public_description": "Keep coach note",
+        "icpc_id": "123456"
+      }
+    },
+    {
+      "check": "problem associations preserved after repeated synchronization",
+      "pass": true,
+      "detail": null
+    }
+  ],
+  "verification": {
+    "total_checked": 15,
+    "consistent": 15,
+    "issues": [],
+    "orphans": [
+      {
+        "username": "NVLC10271410432Foreign",
+        "display_name": "Independent sentinel",
+        "issue": "待核对 team：远端同前缀，但本地无记录；不会自动删除",
+        "detail": "orphan_team"
+      }
+    ]
+  },
+  "cleanup": {
+    "removed": [
+      {
+        "type": "problem",
+        "id": 55,
+        "external_id": "nvlc1027141043a"
+      },
+      {
+        "type": "problem",
+        "id": 56,
+        "external_id": "nvlc1027141043b"
+      },
+      {
+        "type": "problem",
+        "id": 57,
+        "external_id": "nvlc1027141043c"
+      },
+      {
+        "type": "team_category",
+        "id": 92,
+        "external_id": "NVLC1027141043-contest-Junior"
+      },
+      {
+        "type": "team_category",
+        "id": 93,
+        "external_id": "NVLC1027141043-contest-Senior"
+      },
+      {
+        "type": "team_category",
+        "id": 94,
+        "external_id": "NVLC1027141043-warmup-Junior"
+      },
+      {
+        "type": "team_category",
+        "id": 95,
+        "external_id": "NVLC1027141043-warmup-Senior"
+      },
+      {
+        "type": "team_affiliation",
+        "id": 53,
+        "external_id": "NVLC1027141043NVLC1027141043School"
+      },
+      {
+        "type": "team_affiliation",
+        "id": 54,
+        "external_id": "NVLC1027141043更正大学"
+      },
+      {
+        "type": "temporary_admin",
+        "id": 3535
+      }
+    ],
+    "remaining_test_metadata": {
+      "problem": 0,
+      "team_category": 0,
+      "team_affiliation": 0
+    },
+    "existing_identity_sets_unchanged": {
+      "contests": true,
+      "team_ids": true,
+      "user_ids": true
+    }
+  },
+  "validation": {
+    "backend": {
+      "total": 359,
+      "passed": 352,
+      "skipped": 7,
+      "failures": 0
+    },
+    "postgresql_specialized": {
+      "passed": 61,
+      "failures": 0
+    },
+    "frontend": {
+      "passed": 187,
+      "skipped": 4,
+      "build": "passed"
+    }
+  }
+}

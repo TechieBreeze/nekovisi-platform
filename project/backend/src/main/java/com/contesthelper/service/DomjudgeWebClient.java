@@ -282,6 +282,100 @@ public class DomjudgeWebClient {
         return vm.find() ? vm.group(1) : null;
     }
 
+    /** Edit only presentation and the expected team binding; never reset credentials or roles. */
+    public synchronized Map<String, Object> updateUserPresentation(int userId, String name, int teamId) {
+        try {
+            ensureLogin();
+            String editUrl = baseUrl + "/jury/users/" + userId + "/edit";
+            HttpResponse<String> page = get(editUrl);
+            if (page.statusCode() != 200 || !page.uri().toString().equals(editUrl)) return fail("无法读取原用户编辑表单");
+            Map<String, Object> form = readSuccessfulForm(page.body(), "user");
+            if (!form.containsKey("user[name]") || !form.containsKey("user[team]")) return fail("OJ 用户表单不兼容，未修改账号");
+            // Symfony choice values can be transient indexes, rather than entity IDs.
+            // Validate the actual binding through the API and preserve the selected value.
+            var mapper = new com.fasterxml.jackson.databind.ObjectMapper();
+            var usersResponse = get(baseUrl + "/api/v4/users");
+            var teamsResponse = get(baseUrl + "/api/v4/teams");
+            if (usersResponse.statusCode() != 200 || teamsResponse.statusCode() != 200) return fail("无法核对远端用户绑定，未修改账号");
+            String boundTeam = null, expectedTeam = null;
+            for (var user : mapper.readTree(usersResponse.body())) {
+                if (user.path("userid").asInt(-1) == userId) boundTeam = user.path("team_id").asText("");
+            }
+            for (var team : mapper.readTree(teamsResponse.body())) {
+                if (team.path("teamid").asInt(-1) == teamId) expectedTeam = team.path("id").asText("");
+            }
+            String originalTeam = String.valueOf(form.get("user[team]"));
+            if (originalTeam.isBlank() || boundTeam == null || boundTeam.isBlank() || expectedTeam == null
+                    || !(boundTeam.equals(expectedTeam) || boundTeam.equals(String.valueOf(teamId)))) return fail("远端用户绑定的队伍不一致，不能自动改绑");
+            form.put("user[name]", name);
+            form.put("user[plainPassword]", "");
+            form.put("user[save]", "");
+            HttpResponse<String> saved = postForm(editUrl, form);
+            if (saved.statusCode() != 200 || saved.uri().toString().contains("/edit")) return fail("OJ 拒绝原地更新用户，账号和密码未重建");
+            HttpResponse<String> checked = get(editUrl);
+            Map<String, Object> actual = readSuccessfulForm(checked.body(), "user");
+            if (checked.statusCode() != 200 || !name.equals(actual.get("user[name]"))
+                    || !originalTeam.equals(actual.get("user[team]"))) return fail("用户更新回读不一致，请重试同步");
+            return ok();
+        } catch (Exception e) { return fail("用户原地更新失败：" + e.getMessage()); }
+    }
+
+    /** Reproduce successful HTML form controls, including repeated role checkboxes. */
+    private Map<String, Object> readSuccessfulForm(String html, String prefix) {
+        // DOMjudge embeds unused collection row templates inside script elements.
+        html = html.replaceAll("(?is)<script\\b[^>]*>.*?</script\\s*>", "")
+                .replaceAll("(?s)<!--.*?-->", "");
+        Map<String, Object> form = new LinkedHashMap<>();
+        Matcher inputs = Pattern.compile("<input\\b[^>]*>", Pattern.CASE_INSENSITIVE).matcher(html);
+        while (inputs.find()) {
+            String tag = inputs.group(), name = attribute(tag, "name");
+            if (name == null || !name.startsWith(prefix + "[") || hasAttribute(tag, "disabled")) continue;
+            String type = java.util.Objects.toString(attribute(tag, "type"), "text").toLowerCase();
+            if (Set.of("file", "submit", "button", "reset").contains(type)) continue;
+            if (Set.of("checkbox", "radio").contains(type) && !hasAttribute(tag, "checked")) continue;
+            String value = type.equals("password") ? "" : java.util.Objects.toString(attribute(tag, "value"), "");
+            addFormValue(form, name, value);
+        }
+        Matcher selects = Pattern.compile("<select\\b([^>]*)>(.*?)</select>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(html);
+        while (selects.find()) {
+            String tag = selects.group(1), name = attribute(tag, "name");
+            if (name == null || !name.startsWith(prefix + "[") || hasAttribute(tag, "disabled")) continue;
+            boolean multiple = hasAttribute(tag, "multiple") || name.endsWith("[]");
+            Matcher options = Pattern.compile("<option\\b([^>]*)>(.*?)</option>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(selects.group(2));
+            String first = null;boolean selected = false;
+            while (options.find()) {
+                if (hasAttribute(options.group(1), "disabled")) continue;
+                String value = java.util.Objects.toString(attribute(options.group(1), "value"), options.group(2));
+                if (first == null) first = value;
+                if (hasAttribute(options.group(1), "selected")) { addFormValue(form, name, value);selected = true; }
+            }
+            if (!multiple && !selected && first != null) form.put(name, first);
+        }
+        Matcher areas = Pattern.compile("<textarea\\b([^>]*)>(.*?)</textarea>", Pattern.CASE_INSENSITIVE | Pattern.DOTALL).matcher(html);
+        while (areas.find()) {
+            String name = attribute(areas.group(1), "name");
+            if (name != null && name.startsWith(prefix + "[") && !hasAttribute(areas.group(1), "disabled")) {
+                form.put(name, org.springframework.web.util.HtmlUtils.htmlUnescape(areas.group(2)));
+            }
+        }
+        return form;
+    }
+
+    private String attribute(String tag, String name) {
+        Matcher matcher = Pattern.compile("(?i)(?:^|\\s)" + Pattern.quote(name) + "\\s*=\\s*([\"'])(.*?)\\1", Pattern.DOTALL).matcher(tag);
+        return matcher.find() ? org.springframework.web.util.HtmlUtils.htmlUnescape(matcher.group(2)) : null;
+    }
+
+    private boolean hasAttribute(String tag, String name) {
+        return Pattern.compile("(?i)(?:^|\\s)" + Pattern.quote(name) + "(?=\\s|=|/?>|$)").matcher(tag).find();
+    }
+
+    @SuppressWarnings("unchecked")
+    private void addFormValue(Map<String, Object> form, String name, String value) {
+        if (name.endsWith("[]")) ((List<String>) form.computeIfAbsent(name, key -> new ArrayList<String>())).add(value);
+        else form.put(name, value);
+    }
+
     /**
      * 更新比赛设置（通过 Web 编辑页面提交表单）— 对应 update_contest_settings。
      * settings 支持: medalsEnabled, processBalloons, openToAllTeams (Boolean),
@@ -298,69 +392,33 @@ public class DomjudgeWebClient {
                 return fail("获取编辑页面失败: " + page.statusCode());
             }
             String html = page.body();
-            Map<String, Object> formData = new LinkedHashMap<>();
-
-            // 提取所有 <input>
-            Matcher input = Pattern.compile("<input[^>]*name=\"(contest\\[[^\\]]*\\])\"[^>]*>").matcher(html);
-            while (input.find()) {
-                String fullTag = input.group(0);
-                String fieldName = input.group(1);
-                String val = valueOf(fullTag);
-                if (fullTag.contains("type=\"radio\"") || fullTag.contains("type=\"checkbox\"")) {
-                    if (fullTag.contains("checked") && val != null) {
-                        formData.put(fieldName, val);
-                    }
-                } else if (val != null) {
-                    formData.put(fieldName, val);
-                }
-            }
-            // 提取 <select> 中 selected 的 option
-            Matcher sel = Pattern.compile("<select[^>]*name=\"(contest\\[[^\\]]*\\](?:\\[\\])?)\"[^>]*>(.*?)</select>",
-                    Pattern.DOTALL).matcher(html);
-            while (sel.find()) {
-                String selName = sel.group(1);
-                String selBody = sel.group(2);
-                List<String> selected = new ArrayList<>();
-                Matcher opt = Pattern.compile("<option value=\"([^\"]*)\"[^>]*selected").matcher(selBody);
-                while (opt.find()) {
-                    selected.add(opt.group(1));
-                }
-                if (selected.isEmpty()) {
-                    opt = Pattern.compile("<option[^>]*selected[^>]*value=\"([^\"]*)\"").matcher(selBody);
-                    while (opt.find()) {
-                        selected.add(opt.group(1));
-                    }
-                }
-                if (selName.contains("[]")) {
-                    if (!selected.isEmpty()) {
-                        formData.put(selName, selected);
-                    }
-                } else if (!selected.isEmpty()) {
-                    formData.put(selName, selected.get(0));
-                }
-            }
-            // 提取 <textarea>
-            Matcher ta = Pattern.compile("<textarea[^>]*name=\"(contest\\[[^\\]]*\\])\"[^>]*>(.*?)</textarea>",
-                    Pattern.DOTALL).matcher(html);
-            while (ta.find()) {
-                formData.put(ta.group(1), ta.group(2));
-            }
-            // CSRF token
-            Matcher csrf = Pattern.compile("name=\"contest\\[_token\\]\"[^>]*value=\"([^\"]+)\"").matcher(html);
-            boolean csrfFound = csrf.find();
-            if (!csrfFound) {
-                csrf = Pattern.compile("value=\"([^\"]+)\"[^>]*name=\"contest\\[_token\\]\"").matcher(html);
-                csrfFound = csrf.find();
-            }
-            if (csrfFound) {
-                formData.put("contest[_token]", csrf.group(1));
-            }
+            Map<String, Object> formData = readSuccessfulForm(html, "contest");
 
             // 覆盖设置
             for (Map.Entry<String, Object> e : settings.entrySet()) {
                 String key = e.getKey();
                 Object value = e.getValue();
                 switch (key) {
+                    case "public" -> formData.put("contest[public]", Boolean.TRUE.equals(value) ? "1" : "0");
+                    case "penaltyTime" -> {
+                        if (formData.containsKey("contest[penaltyTime]")) {
+                            formData.put("contest[penaltyTime]", String.valueOf(value));
+                        } else {
+                            // DOMjudge 9 exposes a global penalty through the API, not an edit field.
+                            String auth = java.util.Base64.getEncoder().encodeToString(
+                                    (username + ":" + password).getBytes(StandardCharsets.UTF_8));
+                            String externalId = String.valueOf(formData.getOrDefault("contest[externalid]", contestCid));
+                            HttpResponse<String> info = client.send(HttpRequest.newBuilder()
+                                    .uri(URI.create(baseUrl + "/api/v4/contests/" + encode(externalId)))
+                                    .header("Authorization", "Basic " + auth).timeout(REQUEST_TIMEOUT).GET().build(),
+                                    HttpResponse.BodyHandlers.ofString());
+                            var json = new com.fasterxml.jackson.databind.ObjectMapper().readTree(info.body());
+                            if (info.statusCode() != 200 || !json.has("penalty_time")
+                                    || json.get("penalty_time").asInt() != Integer.parseInt(String.valueOf(value))) {
+                                return fail("该 DOMjudge 版本使用全局罚时；本地配置与 OJ 不一致，未修改其他设置");
+                            }
+                        }
+                    }
                     case "medalsEnabled" -> formData.put("contest[medalsEnabled]", Boolean.TRUE.equals(value) ? "1" : "0");
                     case "processBalloons" -> formData.put("contest[processBalloons]", Boolean.TRUE.equals(value) ? "1" : "0");
                     case "openToAllTeams" -> formData.put("contest[openToAllTeams]", Boolean.TRUE.equals(value) ? "1" : "0");
