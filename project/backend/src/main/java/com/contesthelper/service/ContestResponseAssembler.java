@@ -71,7 +71,9 @@ public class ContestResponseAssembler {
         r.setRegistrationCount(contest.getFormId() != null
             ? registrations.countByFormId(contest.getFormId()) : 0L);
         r.setAssignedCount((long) seatAssignments.findByContestId(contest.getId()).size());
-        r.setAccountCount((long) contestAccounts.findByContestId(contest.getId()).size());
+        var allAccounts = contestAccounts.findByContestId(contest.getId());
+        r.setAccountCount((long) allAccounts.size());
+        r.setContestAccountCount(allAccounts.stream().filter(a -> "contest".equals(a.getAccountType())).count());
         if (contest.getFormId() != null) {
             forms.findById(contest.getFormId()).ifPresent(form -> r.setFormName(form.getName()));
         }

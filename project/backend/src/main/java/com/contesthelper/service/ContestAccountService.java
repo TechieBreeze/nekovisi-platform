@@ -41,9 +41,16 @@ public class ContestAccountService {
      * 从 username 中解析序号，格式为 {prefix}{序号:03d}。
      */
     public int getMaxAccountIndex(Long contestId, String prefix) {
+        return getMaxAccountIndex(contestId, prefix, null);
+    }
+
+    public int getMaxAccountIndex(Long contestId, String prefix, String accountType) {
         int maxIndex = 0;
         int prefixLen = prefix.length();
-        for (ContestAccount acc : contestAccounts.findByContestId(contestId)) {
+        List<ContestAccount> list = accountType == null
+                ? contestAccounts.findByContestId(contestId)
+                : contestAccounts.findByContestIdAndAccountType(contestId, accountType);
+        for (ContestAccount acc : list) {
             String username = acc.getUsername();
             if (username != null && username.startsWith(prefix)) {
                 try {
@@ -153,7 +160,7 @@ public class ContestAccountService {
 
         // --- 生成正赛账号 ---
         String contestPrefix = contest.getPrefix();
-        int contestMax = getMaxAccountIndex(contestId, contestPrefix);
+        int contestMax = getMaxAccountIndex(contestId, contestPrefix, "contest");
         List<Registration> ungeneratedContest =
                 getUngeneratedRegistrations(contestId, contest.getFormId(), "contest");
 
@@ -189,7 +196,7 @@ public class ContestAccountService {
         // --- 生成热身赛账号 ---
         if ("running".equals(contest.getStatus()) || (contest.getWarmupStartTime() == null && contest.getOjWarmupId() == null)) return result(totalGenerated, errors);
         String warmupPrefix = contest.getPrefix() + "-";
-        int warmupMax = getMaxAccountIndex(contestId, warmupPrefix);
+        int warmupMax = getMaxAccountIndex(contestId, warmupPrefix, "warmup");
         List<Registration> ungeneratedWarmup =
                 getUngeneratedRegistrations(contestId, contest.getFormId(), "warmup");
 

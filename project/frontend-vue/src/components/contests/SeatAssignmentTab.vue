@@ -75,7 +75,11 @@ async function handleAssign(force = false) {
   try {
     const result = await assignSeats(props.contestId, { force, mode: mode.value })
     if (force) {
-      toast.success(`座位重新分配完成：共分配 ${result.assigned_count} 人`)
+      if (result.errors.length > 0 && result.assigned_count === 0) {
+        toast.error('重新分配失败，原有座位分配保持不变')
+      } else {
+        toast.success(`座位重新分配完成：共分配 ${result.assigned_count} 人`)
+      }
       reassignOpen.value = false
     } else if (result.assigned_count > 0) {
       toast.success(`座位分配完成：共分配 ${result.assigned_count} 人`)

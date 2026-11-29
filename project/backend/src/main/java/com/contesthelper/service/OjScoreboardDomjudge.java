@@ -92,11 +92,19 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
                     Map<String, Object> org = orgs.get(String.valueOf(orgId));
                     orgName = org != null ? strOrEmpty(org.get("name")) : "";
                 }
+                List<String> gids = new ArrayList<>();
+                for (Object g : asList(t.get("group_ids"))) {
+                    if (g != null && !String.valueOf(g).isBlank()) {
+                        gids.add(String.valueOf(g));
+                    }
+                }
                 teams.put(tid, new OjScoreboardBase.ScoreboardTeam(
                         tid,
                         strOrEmpty(t.get("name")),
                         strOrEmpty(t.get("display_name")),
-                        orgName));
+                        orgName,
+                        boolVal(t.get("hidden")),
+                        gids));
             }
 
             // problems 按 ordinal 排序
@@ -104,10 +112,15 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
             List<OjScoreboardBase.ScoreboardProblem> problemList = new ArrayList<>();
             for (Map<String, Object> p : rawProblems) {
                 String pid = String.valueOf(p.get("id"));
+                String rgb = strOrNull(p.get("rgb"));
+                if (rgb == null || rgb.isBlank()) {
+                    rgb = strOrNull(p.get("color"));
+                }
                 problemList.add(new OjScoreboardBase.ScoreboardProblem(
                         pid,
                         p.get("label") != null ? String.valueOf(p.get("label")) : pid,
-                        strOrEmpty(p.get("name"))));
+                        strOrEmpty(p.get("name")),
+                        rgb));
             }
 
             // scoreboard rows
@@ -164,12 +177,20 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
             List<Map<String, Object>> submissions = asMapList(client.getJson(baseUrl, username, password,
                     apiUrl(baseUrl, "/contests/" + contestId + "/submissions"), TIMEOUT_SECONDS));
 
-            // submission_id → 最新 judgement
+            // submission_id → 最新有效 judgement（跳过 DOMjudge 重判失效的 valid=false 记录）
             Map<String, Map<String, Object>> judgementMap = new HashMap<>();
             for (Map<String, Object> j : judgements) {
+                if (Boolean.FALSE.equals(j.get("valid")) || "false".equalsIgnoreCase(String.valueOf(j.get("valid")))) {
+                    continue;
+                }
                 Object sid = j.get("submission_id");
-                if (sid != null) {
-                    judgementMap.put(String.valueOf(sid), j);
+                if (sid == null) {
+                    continue;
+                }
+                String key = String.valueOf(sid);
+                Map<String, Object> prev = judgementMap.get(key);
+                if (prev == null || isNewerJudgement(j, prev)) {
+                    judgementMap.put(key, j);
                 }
             }
 
@@ -323,5 +344,19 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
             return b;
         }
         return "true".equalsIgnoreCase(String.valueOf(o));
+    }
+
+    private static boolean isNewerJudgement(Map<String, Object> candidate, Map<String, Object> existing) {
+        String candEnd = strOrEmpty(candidate.get("end_time"));
+        String prevEnd = strOrEmpty(existing.get("end_time"));
+        if (!candEnd.isEmpty() && !prevEnd.isEmpty()) {
+            int cmp = candEnd.compareTo(prevEnd);
+            if (cmp != 0) return cmp > 0;
+        } else if (!candEnd.isEmpty()) {
+            return true;
+        } else if (!prevEnd.isEmpty()) {
+            return false;
+        }
+        return toInt(candidate.get("id"), 0) >= toInt(existing.get("id"), 0);
     }
 }

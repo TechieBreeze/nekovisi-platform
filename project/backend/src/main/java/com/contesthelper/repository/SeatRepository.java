@@ -71,6 +71,9 @@ public interface SeatRepository extends JpaRepository<Seat, Long> {
     @Query("SELECT s.id FROM Seat s WHERE s.roomId = :roomId")
     List<Long> findIdsByRoomId(@Param("roomId") Long roomId);
 
+    @Query("SELECT s.id FROM Seat s WHERE s.roomId IN :roomIds")
+    List<Long> findIdsByRoomIdIn(@Param("roomIds") Collection<Long> roomIds);
+
     @Modifying
     @Transactional
     void deleteByRoomId(Long roomId);

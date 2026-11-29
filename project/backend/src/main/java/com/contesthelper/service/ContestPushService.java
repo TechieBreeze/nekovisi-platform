@@ -55,6 +55,7 @@ public class ContestPushService {
     private final DomjudgeClient domjudgeClient;
     private final DomjudgeWebClientFactory webClientFactory;
     private final ObjectMapper mapper = new ObjectMapper();
+    private final Object trackingLock = new Object();
 
     public ContestPushService(ContestRepository contestRepository,
                               OjConfigRepository ojConfigRepository,
@@ -151,22 +152,26 @@ public class ContestPushService {
 
     /** 记录已推送的实体 — 对应 _track_entity */
     private void trackEntity(Long contestId, String entityType, String entityId, String entityName) {
-        if (contestOjEntityRepository.existsByContestIdAndEntityTypeAndEntityId(contestId, entityType, entityId)) {
-            contestOjEntityRepository.updateEntityName(contestId, entityType, entityId, entityName == null ? "" : entityName);
-            return;
+        synchronized (trackingLock) {
+            if (contestOjEntityRepository.existsByContestIdAndEntityTypeAndEntityId(contestId, entityType, entityId)) {
+                contestOjEntityRepository.updateEntityName(contestId, entityType, entityId, entityName == null ? "" : entityName);
+                return;
+            }
+            ContestOjEntity e = new ContestOjEntity();
+            e.setContestId(contestId);
+            e.setEntityType(entityType);
+            e.setEntityId(entityId);
+            e.setEntityName(entityName == null ? "" : entityName);
+            e.setCreatedAt(LocalDateTime.now());
+            contestOjEntityRepository.save(e);
         }
-        ContestOjEntity e = new ContestOjEntity();
-        e.setContestId(contestId);
-        e.setEntityType(entityType);
-        e.setEntityId(entityId);
-        e.setEntityName(entityName == null ? "" : entityName);
-        e.setCreatedAt(LocalDateTime.now());
-        contestOjEntityRepository.save(e);
     }
 
     /** 移除实体跟踪记录 — 对应 _untrack_entity */
     private void untrackEntity(Long contestId, String entityType, String entityId) {
-        contestOjEntityRepository.deleteByContestIdAndEntityTypeAndEntityId(contestId, entityType, entityId);
+        synchronized (trackingLock) {
+            contestOjEntityRepository.deleteByContestIdAndEntityTypeAndEntityId(contestId, entityType, entityId);
+        }
     }
 
     // ==================== 计算期望状态 ====================
@@ -200,9 +205,36 @@ public class ContestPushService {
     public Map<String, String> computeExpectedGroups(Contest contest) {
         Set<String> groupNames = new LinkedHashSet<>(groupRoomMappingRepository.findDistinctGroupNamesByContestId(contest.getId()));
         RegistrationForm form = contest.getFormId() == null ? null : registrationFormRepository.findById(contest.getFormId()).orElse(null);
-        if (form != null && form.getSourceGroups() != null) {
-            for (Object group : form.getSourceGroups().values()) {
-                if (group != null && !String.valueOf(group).isBlank()) groupNames.add(String.valueOf(group));
+        Map<String, Object> sourceGroups = (form != null && form.getSourceGroups() != null) ? form.getSourceGroups() : Map.of();
+        for (Object group : sourceGroups.values()) {
+            if (group != null && !String.valueOf(group).isBlank()) groupNames.add(String.valueOf(group));
+        }
+        // 若存在未配置分组的报名来源（或无报名记录的账号），computeExpectedTeams 会落入 __default__，
+        // 必须保证 expectedGroups 也包含 __default__，避免这些队伍推送后漏绑 DOMjudge 参赛分组。
+        if (!groupNames.isEmpty() && contest.getFormId() != null) {
+            List<ContestAccount> accs = contestAccountRepository.findByContestId(contest.getId());
+            if (!accs.isEmpty()) {
+                Set<Long> regIds = new HashSet<>();
+                boolean hasUngrouped = false;
+                for (ContestAccount a : accs) {
+                    if (a.getRegistrationId() == null) {
+                        hasUngrouped = true;
+                    } else {
+                        regIds.add(a.getRegistrationId());
+                    }
+                }
+                if (!hasUngrouped && !regIds.isEmpty()) {
+                    for (Registration r : registrationRepository.findAllByIds(regIds)) {
+                        Object gv = sourceGroups.get(r.getSource());
+                        if (gv == null || String.valueOf(gv).isBlank()) {
+                            hasUngrouped = true;
+                            break;
+                        }
+                    }
+                }
+                if (hasUngrouped) {
+                    groupNames.add("__default__");
+                }
             }
         }
         if (groupNames.isEmpty()) groupNames.add("__default__");
@@ -443,8 +475,9 @@ public class ContestPushService {
                 }
                 // force 模式才逐个验证
                 try {
+                    String encodedOrgId = java.net.URLEncoder.encode(orgId, StandardCharsets.UTF_8).replace("+", "%20");
                     HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password,
-                            "/api/v4/organizations/" + orgId, 10);
+                            "/api/v4/organizations/" + encodedOrgId, 10);
                     if (resp.statusCode() == 404) {
                         untrackEntity(contestId, "organization", orgId);
                     } else {

@@ -18,6 +18,7 @@ import org.apache.poi.ss.usermodel.CellStyle;
 import org.apache.poi.ss.usermodel.HorizontalAlignment;
 import org.apache.poi.ss.usermodel.Row;
 import org.apache.poi.ss.usermodel.Sheet;
+import org.apache.poi.ss.util.WorkbookUtil;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.springframework.stereotype.Service;
 
@@ -243,10 +244,11 @@ public class ContestExportService {
             CellStyle borderStyle = wb.createCellStyle();
             setThinBorder(borderStyle);
 
+            Set<String> usedSheetNames = new HashSet<>();
             for (Map<String, Object> roomGroup : roomGroups) {
-                // Sheet 名最长 31 字符
+                // Sheet 名最长 31 字符且不能含 \ / ? * [ ] :，截断后还要避免重名撞键
                 String roomName = String.valueOf(roomGroup.get("room_name"));
-                String sheetName = roomName.length() > 31 ? roomName.substring(0, 31) : roomName;
+                String sheetName = uniqueSafeSheetName(roomName, usedSheetNames);
                 Sheet sheet = wb.createSheet(sheetName);
 
                 // 标题行：按 fields 顺序
@@ -258,11 +260,13 @@ public class ContestExportService {
                     cell.setCellStyle(headerStyle);
                 }
 
-                // 数据行（按座位号排序）
+                // 数据行（按座位号排序：纯数字按数值，其余按字典序兜底）
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> assignments =
                         (List<Map<String, Object>>) roomGroup.get("assignments");
-                assignments.sort(Comparator.comparingLong(a -> numericSeatLabel(a.get("seat_label"))));
+                assignments.sort(Comparator
+                        .comparingLong((Map<String, Object> a) -> numericSeatLabel(a.get("seat_label")))
+                        .thenComparing(a -> String.valueOf(a.getOrDefault("seat_label", ""))));
 
                 int rowIdx = 1;
                 for (Map<String, Object> assignment : assignments) {
@@ -389,11 +393,13 @@ public class ContestExportService {
                 // 表头
                 doc.add(buildHeaderTable(headers, colWidths, headerFont));
 
-                // 数据行（按座位号排序）
+                // 数据行（按座位号排序：纯数字按数值，其余按字典序兜底）
                 @SuppressWarnings("unchecked")
                 List<Map<String, Object>> assignments =
                         (List<Map<String, Object>>) roomGroup.get("assignments");
-                assignments.sort(Comparator.comparingLong(a -> numericSeatLabel(a.get("seat_label"))));
+                assignments.sort(Comparator
+                        .comparingLong((Map<String, Object> a) -> numericSeatLabel(a.get("seat_label")))
+                        .thenComparing(a -> String.valueOf(a.getOrDefault("seat_label", ""))));
 
                 for (Map<String, Object> assignment : assignments) {
                     PdfPTable rowTable = new PdfPTable(headers.size());
@@ -506,6 +512,20 @@ public class ContestExportService {
     private static long numericSeatLabel(Object value) {
         try { return Long.parseLong(String.valueOf(value)); }
         catch (NumberFormatException e) { return Long.MAX_VALUE; }
+    }
+
+    static String uniqueSafeSheetName(String rawName, Set<String> usedNames) {
+        String base = WorkbookUtil.createSafeSheetName(rawName == null || rawName.isBlank() ? "Sheet" : rawName, '_').trim();
+        if (base.isEmpty()) base = "Sheet";
+        String candidate = base;
+        int suffix = 2;
+        while (usedNames.contains(candidate.toLowerCase(Locale.ROOT))) {
+            String tag = "_" + suffix++;
+            int maxBase = Math.max(1, 31 - tag.length());
+            candidate = (base.length() > maxBase ? base.substring(0, maxBase) : base) + tag;
+        }
+        usedNames.add(candidate.toLowerCase(Locale.ROOT));
+        return candidate;
     }
 
 }

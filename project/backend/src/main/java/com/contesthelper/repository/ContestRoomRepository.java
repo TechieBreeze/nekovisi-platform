@@ -26,6 +26,11 @@ public interface ContestRoomRepository extends JpaRepository<ContestRoom, Long> 
     @Query("DELETE FROM ContestRoom cr WHERE cr.contestId = :contestId")
     void deleteByContestId(@Param("contestId") Long contestId);
 
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Transactional
+    @Query("DELETE FROM ContestRoom cr WHERE cr.roomId = :roomId")
+    void deleteByRoomId(@Param("roomId") Long roomId);
+
     @Query("SELECT c FROM Contest c JOIN ContestRoom cr ON cr.contestId = c.id " +
            "WHERE cr.roomId = :roomId AND c.status <> 'archived'")
     List<Contest> findActiveContestsByRoomId(@Param("roomId") Long roomId);

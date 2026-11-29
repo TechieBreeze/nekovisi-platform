@@ -169,7 +169,7 @@ public class DomjudgeWebClient {
     }
 
     /** 删除用户 — POST /jury/users/{userid}/delete */
-    public Map<String, Object> deleteUser(int userid) {
+    public synchronized Map<String, Object> deleteUser(int userid) {
         try {
             ensureLogin();
             HttpResponse<String> r = postForm(baseUrl + "/jury/users/" + userid + "/delete", new LinkedHashMap<>());
@@ -183,7 +183,7 @@ public class DomjudgeWebClient {
     }
 
     /** 删除团队 — POST /jury/teams/{teamid}/delete */
-    public Map<String, Object> deleteTeam(int teamid) {
+    public synchronized Map<String, Object> deleteTeam(int teamid) {
         try {
             ensureLogin();
             HttpResponse<String> r = postForm(baseUrl + "/jury/teams/" + teamid + "/delete", new LinkedHashMap<>());
@@ -197,7 +197,7 @@ public class DomjudgeWebClient {
     }
 
     /** 删除分组 — POST /jury/categories/{categoryid}/delete */
-    public Map<String, Object> deleteCategory(int categoryid) {
+    public synchronized Map<String, Object> deleteCategory(int categoryid) {
         try {
             ensureLogin();
             HttpResponse<String> r = postForm(baseUrl + "/jury/categories/" + categoryid + "/delete", new LinkedHashMap<>());
@@ -211,7 +211,7 @@ public class DomjudgeWebClient {
     }
 
     /** 删除组织/Affiliation — POST /jury/affiliations/{orgid}/delete */
-    public Map<String, Object> deleteOrganization(int orgid) {
+    public synchronized Map<String, Object> deleteOrganization(int orgid) {
         try {
             ensureLogin();
             HttpResponse<String> r = postForm(baseUrl + "/jury/affiliations/" + orgid + "/delete", new LinkedHashMap<>());
@@ -225,7 +225,7 @@ public class DomjudgeWebClient {
     }
 
     /** 删除比赛 — POST /jury/contests/{cid}/delete */
-    public Map<String, Object> deleteContest(int cid) {
+    public synchronized Map<String, Object> deleteContest(int cid) {
         try {
             ensureLogin();
             HttpResponse<String> r = postForm(baseUrl + "/jury/contests/" + cid + "/delete", new LinkedHashMap<>());
@@ -241,7 +241,7 @@ public class DomjudgeWebClient {
     /**
      * 设置 group 的 external id（通过 Web 编辑页面）— 对应 set_group_external_id
      */
-    public Map<String, Object> setGroupExternalId(int categoryId, String externalId, String name) {
+    public synchronized Map<String, Object> setGroupExternalId(int categoryId, String externalId, String name) {
         try {
             ensureLogin();
             String editUrl = baseUrl + "/jury/categories/" + categoryId + "/edit";
@@ -381,7 +381,7 @@ public class DomjudgeWebClient {
      * settings 支持: medalsEnabled, processBalloons, openToAllTeams (Boolean),
      * teamCategoryNames (List<String>), name/starttimeString 等文本字段, teamCategoryIds (List<String>)。
      */
-    public Map<String, Object> updateContestSettings(int contestCid, Map<String, Object> settings) {
+    public synchronized Map<String, Object> updateContestSettings(int contestCid, Map<String, Object> settings) {
         try {
             ensureLogin();
             // 先切换到目标 contest

@@ -197,6 +197,9 @@ public class ScoreboardService {
             pm.put("id", p.id());
             pm.put("label", p.label());
             pm.put("name", p.name());
+            if (p.color() != null && !p.color().isBlank()) {
+                pm.put("color", p.color());
+            }
             problemList.add(pm);
         }
 
@@ -242,6 +245,43 @@ public class ScoreboardService {
     /** 根据奖牌配置计算每行的奖项（默认配置）— 对应 calculate_medals */
     public List<Map<String, Object>> calculateMedals(List<Map<String, Object>> rows) {
         return calculateMedals(rows, null);
+    }
+
+    /**
+     * 为榜单数据附加队伍分组（按比赛配置）并计算奖牌与 medal_config。
+     * 供实时榜单、榜单导出与归档快照共用，确保分组奖牌口径完全一致。
+     */
+    @SuppressWarnings("unchecked")
+    public void attachGroupsAndMedals(Contest contest, Map<String, Object> data, Map<String, Object> medalConfigOverride) {
+        if (contest == null || data == null || !(data.get("rows") instanceof List<?> rawList)) {
+            return;
+        }
+        List<Map<String, Object>> rows = new ArrayList<>();
+        for (Object item : rawList) {
+            if (item instanceof Map<?, ?> m) {
+                rows.add(new LinkedHashMap<>((Map<String, Object>) m));
+            }
+        }
+        Map<String, Object> medalConfig = medalConfigOverride != null ? medalConfigOverride : contest.getMedalConfig();
+        List<String> teamIds = new ArrayList<>();
+        for (Map<String, Object> row : rows) {
+            teamIds.add(String.valueOf(row.get("team_id")));
+        }
+        TeamGroupMapping mapping = buildTeamGroupMapping(contest, teamIds);
+        if (mapping != null && mapping.groupNames() != null && !mapping.groupNames().isEmpty()
+                && mapping.teamGroupMap() != null) {
+            boolean anyGroup = mapping.teamGroupMap().values().stream().anyMatch(v -> v != null && !v.isBlank());
+            if (anyGroup) {
+                for (Map<String, Object> row : rows) {
+                    String tid = String.valueOf(row.get("team_id"));
+                    if (row.get("group") == null || String.valueOf(row.get("group")).isBlank()) {
+                        row.put("group", mapping.teamGroupMap().get(tid));
+                    }
+                }
+            }
+        }
+        data.put("rows", calculateMedals(rows, medalConfig));
+        data.put("medal_config", medalConfig);
     }
 
     /**
@@ -787,9 +827,12 @@ public class ScoreboardService {
             }
             Map<String, Object> medal = new LinkedHashMap<>();
             if ("percent".equals(String.valueOf(mc.get("mode")))) {
-                medal.put("gold", Math.max(1, (int) Math.ceil(solvedCount * toInt(mc.get("gold"), 10) / 100.0)));
-                medal.put("silver", Math.max(1, (int) Math.ceil(solvedCount * toInt(mc.get("silver"), 20) / 100.0)));
-                medal.put("bronze", Math.max(1, (int) Math.ceil(solvedCount * toInt(mc.get("bronze"), 30) / 100.0)));
+                int gPct = toInt(mc.get("gold"), 0);
+                int sPct = toInt(mc.get("silver"), 0);
+                int bPct = toInt(mc.get("bronze"), 0);
+                medal.put("gold", gPct > 0 ? (int) Math.round(solvedCount * gPct / 100.0) : 0);
+                medal.put("silver", sPct > 0 ? (int) Math.round(solvedCount * sPct / 100.0) : 0);
+                medal.put("bronze", bPct > 0 ? (int) Math.round(solvedCount * bPct / 100.0) : 0);
             } else {
                 medal.put("gold", toInt(mc.get("gold"), 0));
                 medal.put("silver", toInt(mc.get("silver"), 0));

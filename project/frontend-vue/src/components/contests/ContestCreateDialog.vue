@@ -23,6 +23,10 @@ import { Select } from '@/components/ui/select'
 
 const open = defineModel<boolean>('open', { required: true })
 
+const emit = defineEmits<{
+  created: []
+}>()
+
 const name = ref('')
 const prefix = ref('')
 const formId = ref('')
@@ -105,6 +109,7 @@ async function handleSubmit() {
   }
   submitting.value = true
   try {
+    const parsedPenalty = Number.parseInt(penaltyTime.value, 10)
     await createContest({
       name: name.value.trim(),
       prefix: prefix.value.trim(),
@@ -114,11 +119,12 @@ async function handleSubmit() {
       start_time: startTime.value ? new Date(startTime.value).toISOString() : undefined,
       duration: toDuration(durationH.value, durationM.value),
       freeze_duration: toDuration(freezeH.value, freezeM.value),
-      penalty_time: parseInt(penaltyTime.value) || 20,
+      penalty_time: Number.isNaN(parsedPenalty) ? 20 : Math.max(0, parsedPenalty),
       warmup_start_time: warmupStartTime.value ? new Date(warmupStartTime.value).toISOString() : undefined,
       warmup_duration: warmupStartTime.value ? toDuration(warmupH.value, warmupM.value) : undefined,
     })
     toast.success('比赛创建成功')
+    emit('created')
     open.value = false
     resetForm()
   } catch (err) {
@@ -230,7 +236,7 @@ async function handleSubmit() {
                   @update:model-value="toggleRoom(room.id)"
                 />
                 <label :for="`room-${room.id}`" class="cursor-pointer text-sm">
-                  {{ room.name }}（{{ room.seat_count }} 座）
+                  {{ room.name }}（{{ room.numbered_count ?? room.seat_count }} 座）
                   <span v-if="room.assignable === false && room.assignable_issue" class="ml-1 text-xs text-amber-600 dark:text-amber-400">
                     · {{ assignableIssueLabel(room.assignable_issue) }}
                   </span>

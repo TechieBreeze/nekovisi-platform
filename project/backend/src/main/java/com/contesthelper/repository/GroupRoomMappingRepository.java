@@ -25,6 +25,11 @@ public interface GroupRoomMappingRepository extends JpaRepository<GroupRoomMappi
     @Query("DELETE FROM GroupRoomMapping g WHERE g.contestId = :contestId")
     void deleteByContestId(@Param("contestId") Long contestId);
 
+    @Modifying(flushAutomatically = true, clearAutomatically = true)
+    @Transactional
+    @Query("DELETE FROM GroupRoomMapping g WHERE g.roomId = :roomId")
+    void deleteByRoomId(@Param("roomId") Long roomId);
+
     @Modifying
     @Transactional
     @Query("DELETE FROM GroupRoomMapping g WHERE g.contestId = :contestId AND g.groupName NOT IN :activeGroups")

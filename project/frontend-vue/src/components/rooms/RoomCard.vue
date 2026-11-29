@@ -266,7 +266,7 @@ async function handleDelete() {
     :open="deleteOpen"
     :title="`删除机房「${room.name}」`"
     description="确认删除该机房及其所有座位？"
-    :warning="'删除后无法恢复。已关联比赛的座位分配不受影响。'"
+    :warning="'删除后无法恢复；若机房仍被未归档比赛引用，请先在比赛中移除该机房。'"
     danger-level="danger"
     confirm-text="确认删除"
     :loading="deleting"

@@ -450,9 +450,12 @@ public class EventFeedService {
         // EVENT 6: problems
         int ordinal = 1;
         for (OjScoreboardBase.ScoreboardProblem prob : raw.problems()) {
-            events.add(makeEvent("problems", prob.label(),
-                    linkedMap("id", prob.label(), "label", prob.label(),
-                            "name", prob.name(), "ordinal", ordinal)));
+            Map<String, Object> probData = linkedMap("id", prob.label(), "label", prob.label(),
+                    "name", prob.name(), "ordinal", ordinal);
+            if (prob.color() != null && !prob.color().isBlank()) {
+                probData.put("rgb", prob.color());
+            }
+            events.add(makeEvent("problems", prob.label(), probData));
             ordinal++;
         }
 
@@ -466,6 +469,9 @@ public class EventFeedService {
             teamData.put("name", firstNonBlank(team.name(), team.displayName(), tid));
             teamData.put("display_name", firstNonBlank(team.displayName(), team.name(), tid));
             teamData.put("organization_id", orgId);
+            if (team.hidden()) {
+                teamData.put("hidden", true);
+            }
             if (teamGroups != null && teamGroups.containsKey(tid)) {
                 teamData.put("group_ids", List.of(teamGroups.get(tid)));
             }

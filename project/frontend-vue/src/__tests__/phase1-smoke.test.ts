@@ -139,7 +139,7 @@ describe('Phase 1 页面挂载冒烟', () => {
     const bodyText = document.body.textContent ?? ''
     expect(bodyText).toContain('删除机房「机房A」')
     expect(bodyText).toContain('确认删除')
-    expect(bodyText).toContain('已关联比赛的座位分配不受影响')
+    expect(bodyText).toContain('若机房仍被未归档比赛引用，请先在比赛中移除该机房')
     w.unmount()
   })
 

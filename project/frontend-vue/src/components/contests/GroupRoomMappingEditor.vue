@@ -85,8 +85,13 @@ const roomUsedByGroups = computed(() => {
 })
 
 const selectedSeatsTotal = computed(() =>
-  editRoomIds.value.reduce((sum, rid) => sum + (roomMap.value.get(rid)?.seat_count ?? 0), 0),
+  editRoomIds.value.reduce((sum, rid) => {
+    const r = roomMap.value.get(rid)
+    return sum + (r?.numbered_count ?? r?.seat_count ?? 0)
+  }, 0),
 )
+const canModify = computed(() => props.contest.status === 'preparing' || props.contest.status === 'running')
+const canDelete = computed(() => props.contest.status === 'preparing')
 
 function openAdd() {
   editGroupName.value = ''
@@ -165,7 +170,7 @@ async function confirmDelete() {
   <div class="space-y-3">
     <div class="flex items-center justify-between">
       <h3 class="text-sm font-semibold">组别-机房映射</h3>
-      <Button variant="outline" size="sm" @click="openAdd">
+      <Button variant="outline" size="sm" :disabled="!canModify" @click="openAdd">
         <Plus class="size-3" />
         添加映射
       </Button>
@@ -188,7 +193,7 @@ async function confirmDelete() {
             </td>
             <td class="px-3 py-2">
               <div class="flex justify-end gap-1">
-                <Button variant="ghost" size="icon" class="size-7" aria-label="编辑" @click="openEdit(mapping)">
+                <Button variant="ghost" size="icon" class="size-7" aria-label="编辑" :disabled="!canModify" @click="openEdit(mapping)">
                   <Pencil class="size-3.5" />
                 </Button>
                 <Button
@@ -196,6 +201,7 @@ async function confirmDelete() {
                   size="icon"
                   class="size-7 text-destructive hover:text-destructive"
                   aria-label="删除"
+                  :disabled="!canDelete"
                   @click="deleteTarget = mapping; deleteOpen = true"
                 >
                   <Trash2 class="size-3.5" />
@@ -257,7 +263,7 @@ async function confirmDelete() {
                   @update:model-value="toggleRoom(room.id)"
                 />
                 <label :for="`mapping-room-${room.id}`" class="flex-1 cursor-pointer text-sm">
-                  {{ room.name }}（{{ room.seat_count }} 座）
+                  {{ room.name }}（{{ room.numbered_count ?? room.seat_count }} 座）
                   <span v-if="room.assignable === false && room.assignable_issue" class="ml-1 text-xs text-amber-600 dark:text-amber-400">
                     · {{ assignableIssueLabel(room.assignable_issue) }}
                   </span>
@@ -280,7 +286,7 @@ async function confirmDelete() {
       v-model:open="deleteOpen"
       title="删除映射"
       :description="`删除组别「${deleteTarget?.group_name}」的机房映射？`"
-      warning="删除后该组别将不再分配到任何机房，已分配的座位不受影响。"
+      warning="删除后该组别将不再分配到任何机房，且该组别已分配的座位与账号座位关联将被清空。"
       danger-level="danger"
       confirm-text="确认删除"
       :loading="saving"

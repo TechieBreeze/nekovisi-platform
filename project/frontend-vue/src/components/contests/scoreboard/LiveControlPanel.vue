@@ -11,8 +11,9 @@ const props = withDefaults(
     resolverRunning: boolean
     resolverStarting: boolean
     resolverPhase: string
+    archived?: boolean
   }>(),
-  { resolverRunning: false, resolverStarting: false, resolverPhase: '' },
+  { resolverRunning: false, resolverStarting: false, resolverPhase: '', archived: false },
 )
 
 const emit = defineEmits<{
@@ -38,29 +39,31 @@ function openAward() {
       <span class="text-xs text-muted-foreground">（ICPC Resolver + 颁奖页）</span>
     </div>
 
-    <div class="flex flex-wrap items-center gap-3">
-      <Button v-if="resolverRunning" variant="destructive" size="sm" @click="emit('stopResolver')">
-        <Square class="mr-1.5 size-3.5" />
-        停止滚榜
-      </Button>
-      <Button v-else variant="outline" size="sm" :disabled="resolverStarting" @click="emit('startResolver')">
-        <Play class="mr-1.5 size-3.5" />
-        {{ resolverStarting ? '启动中...' : '启动滚榜' }}
-      </Button>
-      <span v-if="resolverPhase" class="flex items-center gap-1 text-xs text-info">
-        <span class="size-2 animate-pulse rounded-full bg-info" />
-        {{ resolverPhase }}
-      </span>
-      <span v-if="resolverRunning && !resolverPhase" class="flex items-center gap-1 text-xs text-success">
-        <span class="size-2 animate-pulse rounded-full bg-success" />
-        运行中 — 等待 GUI 窗口出现
-      </span>
-    </div>
-    <p class="text-xs text-muted-foreground">
-      ICPC Resolver 是独立 Java 桌面应用，启动后将出现在桌面任务栏。将其拖到投屏显示器上，按空格键逐步揭晓排名。
-    </p>
+    <template v-if="!props.archived">
+      <div class="flex flex-wrap items-center gap-3">
+        <Button v-if="resolverRunning" variant="destructive" size="sm" @click="emit('stopResolver')">
+          <Square class="mr-1.5 size-3.5" />
+          停止滚榜
+        </Button>
+        <Button v-else variant="outline" size="sm" :disabled="resolverStarting" @click="emit('startResolver')">
+          <Play class="mr-1.5 size-3.5" />
+          {{ resolverStarting ? '启动中...' : '启动滚榜' }}
+        </Button>
+        <span v-if="resolverPhase" class="flex items-center gap-1 text-xs text-info">
+          <span class="size-2 animate-pulse rounded-full bg-info" />
+          {{ resolverPhase }}
+        </span>
+        <span v-if="resolverRunning && !resolverPhase" class="flex items-center gap-1 text-xs text-success">
+          <span class="size-2 animate-pulse rounded-full bg-success" />
+          运行中 — 等待 GUI 窗口出现
+        </span>
+      </div>
+      <p class="text-xs text-muted-foreground">
+        ICPC Resolver 是独立 Java 桌面应用，启动后将出现在桌面任务栏。将其拖到投屏显示器上，按空格键逐步揭晓排名。
+      </p>
+    </template>
 
-    <div class="flex flex-wrap items-center gap-3 border-t pt-2">
+    <div class="flex flex-wrap items-center gap-3" :class="!props.archived && 'border-t pt-2'">
       <Button variant="outline" size="sm" @click="openAward">
         <Presentation class="mr-1.5 size-3.5" />
         打开颁奖页

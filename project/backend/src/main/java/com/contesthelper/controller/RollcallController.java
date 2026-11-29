@@ -96,8 +96,27 @@ public class RollcallController {
      * 这样万一现场网络断了，槽位里还有一份可用的。
      */
     @PostMapping("/preview/{contestId}")
+    @SuppressWarnings("unchecked")
     public Map<String, Object> previewContest(@PathVariable Long contestId) {
         Contest contest = requireContest(contestId);
+        if ("archived".equals(contest.getStatus())) {
+            Map<String, Object> archived = archives.read(contest.getId());
+            if (!(archived.get("rollcall") instanceof Map<?, ?>)) {
+                throw ApiException.notFound("该比赛档案没有赛果");
+            }
+            Map<String, Object> data = (Map<String, Object>) archived.get("rollcall");
+            boolean freeze = Boolean.TRUE.equals(archived.get("freeze_enabled"));
+            int pending = countPendingSubmissions(data);
+            Map<String, Object> out = new LinkedHashMap<>();
+            out.put("source", "archive");
+            out.put("contestId", contestId);
+            out.put("contestName", contest.getName());
+            out.put("data", data);
+            out.put("warnings", archived.getOrDefault("warnings", List.of()));
+            out.put("freeze_enabled", freeze);
+            out.put("pending_count", pending);
+            return out;
+        }
         Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, null);
         String content = String.valueOf(rendered.get("content"));
 
@@ -105,7 +124,6 @@ public class RollcallController {
         try {
             var raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
             var payload = scoreboardService.buildScoreboardData(contestId, false, raw);
-            @SuppressWarnings("unchecked")
             List<String> warn = rendered.get("warnings") instanceof List<?> l ? (List<String>) l : List.of();
             scoreboardCacheService.saveDraft(contestId, payload, content, warn);
         } catch (Exception e) {
@@ -198,10 +216,16 @@ public class RollcallController {
         if (!(archived.get("rollcall") instanceof Map<?, ?>)) throw ApiException.notFound("该比赛档案没有赛果");
         Map<String, Object> data = (Map<String, Object>) archived.get("rollcall");
         boolean freeze = Boolean.TRUE.equals(archived.get("freeze_enabled"));
-        int pending = data.get("pending") instanceof List<?> list ? list.size() : 0;
+        int pending = countPendingSubmissions(data);
         var meta = slotService.writeSlot(slot, contest.getId(), contest.getName(), data, overwrite, freeze, pending);
         return Map.of("slot", meta, "warnings", archived.getOrDefault("warnings", List.of()),
                 "freeze_enabled", freeze, "pending_count", pending, "source", "archive");
+    }
+
+    private static int countPendingSubmissions(Map<String, Object> data) {
+        if (data.get("submissions") instanceof List<?> list) return list.size();
+        if (data.get("pending") instanceof List<?> list) return list.size();
+        return 0;
     }
 
     /** Freeze award assignments with the data, using the same contest policy as the scoreboard. */

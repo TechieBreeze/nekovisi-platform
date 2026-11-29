@@ -66,6 +66,8 @@ public class ContestResponse {
     private Long assignedCount;
     @JsonProperty("account_count")
     private Long accountCount;
+    @JsonProperty("contest_account_count")
+    private Long contestAccountCount;
     @JsonProperty("created_at")
     private LocalDateTime createdAt;
     @JsonProperty("updated_at")
@@ -107,6 +109,7 @@ public class ContestResponse {
         r.registrationCount = 0L;
         r.assignedCount = 0L;
         r.accountCount = 0L;
+        r.contestAccountCount = 0L;
         return r;
     }
 

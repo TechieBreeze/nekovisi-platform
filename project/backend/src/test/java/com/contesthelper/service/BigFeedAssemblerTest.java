@@ -6,235 +6,161 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
 import java.util.List;
 import java.util.Map;
-import java.util.Objects;
 
-import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
-import static org.junit.jupiter.api.Assertions.assertNotNull;
-import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.*;
 
 /**
- * 用 scripts/make-big-feed.py 生成的 40 队大 feed 验证 assembler 的真实语义。
- *
- * <p>这不是"再造一份小 fixture"——是拿演示用的完整数据集（40 队 / 13 题 /
- * 723 提交 / 42 条待揭晓）跑一遍生产代码，确认大数据量下：
- * <ul>
- *   <li>完整榜单 = 40 支队全在（零解题队也在，每队 13 格不缺 key）</li>
- *   <li>pending 全部落在冻结期窗口内，初始状态是 PENDING 且不预标首杀</li>
- *   <li>罚时 = time + 20 × (attempts - 1)</li>
- *   <li>首杀只给封榜前已揭晓的 AC</li>
- *   <li>排名按解题数降序、罚时升序</li>
- * </ul>
- *
- * <p>输出形状（实测确认，勿猜）：
- * <pre>
- *   problems    : List&lt;String&gt;                    题号 ["A".."M"]
- *   teams       : List&lt;Map&gt;                       {id,name,org,label,members}
- *   initialOrder: List&lt;String&gt;                    排名顺序的 teamId
- *   results     : Map&lt;teamId, Map&lt;pid, cell&gt;&gt;    cell={status,attempts,time,penalty,fts} | null
- *   pending     : List&lt;Map&gt;                       {team,problem,attempts,time,...}
- *   firstToSolve: Map&lt;pid, {team,time}&gt;
- * </pre>
+ * 40 队 × 13 题大规模 event feed 装配验证（自包含，不依赖 /tmp 外部临时文件；
+ * 如需拿外部 feed 实测，可传 {@code -DbigFeedPath=/path/to/feed.ndjson}）。
  */
 class BigFeedAssemblerTest {
 
+    private static final String[] COLORS = {
+            "#e11d48", "#2563eb", "#16a34a", "#eab308", "#9333ea", "#ea580c",
+            "#06b6d4", "#ec4899", "#84cc16", "#6366f1", "#14b8a6", "#f43f5e", "#8b5cf6"
+    };
+
+    private static String buildDeterministicBigFeed() {
+        List<String> lines = new ArrayList<>();
+        lines.add("{\"type\":\"contest\",\"id\":null,\"op\":\"create\",\"data\":{\"id\":\"big40\",\"name\":\"2026 秋季集训队选拔赛\",\"duration\":\"5:00:00\",\"scoreboard_freeze_duration\":\"1:00:00\",\"penalty_time\":20}}");
+        lines.add("{\"type\":\"state\",\"id\":null,\"op\":\"create\",\"data\":{\"started\":\"2026-10-04T10:00:00+08:00\",\"frozen\":\"2026-10-04T14:00:00+08:00\",\"ended\":\"2026-10-04T15:00:00+08:00\",\"finalized\":\"2026-10-04T15:00:00+08:00\"}}");
+        lines.add("{\"type\":\"judgement-types\",\"id\":\"AC\",\"op\":\"create\",\"data\":{\"id\":\"AC\",\"name\":\"Accepted\",\"correct\":true,\"penalty\":false}}");
+        lines.add("{\"type\":\"judgement-types\",\"id\":\"WA\",\"op\":\"create\",\"data\":{\"id\":\"WA\",\"name\":\"Wrong Answer\",\"correct\":false,\"penalty\":true}}");
+        lines.add("{\"type\":\"judgement-types\",\"id\":\"CE\",\"op\":\"create\",\"data\":{\"id\":\"CE\",\"name\":\"Compile Error\",\"correct\":false,\"penalty\":false}}");
+        lines.add("{\"type\":\"organizations\",\"id\":\"org1\",\"op\":\"create\",\"data\":{\"id\":\"org1\",\"name\":\"东华大学\"}}");
+        lines.add("{\"type\":\"organizations\",\"id\":\"org2\",\"op\":\"create\",\"data\":{\"id\":\"org2\",\"name\":\"复旦大学\"}}");
+        lines.add("{\"type\":\"groups\",\"id\":\"g1\",\"op\":\"create\",\"data\":{\"id\":\"g1\",\"name\":\"正式组\"}}");
+        lines.add("{\"type\":\"groups\",\"id\":\"g2\",\"op\":\"create\",\"data\":{\"id\":\"g2\",\"name\":\"新生组\"}}");
+
+        for (int i = 0; i < 13; i++) {
+            String lbl = String.valueOf((char) ('A' + i));
+            lines.add(String.format(
+                    "{\"type\":\"problems\",\"id\":\"%s\",\"op\":\"create\",\"data\":{\"id\":\"%s\",\"label\":\"%s\",\"name\":\"Problem %s\",\"ordinal\":%d,\"rgb\":\"%s\"}}",
+                    lbl, lbl, lbl, lbl, i + 1, COLORS[i]));
+        }
+        for (int t = 1; t <= 40; t++) {
+            String tid = String.format("T%02d", t);
+            String org = (t % 2 == 0) ? "org1" : "org2";
+            String grp = (t <= 25) ? "g1" : "g2";
+            lines.add(String.format(
+                    "{\"type\":\"teams\",\"id\":\"%s\",\"op\":\"create\",\"data\":{\"id\":\"%s\",\"name\":\"Team %02d\",\"display_name\":\"Team %02d\",\"organization_id\":\"%s\",\"group_ids\":[\"%s\"]}}",
+                    tid, tid, t, t, org, grp));
+        }
+
+        int subSeq = 1;
+        // 前 37 队有提交，T38..T40 保持零提交
+        for (int t = 1; t <= 37; t++) {
+            String tid = String.format("T%02d", t);
+            int preCount = Math.max(1, (38 - t) / 4);
+            for (int p = 0; p < preCount && p < 10; p++) {
+                String lbl = String.valueOf((char) ('A' + p));
+                int mins = 12 + p * 18 + (t % 7) * 3;
+                if ((t + p) % 3 == 0) {
+                    String sid = "s" + (subSeq++);
+                    lines.add(String.format("{\"type\":\"submissions\",\"id\":\"%s\",\"op\":\"create\",\"data\":{\"id\":\"%s\",\"team_id\":\"%s\",\"problem_id\":\"%s\",\"contest_time\":\"%d:%02d:00\"}}",
+                            sid, sid, tid, lbl, (mins - 4) / 60, (mins - 4) % 60));
+                    lines.add(String.format("{\"type\":\"judgements\",\"id\":\"j%s\",\"op\":\"create\",\"data\":{\"id\":\"j%s\",\"submission_id\":\"%s\",\"judgement_type_id\":\"WA\"}}",
+                            sid, sid, sid));
+                }
+                String sid = "s" + (subSeq++);
+                lines.add(String.format("{\"type\":\"submissions\",\"id\":\"%s\",\"op\":\"create\",\"data\":{\"id\":\"%s\",\"team_id\":\"%s\",\"problem_id\":\"%s\",\"contest_time\":\"%d:%02d:00\"}}",
+                        sid, sid, tid, lbl, mins / 60, mins % 60));
+                lines.add(String.format("{\"type\":\"judgements\",\"id\":\"j%s\",\"op\":\"create\",\"data\":{\"id\":\"j%s\",\"submission_id\":\"%s\",\"judgement_type_id\":\"AC\"}}",
+                        sid, sid, sid));
+            }
+            // 封榜后提交（245..295 分）：部分 AC，部分 WA，部分 CE
+            if (t <= 32) {
+                String lbl = String.valueOf((char) ('A' + Math.min(12, preCount)));
+                int mins = 244 + (t % 45);
+                String verdict = (t % 4 == 0) ? "WA" : ((t % 5 == 0) ? "CE" : "AC");
+                String sid = "s" + (subSeq++);
+                lines.add(String.format("{\"type\":\"submissions\",\"id\":\"%s\",\"op\":\"create\",\"data\":{\"id\":\"%s\",\"team_id\":\"%s\",\"problem_id\":\"%s\",\"contest_time\":\"%d:%02d:00\"}}",
+                        sid, sid, tid, lbl, mins / 60, mins % 60));
+                lines.add(String.format("{\"type\":\"judgements\",\"id\":\"j%s\",\"op\":\"create\",\"data\":{\"id\":\"j%s\",\"submission_id\":\"%s\",\"judgement_type_id\":\"%s\"}}",
+                        sid, sid, sid, verdict));
+            }
+        }
+        return String.join("\n", lines) + "\n";
+    }
+
     private static RollcallDataAssembler.AssembleResult assemble() throws Exception {
-        Path p = Path.of(System.getProperty("bigFeedPath", "/tmp/big-feed.ndjson"));
-        assertTrue(Files.exists(p), "未找到 big feed：" + p
-                + "（先跑 scripts/make-big-feed.py > /tmp/big-feed.ndjson）");
-        String ndjson = Files.readString(p);
+        String customPath = System.getProperty("bigFeedPath");
+        String ndjson = (customPath != null && !customPath.isBlank() && Files.exists(Path.of(customPath)))
+                ? Files.readString(Path.of(customPath))
+                : buildDeterministicBigFeed();
         return new RollcallDataAssembler(new ObjectMapper())
                 .assemble(ndjson, "2026 秋季集训队选拔赛");
     }
 
-    @SuppressWarnings("unchecked")
-    private static Map<String, Map<String, Object>> resultsOf(
-            RollcallDataAssembler.AssembleResult r) {
-        return (Map<String, Map<String, Object>>) r.data().get("results");
-    }
-
-    /**
-     * 汇总一支队伍的解题数。
-     *
-     * <p>新快照的 SOLVED 格包含准确 penalty，避免 CE 或 AC 后继续提交
-     * 改变计罚；旧快照仍可由前端按默认公式兼容。
-     */
-    private static int solvedCount(Map<String, Object> row) {
-        int solved = 0;
-        for (Object c : row.values()) {
-            if (c instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"))) {
-                solved++;
-            }
-        }
-        return solved;
-    }
-
     @Test
-    @DisplayName("40 队大 feed：完整榜单含全部 40 支队，零解题队不丢")
+    @DisplayName("40 队大 feed：rollboard/1 保留全部 40 支队与 13 道题（含零解题队与气球色）")
     @SuppressWarnings("unchecked")
     void fullBoardKeepsEveryTeam() throws Exception {
         var r = assemble();
-        List<String> problems = (List<String>) r.data().get("problems");
-        List<Map<String, Object>> teams = (List<Map<String, Object>>) r.data().get("teams");
-        List<String> order = (List<String>) r.data().get("initialOrder");
-        var results = resultsOf(r);
+        Map<String, Object> d = r.data();
+        assertEquals("rollboard/1", d.get("schema"));
 
-        assertEquals(13, problems.size(), "题目应有 13 道");
-        assertEquals(40, teams.size(), "teams 应有 40 支");
-        assertEquals(40, results.size(), "results 应有 40 行（每队一行）");
-        assertEquals(40, order.size(), "initialOrder 应包含全部 40 支队");
-        assertEquals(40, order.stream().distinct().count(), "initialOrder 不能有重复队");
+        List<Map<String, Object>> problems = (List<Map<String, Object>>) d.get("problems");
+        List<Map<String, Object>> teams = (List<Map<String, Object>>) d.get("teams");
+        Map<String, Map<String, Map<String, Object>>> frozen =
+                (Map<String, Map<String, Map<String, Object>>>) d.get("frozen");
 
-        // 每支队都必须有 13 个格子（无提交的题是 null，不能缺 key —— 缺 key 会让内核渲染错位）
-        for (Map.Entry<String, Map<String, Object>> e : results.entrySet()) {
-            assertEquals(13, e.getValue().size(),
-                    "队 " + e.getKey() + " 的格子数应为 13");
+        assertEquals(13, problems.size());
+        assertEquals(40, teams.size());
+        assertEquals(40, frozen.size());
+        for (Map<String, Object> p : problems) {
+            assertFalse(String.valueOf(p.get("color")).isBlank(), "题目应保留气球色");
+        }
+        for (var e : frozen.entrySet()) {
+            assertEquals(13, e.getValue().size(), "队 " + e.getKey() + " 应有全部 13 题格子");
         }
 
-        long zeroSolve = results.values().stream().filter(row -> solvedCount(row) == 0).count();
-        assertTrue(zeroSolve >= 2, "应有至少 2 支零解题队，实际 " + zeroSolve);
+        long zeroSolve = RollcallDataAssembler.computeFinalRanking(d).stream()
+                .filter(s -> s.solved() == 0).count();
+        assertTrue(zeroSolve >= 3, "应保留零解题队，实际 " + zeroSolve);
+        assertTrue(r.warnings().isEmpty(), "大 feed 不应有告警，实际 " + r.warnings());
     }
 
     @Test
-    @DisplayName("40 队大 feed：pending 全部落在冻结期窗口内，初始为 PENDING")
+    @DisplayName("40 队大 feed：submissions 全部落在封榜窗口内，不提前剧透一血")
     @SuppressWarnings("unchecked")
     void pendingStaysInsideFreezeWindow() throws Exception {
         var r = assemble();
-        assertTrue(r.freezeEnabled(), "feed 有 frozen 边界，assembler 必须认定冻结开启");
+        assertTrue(r.freezeEnabled());
+        List<Map<String, Object>> subs = (List<Map<String, Object>>) r.data().get("submissions");
+        Map<String, Map<String, Map<String, Object>>> frozen =
+                (Map<String, Map<String, Map<String, Object>>>) r.data().get("frozen");
 
-        List<Map<String, Object>> pending = (List<Map<String, Object>>) r.data().get("pending");
-        assertNotNull(pending);
-        assertEquals(r.pendingCount(), pending.size(), "pendingCount 与队列长度必须一致");
-        assertTrue(r.pendingCount() > 20,
-                "大 feed 应有 20+ 条待揭晓（实测 " + r.pendingCount() + "）");
-        assertTrue(r.pendingCount() <= 60,
-                "待揭晓不应超过总提交的一小部分（实测 " + r.pendingCount() + "）");
-
-        var results = resultsOf(r);
-        for (Map<String, Object> p : pending) {
-            String tid = String.valueOf(p.get("team"));
-            String pid = String.valueOf(p.get("problem"));
-            assertNotNull(results.get(tid), "pending 引用了不存在的队: " + tid);
-            assertNotNull(results.get(tid).get(pid), "pending 引用了不存在的格子: " + tid + "/" + pid);
-
-            // 冻结点 = 4h = 240 分；比赛结束 = 5h = 300 分（assembler 输出分钟）
-            double timeMin = ((Number) p.get("time")).doubleValue();
-            assertTrue(timeMin >= 240 - 0.5,
-                    "待揭晓提交应在封榜点(240分)之后，实际 " + timeMin);
-            assertTrue(timeMin <= 300 + 0.5,
-                    "待揭晓提交不应超过比赛结束(300分)，实际 " + timeMin);
-
-            Object cell = results.get(tid).get(pid);
-            assertTrue(cell instanceof Map, "pending 格应非空: " + tid + "/" + pid);
-            String status = String.valueOf(((Map<?, ?>) cell).get("status"));
-            // Only a pre-freeze AC remains known; other frozen results are hidden.
-            assertTrue(List.of("PENDING", "SOLVED").contains(status),
-                    "待揭晓格状态不合法: " + status);
-            // 不能提前标首杀（那是剧透）
-            if ("PENDING".equals(status)) {
-                assertFalse(Objects.equals(Boolean.TRUE, ((Map<?, ?>) cell).get("fts")),
-                        "pending 格不能预先标首杀: " + tid + "/" + pid);
-            }
+        assertEquals(r.pendingCount(), subs.size());
+        assertTrue(subs.size() >= 25);
+        for (Map<String, Object> s : subs) {
+            long timeSec = ((Number) s.get("timeSec")).longValue();
+            assertTrue(timeSec >= 14400 && timeSec <= 18000, "提交应在 [4h, 5h] 内，实际 " + timeSec);
+            String tid = String.valueOf(s.get("teamId"));
+            String pid = String.valueOf(s.get("problemId"));
+            Map<String, Object> cell = frozen.get(tid).get(pid);
+            assertTrue(((Number) cell.get("pending")).intValue() >= 1);
+            assertEquals(false, cell.get("solved"));
+            assertEquals(false, cell.get("firstBlood"), "封榜后提交不得在 frozen 提前剧透一血");
         }
     }
 
     @Test
-    @DisplayName("40 队大 feed：cell 字段契约正确（attempts/time 可供内核算罚时）")
-    void cellFieldsFeedKernelPenalty() throws Exception {
+    @DisplayName("40 队大 feed：终榜重算满足解题降序、罚时升序")
+    void finalRankingIsMonotonic() throws Exception {
         var r = assemble();
-        var results = resultsOf(r);
-        int checked = 0;
-        for (Map<String, Object> row : results.values()) {
-            for (Map.Entry<String, Object> e : row.entrySet()) {
-                if (!(e.getValue() instanceof Map<?, ?> cm)) {
-                    continue;   // null = 该队没碰这道题
-                }
-                @SuppressWarnings("unchecked")
-                Map<String, Object> cell = (Map<String, Object>) cm;
-                String status = String.valueOf(cell.get("status"));
-                assertTrue(List.of("SOLVED", "FAILED", "PENDING").contains(status),
-                        "未知状态 " + status + "（题 " + e.getKey() + "）");
-
-                int attempts = ((Number) cell.get("attempts")).intValue();
-                assertTrue(attempts >= 1,
-                        "attempts 至少为 1（ICPC 罚时公式的输入），实际 " + attempts);
-                assertNotNull(cell.get("time"), "cell 应带 time（内核据此算罚时）");
-                assertNotNull(cell.get("fts"), "cell 应带 fts 字段（即使为 false）");
-
-                double timeMin = ((Number) cell.get("time")).doubleValue();
-                assertTrue(timeMin >= 0 && timeMin <= 300.5,
-                        "time 应在比赛时长(300分)内，实际 " + timeMin);
-                if ("SOLVED".equals(status)) {
-                    checked++;
-                }
-            }
+        var ranking = RollcallDataAssembler.computeFinalRanking(r.data());
+        assertEquals(40, ranking.size());
+        for (int i = 1; i < ranking.size(); i++) {
+            var prev = ranking.get(i - 1);
+            var cur = ranking.get(i);
+            assertTrue(prev.solved() > cur.solved()
+                    || (prev.solved() == cur.solved() && prev.penaltyMin() <= cur.penaltyMin()),
+                    "终榜排名单调性被破坏: " + prev + " vs " + cur);
         }
-        assertTrue(checked > 100, "应检查到 100+ 条 SOLVED 格，实际 " + checked);
-    }
-
-    @Test
-    @DisplayName("40 队大 feed：首杀事实完整保留，星标只给已公开的 AC")
-    @SuppressWarnings("unchecked")
-    void firstSolveOnlyForUnfrozenAc() throws Exception {
-        var r = assemble();
-        var results = resultsOf(r);
-        Map<String, Map<String, Object>> fts =
-                (Map<String, Map<String, Object>>) r.data().get("firstToSolve");
-        Map<String, Map<String, Object>> finals =
-                (Map<String, Map<String, Object>>) r.data().get("finalResults");
-
-        assertFalse(fts.isEmpty(), "应至少有一题首杀");
-        for (Map.Entry<String, Map<String, Object>> e : fts.entrySet()) {
-            String problem = e.getKey();
-            String team = String.valueOf(e.getValue().get("team"));
-            Object cellObj = results.containsKey(team) ? results.get(team).get(problem) : null;
-            assertTrue(cellObj instanceof Map, "首杀指向的格子不存在: " + problem + " / " + team);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> cell = (Map<String, Object>) cellObj;
-            Map<String, Object> finalCell = (Map<String, Object>) finals.get(team).get(problem);
-            assertEquals("SOLVED", finalCell.get("status"));
-            assertEquals(Boolean.TRUE, finalCell.get("fts"));
-            assertEquals(e.getValue().get("time"), finalCell.get("time"));
-            assertEquals("SOLVED".equals(cell.get("status")), cell.get("fts"),
-                    "冻结期一血保留事实，但未揭晓前不能显示星标");
-        }
-    }
-
-    @Test
-    @DisplayName("40 队大 feed：排名按解题数降序、罚时升序")
-    @SuppressWarnings("unchecked")
-    void rankingOrderIsCorrect() throws Exception {
-        var r = assemble();
-        List<String> order = (List<String>) r.data().get("initialOrder");
-        var results = resultsOf(r);
-
-        // initialOrder 是服务端算出的唯一权威排名：解题数必须严格不增
-        int prevSolved = Integer.MAX_VALUE;
-        for (String tid : order) {
-            Map<String, Object> row = results.get(tid);
-            assertNotNull(row, "initialOrder 里有 results 中不存在的队: " + tid);
-            int solved = solvedCount(row);
-            assertTrue(solved <= prevSolved,
-                    "解题数应不增（排名按解题数降序）: " + tid + " solved=" + solved
-                    + " > 上一队 " + prevSolved);
-            prevSolved = solved;
-        }
-        Map<String, Map<String, Object>> finals =
-                (Map<String, Map<String, Object>>) r.data().get("finalResults");
-        for (String team : order) {
-            assertTrue(solvedCount(finals.get(team)) >= solvedCount(results.get(team)),
-                    "最终成绩不得丢失封榜前已知 AC：" + team);
-        }
-        assertEquals(0, solvedCount(results.get(order.get(order.size() - 1))),
-                "榜尾应是零解题队");
-    }
-
-    @Test
-    @DisplayName("40 队大 feed：无解析告警")
-    void noParseWarnings() throws Exception {
-        var r = assemble();
-        assertTrue(r.warnings().isEmpty(), "大 feed 不应有告警，实际: " + r.warnings());
+        assertEquals(0, ranking.get(ranking.size() - 1).solved(), "榜尾应为零解题队");
     }
 }

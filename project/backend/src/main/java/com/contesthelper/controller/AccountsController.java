@@ -42,6 +42,7 @@ public class AccountsController {
     private final DomjudgeClient domjudge;
     private final DomjudgeWebClientFactory webClientFactory;
     private final RegistrationFormGuard formGuard;
+    private final ContestRepository contests;
 
     public AccountsController(OjConfigRepository ojConfigs,
                               AccountBatchRepository batches,
@@ -51,6 +52,19 @@ public class AccountsController {
                               DomjudgeClient domjudge,
                               DomjudgeWebClientFactory webClientFactory,
                               RegistrationFormGuard formGuard) {
+        this(ojConfigs, batches, accounts, forms, accountGenerator, domjudge, webClientFactory, formGuard, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public AccountsController(OjConfigRepository ojConfigs,
+                              AccountBatchRepository batches,
+                              AccountRepository accounts,
+                              RegistrationFormRepository forms,
+                              AccountGenerator accountGenerator,
+                              DomjudgeClient domjudge,
+                              DomjudgeWebClientFactory webClientFactory,
+                              RegistrationFormGuard formGuard,
+                              ContestRepository contests) {
         this.ojConfigs = ojConfigs;
         this.batches = batches;
         this.accounts = accounts;
@@ -59,6 +73,7 @@ public class AccountsController {
         this.domjudge = domjudge;
         this.webClientFactory = webClientFactory;
         this.formGuard = formGuard;
+        this.contests = contests;
     }
 
     /**
@@ -212,6 +227,17 @@ public class AccountsController {
     @Transactional
     public Map<String, Object> deleteOjConfig(@PathVariable Long configId) {
         OjConfig c = requireConfig(configId);
+        if (contests != null) {
+            List<Contest> blocking = contests.findByOjConfigId(configId).stream()
+                    .filter(ct -> !"archived".equals(ct.getStatus())
+                            || ct.getOjContestId() != null
+                            || ct.getOjWarmupId() != null)
+                    .toList();
+            if (!blocking.isEmpty()) {
+                String names = blocking.stream().map(Contest::getName).collect(java.util.stream.Collectors.joining("、"));
+                throw ApiException.conflict("该 OJ 配置仍被比赛「" + names + "」引用，无法删除；请先解绑、归档清理或删除相关比赛");
+            }
+        }
         ojConfigs.delete(c);
         return Map.of("ok", true);
     }

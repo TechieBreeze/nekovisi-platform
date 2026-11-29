@@ -4,7 +4,7 @@ import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.Contest;
 import java.util.*;
 
-/** The same terminal scores and award policy feed slots and permanent archives. */
+/** The same terminal scores and award policy feed RollBoard slots and permanent archives. */
 public final class RollcallSnapshotBuilder {
     private RollcallSnapshotBuilder() {}
 
@@ -13,28 +13,53 @@ public final class RollcallSnapshotBuilder {
             ScoreboardService scoreboard, String content, Contest contest) {
         var result = assembler.assemble(content, contest.getName());
         Map<String, Object> data = result.data();
-        List<String> order = (List<String>) data.get("finalOrder");
-        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
-        List<Map<String, Object>> teams = (List<Map<String, Object>>) data.get("teams");
-        Map<String, Map<String, Object>> byId = new HashMap<>();
-        teams.forEach(team -> byId.put(String.valueOf(team.get("id")), team));
-        List<Map<String, Object>> rows = new ArrayList<>();
+        List<RollcallDataAssembler.TeamFinalScore> ranking = RollcallDataAssembler.computeFinalRanking(data);
         boolean grouped = contest.getMedalConfig() != null
                 && contest.getMedalConfig().get("groups") instanceof Map<?, ?> groups && !groups.isEmpty();
-        for (int i = 0; i < order.size(); i++) {
-            String id = order.get(i);
-            Map<String, Object> cells = (Map<String, Object>) finals.get(id);
-            long solved = cells.values().stream().filter(c -> c instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"))).count();
-            String group = String.valueOf(byId.get(id).getOrDefault("group", ""));
-            if (grouped && solved > 0 && group.isBlank()) {
+
+        List<Map<String, Object>> rows = new ArrayList<>(ranking.size());
+        Set<String> groupNames = new LinkedHashSet<>();
+        for (int i = 0; i < ranking.size(); i++) {
+            var score = ranking.get(i);
+            String group = score.group() == null ? "" : score.group();
+            if (!group.isBlank()) {
+                groupNames.add(group);
+            }
+            if (grouped && score.solved() > 0 && group.isBlank()) {
                 throw ApiException.conflict("分组奖项需要队伍组别；此缓存缺少组别，请重新抓取完整比赛数据");
             }
-            rows.add(new LinkedHashMap<>(Map.of("team_id", id, "rank", i + 1, "num_solved", solved, "group", group)));
+            Map<String, Object> row = new LinkedHashMap<>();
+            row.put("team_id", score.teamId());
+            row.put("rank", i + 1);
+            row.put("num_solved", score.solved());
+            row.put("group", group);
+            rows.add(row);
         }
-        Map<String, Object> medals = new LinkedHashMap<>();
-        for (var row : scoreboard.calculateMedals(rows, contest.getMedalConfig())) medals.put(String.valueOf(row.get("team_id")), row.get("medal"));
-        data.put("medals", medals);
-        data.put("awardPolicyVersion", 2);
+
+        Map<String, Object> medalsByTeam = new LinkedHashMap<>();
+        int goldCount = 0, silverCount = 0, bronzeCount = 0;
+        for (var row : scoreboard.calculateMedals(rows, contest.getMedalConfig())) {
+            String tid = String.valueOf(row.get("team_id"));
+            Object medal = row.get("medal");
+            medalsByTeam.put(tid, medal);
+            if ("gold".equals(medal)) goldCount++;
+            else if ("silver".equals(medal)) silverCount++;
+            else if ("bronze".equals(medal)) bronzeCount++;
+        }
+
+        Map<String, Object> meta = data.get("meta") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : new LinkedHashMap<>();
+        meta.put("medals", new LinkedHashMap<>(Map.of(
+                "gold", goldCount,
+                "silver", silverCount,
+                "bronze", bronzeCount)));
+        meta.put("medalsByTeam", medalsByTeam);
+        meta.put("groups", new ArrayList<>(groupNames));
+        meta.put("awardPolicyVersion", 2);
+        if (contest.getMedalConfig() != null) {
+            meta.put("medalConfig", contest.getMedalConfig());
+        }
+        data.put("meta", meta);
         return result;
     }
 }

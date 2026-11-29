@@ -266,7 +266,10 @@ public class SeatAssignmentService {
             Map<Long, List<Seat>> roomAvailableSeats = new HashMap<>();
             for (Long roomId : roomIds) {
                 List<Seat> available = forceReassign
-                        ? seats.findByRoomIdOrderBySortOrder(roomId).stream().filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0).sorted(Comparator.comparing(Seat::getSeatNo)).toList()
+                        ? seats.findByRoomIdOrderBySortOrder(roomId).stream()
+                                .filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0)
+                                .sorted(Comparator.comparing(Seat::getSeatNo).thenComparing(Seat::getId))
+                                .toList()
                         : getAvailableSeats(contestId, roomId);
                 available = available.stream().filter(s -> !reserved.contains(s.getId())).toList();
                 roomCapacities.put(roomId, available.size());

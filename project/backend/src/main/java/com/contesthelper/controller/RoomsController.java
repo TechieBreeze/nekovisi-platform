@@ -13,6 +13,7 @@ import com.contesthelper.model.Seat;
 import com.contesthelper.model.SeatAssignment;
 import com.contesthelper.repository.ContestRepository;
 import com.contesthelper.repository.ContestRoomRepository;
+import com.contesthelper.repository.GroupRoomMappingRepository;
 import com.contesthelper.repository.RoomRepository;
 import com.contesthelper.repository.SeatAssignmentRepository;
 import com.contesthelper.repository.SeatRepository;
@@ -38,15 +39,25 @@ public class RoomsController {
     private final ContestRoomRepository contestRooms;
     private final ContestRepository contests;
     private final SeatAssignmentRepository seatAssignments;
+    private final GroupRoomMappingRepository groupMappings;
 
     public RoomsController(RoomRepository rooms, SeatRepository seats,
                            ContestRoomRepository contestRooms, ContestRepository contests,
                            SeatAssignmentRepository seatAssignments) {
+        this(rooms, seats, contestRooms, contests, seatAssignments, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public RoomsController(RoomRepository rooms, SeatRepository seats,
+                           ContestRoomRepository contestRooms, ContestRepository contests,
+                           SeatAssignmentRepository seatAssignments,
+                           GroupRoomMappingRepository groupMappings) {
         this.rooms = rooms;
         this.seats = seats;
         this.contestRooms = contestRooms;
         this.contests = contests;
         this.seatAssignments = seatAssignments;
+        this.groupMappings = groupMappings;
     }
 
     // ---------- helpers ----------
@@ -158,7 +169,11 @@ public class RoomsController {
             }
             throw ApiException.badRequest("该机房被以下活跃比赛引用，无法删除: " + String.join(", ", names));
         }
-        // 同步删除机房下座位，避免孤儿座位残留、历史 seatAssignments 悬空引用（W13）
+        // 同步删除机房下座位以及已归档比赛的历史机房/分组关联，避免孤儿记录残留（W13）
+        contestRooms.deleteByRoomId(roomId);
+        if (groupMappings != null) {
+            groupMappings.deleteByRoomId(roomId);
+        }
         seats.deleteByRoomId(roomId);
         rooms.delete(room);
         return java.util.Map.of("ok", true);
@@ -173,11 +188,18 @@ public class RoomsController {
                 .orElseThrow(() -> ApiException.notFound("机房不存在"));
         List<String> labels = resolveLabels(data);
 
-        // 获取当前最大 sort_order
+        // 获取当前最大 sort_order 与最大 seat_no（画布编排后的 seat_no 可能大于 sort_order）
         Integer maxOrder = seats.findMaxSortOrder(roomId);
         if (maxOrder == null) {
             maxOrder = 0;
         }
+        int maxSeatNo = seats.findByRoomIdOrderBySortOrder(roomId).stream()
+                .map(Seat::getSeatNo)
+                .filter(java.util.Objects::nonNull)
+                .mapToInt(Integer::intValue)
+                .max()
+                .orElse(0);
+        int baseSeatNo = Math.max(maxOrder, maxSeatNo);
 
         Set<String> existing = new HashSet<>(seats.findLabelsByRoomId(roomId));
         List<Seat> newSeats = new ArrayList<>();
@@ -190,7 +212,7 @@ public class RoomsController {
             seat.setRoomId(roomId);
             seat.setLabel(label);
             applyLegacyCoordinates(seat, label);
-            seat.setSeatNo(maxOrder + i + 1);
+            seat.setSeatNo(baseSeatNo + i + 1);
             seat.setSortOrder(maxOrder + i + 1);
             seat.setCreatedAt(LocalDateTime.now());
             newSeats.add(seat);

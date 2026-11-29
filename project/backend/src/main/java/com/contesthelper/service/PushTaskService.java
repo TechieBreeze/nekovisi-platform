@@ -155,9 +155,18 @@ public class PushTaskService {
                 combined.put("failed", 0);
                 combined.put("errors", new ArrayList<String>());
 
-                // 预计算总数
-                long totalPending = contestAccounts.countByContestIdAndPushStatusIn(
-                        contestId, List.of("pending", "failed", "pushing"));
+                // 预计算总数（force 模式下全部已生成账号都会被重推，不能只数当前 pending）
+                long totalPending;
+                if (force) {
+                    long contestCount = contestAccounts.findByContestIdAndAccountType(contestId, "contest").size();
+                    long warmupCount = (contest != null && contest.getOjWarmupId() != null && !contest.getOjWarmupId().isBlank())
+                            ? contestAccounts.findByContestIdAndAccountType(contestId, "warmup").size()
+                            : 0L;
+                    totalPending = contestCount + warmupCount;
+                } else {
+                    totalPending = contestAccounts.countByContestIdAndPushStatusIn(
+                            contestId, List.of("pending", "failed", "pushing"));
+                }
                 synchronized (tasks) {
                     PushTaskStatus task = tasks.get(key);
                     if (task != null) {

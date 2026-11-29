@@ -9,7 +9,7 @@
  *   POST   /api/rollcall/snapshot/{contestId}?slot=&overwrite=   拉实时并入槽
  *   POST   /api/rollcall/snapshot-from-cache/{contestId}?slot=…  用缓存入槽
  */
-import type { ResolverContestData } from '@/types/rollcall'
+import type { AnyRollcallData } from '@/types/rollcall'
 
 /**
  * 与后端 RollcallSlotService.SlotMeta 对应。
@@ -30,11 +30,11 @@ export interface RollcallSlotMeta {
 }
 
 export interface RollcallPayload {
-  /** 数据来源描述：live / draft / last_good / slot{n} */
+  /** 数据来源描述：live / archive / draft / last_good / slot{n} */
   source: string
   contest_id: number
   contest_name: string
-  data: ResolverContestData
+  data: AnyRollcallData
   warnings: string[]
   freeze_enabled: boolean
   pending_count: number
@@ -81,7 +81,7 @@ export async function listRollcallSlots(): Promise<RollcallSlotMeta[]> {
 /** 读一个槽位的完整滚榜数据。空槽 → 404。 */
 export async function readRollcallSlot(slot: number): Promise<{
   slot: RollcallSlotMeta
-  data: ResolverContestData
+  data: AnyRollcallData
 }> {
   return unwrap(await fetch(`/api/rollcall/slots/${slot}`, { credentials: 'include' }))
 }

@@ -1,5 +1,6 @@
 package com.contesthelper.controller;
 
+import com.contesthelper.config.AppProperties;
 import com.contesthelper.dto.*;
 import com.contesthelper.exception.ApiException;
 import com.contesthelper.model.*;
@@ -20,7 +21,12 @@ import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.web.bind.annotation.*;
 
 import java.net.URLEncoder;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.Comparator;
+import java.util.regex.Pattern;
 import java.util.stream.Collectors;
+import java.util.stream.Stream;
 import java.nio.charset.StandardCharsets;
 import java.time.LocalDateTime;
 import java.util.*;
@@ -33,6 +39,7 @@ import java.util.*;
 public class ContestsController {
 
     private static final Logger log = LoggerFactory.getLogger(ContestsController.class);
+    private static final Pattern PREFIX_PATTERN = Pattern.compile("^[a-zA-Z0-9_-]+$");
 
     /**
      * 用于把"落库"包进独立短事务（同步 OJ 的远程 HTTP 必须在事务外）。
@@ -70,6 +77,8 @@ public class ContestsController {
     private final OjScoreboardFactory ojScoreboardFactory;
     private final ContestRoomMappingService contestRoomMappingService;
     private final ContestResponseAssembler contestResponseAssembler;
+    private final ContestArchiveService contestArchiveService;
+    private final AppProperties appProperties;
 
     public ContestsController(ContestRepository contests,
                               ContestRoomRepository contestRooms,
@@ -99,6 +108,8 @@ public class ContestsController {
                               OjScoreboardFactory ojScoreboardFactory,
                               ContestRoomMappingService contestRoomMappingService,
                               ContestResponseAssembler contestResponseAssembler,
+                              ContestArchiveService contestArchiveService,
+                              AppProperties appProperties,
                               RegistrationFormGuard registrationFormGuard,
                               PlatformTransactionManager txManager) {
         this.transactionTemplate = new TransactionTemplate(txManager);
@@ -131,6 +142,8 @@ public class ContestsController {
         this.ojScoreboardFactory = ojScoreboardFactory;
         this.contestRoomMappingService = contestRoomMappingService;
         this.contestResponseAssembler = contestResponseAssembler;
+        this.contestArchiveService = contestArchiveService;
+        this.appProperties = appProperties;
     }
 
     // Valid state transitions
@@ -218,10 +231,14 @@ public class ContestsController {
         // 然后各自建赛成功 —— 一表两比赛。应用层校验只能"大概率不并发"，
         // 硬保证靠 V8 的 uq_contests_form_id 部分唯一索引；把校验放进同一事务
         // 是为了让两个请求尽量共用同一个快照，让索引冲突而不是"双通过"成为结局。
+        String trimmedPrefix = data.getPrefix() == null ? "" : data.getPrefix().trim();
+        if (!PREFIX_PATTERN.matcher(trimmedPrefix).matches()) {
+            throw ApiException.badRequest("比赛前缀只能包含英文字母、数字、下划线或连字符");
+        }
         LocalDateTime now = LocalDateTime.now();
         Contest contest = new Contest();
         contest.setName(data.getName());
-        contest.setPrefix(data.getPrefix());
+        contest.setPrefix(trimmedPrefix);
         contest.setStatus("preparing");
         contest.setFormId(data.getFormId());
         contest.setOjConfigId(data.getOjConfigId());
@@ -311,11 +328,12 @@ public class ContestsController {
         if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
             throw ApiException.badRequest("已结束或归档中的比赛不允许修改基本信息");
         }
-        if (List.of("finished", "archiving", "archived").contains(contest.getStatus())) {
-            if (data.getName() != null || data.getPrefix() != null
-                    || data.getOjConfigId() != null || data.getPasswordLength() != null) {
-                throw ApiException.badRequest("已结束/归档的比赛不允许修改基本信息");
+        if (data.getPrefix() != null) {
+            String trimmedPrefix = data.getPrefix().trim();
+            if (!PREFIX_PATTERN.matcher(trimmedPrefix).matches()) {
+                throw ApiException.badRequest("比赛前缀只能包含英文字母、数字、下划线或连字符");
             }
+            data.setPrefix(trimmedPrefix);
         }
         // 与 createContest 同样校验 oj_config_id 存在（ADV14 同源）。
         // 放在状态守卫**之后**：finished/archived 比赛改 OJ 应该是「已结束不允许
@@ -392,22 +410,36 @@ public class ContestsController {
         if (claimsOj) {
             cleanupOjBeforeDelete(snapshot);
         }
-        // ── 3. 短事务：删比赛 + flush + 解冻报名表 ──
-        // 重新读一次：cleanupContestEntities 结尾会 save(contest) 把
-        // oj_contest_id / oj_warmup_id 置 null，用清理前的旧实体回响应会把已经
-        // 清掉的 OJ id 又报回去。
-        return transactionTemplate.execute(tx -> {
+        // ── 3. 短事务：组装响应 + 级联清理子表 + 删比赛 + flush + 解冻报名表 ──
+        ContestResponse deletedResponse = transactionTemplate.execute(tx -> {
             Contest contest = requireContest(contestId);
+            ContestResponse resp = buildContestResponse(contest);
+            contestAccounts.deleteByContestId(contestId);
+            seatAssignments.deleteByContestId(contestId);
+            groupMappings.deleteByContestId(contestId);
+            contestRooms.deleteByContestId(contestId);
+            ojEntities.deleteByContestId(contestId);
             contests.delete(contest);
-            // 解冻报名表：**必须放在 delete 之后**。反了的话守卫查「还有没有非终态
-            // 比赛引用这张表」时，当前这场（自己）还没被删，会判定"仍被引用"而
-            // 拒绝解冻 —— 实测就是这个 bug：删掉复用表的新比赛后，表仍是冻结的。
-            // contests.delete 只删比赛本身，不删报名表，所以要显式解冻。
-            // 同理需要 flush 让删除对后续查询可见。
+            // 解冻报名表：**必须放在 delete 之后**，并显式 flush 让删除对后续查询可见。
             contests.flush();
             registrationFormGuard.unfreezeIfUnreferenced(contest.getFormId());
-            return buildContestResponse(contest);
+            return resp;
         });
+        cleanupContestFiles(contestId);
+        return deletedResponse;
+    }
+
+    private void cleanupContestFiles(Long contestId) {
+        if (appProperties == null || contestId == null) return;
+        Path dir = appProperties.dataDirPath().resolve(String.valueOf(contestId));
+        if (!Files.exists(dir)) return;
+        try (Stream<Path> walk = Files.walk(dir)) {
+            walk.sorted(Comparator.reverseOrder()).forEach(p -> {
+                try { Files.deleteIfExists(p); } catch (Exception ignored) {}
+            });
+        } catch (Exception e) {
+            log.warn("[Contests] 删除比赛本地目录失败 contestId={} dir={} cause={}", contestId, dir, e.getMessage());
+        }
     }
 
     /** Preserve tracking and credentials until remote cleanup has actually succeeded. */
@@ -955,15 +987,19 @@ public class ContestsController {
             if (room == null) continue;
             List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(room.getId());
             Set<Long> seatIds = new HashSet<>();
+            long numberedSeats = 0;
             for (Seat s : roomSeats) {
                 seatIds.add(s.getId());
+                if (s.getSeatNo() != null && s.getSeatNo() > 0) {
+                    numberedSeats++;
+                }
             }
             long peopleInRoom = assignments.stream()
                     .filter(a -> a.getSeatId() != null && seatIds.contains(a.getSeatId())).count();
             Map<String, Object> rs = new LinkedHashMap<>();
             rs.put("room_id", room.getId());
             rs.put("room_name", room.getName());
-            rs.put("total_seats", roomSeats.size());
+            rs.put("total_seats", numberedSeats);
             rs.put("assigned", peopleInRoom);
             roomStats.add(rs);
         }
@@ -1015,7 +1051,10 @@ public class ContestsController {
     @GetMapping("/{contestId}/scoreboard")
     public Map<String, Object> getScoreboard(@PathVariable Long contestId,
                                              @RequestParam(defaultValue = "false") boolean refresh) {
-        requireContest(contestId);
+        Contest contest = requireContest(contestId);
+        if ("archived".equals(contest.getStatus())) {
+            return loadArchivedScoreboard(contest, null);
+        }
         try {
             Map<String, Object> data = scoreboardService.buildScoreboardData(contestId);
             applyMedalsToScoreboard(contestId, data);
@@ -1034,29 +1073,31 @@ public class ContestsController {
         }
     }
 
+    /** 从不可变归档档案中读取终榜（兼容历史未写入 medal/group 的旧归档） */
+    @SuppressWarnings("unchecked")
+    private Map<String, Object> loadArchivedScoreboard(Contest contest, Map<String, Object> medalConfigOverride) {
+        Map<String, Object> archive = contestArchiveService.read(contest.getId());
+        Object rawSb = archive.get("scoreboard");
+        if (!(rawSb instanceof Map<?, ?> sbMap)) {
+            throw ApiException.notFound("该已归档比赛未包含终榜数据");
+        }
+        Map<String, Object> copy = new LinkedHashMap<>((Map<String, Object>) sbMap);
+        boolean needsRecalc = medalConfigOverride != null || !copy.containsKey("medal_config");
+        if (needsRecalc) {
+            scoreboardService.attachGroupsAndMedals(contest, copy, medalConfigOverride);
+        }
+        copy.put("archived", true);
+        return copy;
+    }
+
     /** 对 scoreboard 数据应用奖牌计算 — 对应 _apply_medals_to_scoreboard */
     private void applyMedalsToScoreboard(Long contestId, Map<String, Object> data) {
+        applyMedalsToScoreboard(contestId, data, null);
+    }
+
+    private void applyMedalsToScoreboard(Long contestId, Map<String, Object> data, Map<String, Object> medalOverride) {
         Contest contest = requireContest(contestId);
-        Object medalConfig = contest.getMedalConfig();
-        if (medalConfig instanceof Map<?, ?> mc && mc.get("groups") != null) {
-            List<Map<String, Object>> rows = castRows(data.get("rows"));
-            List<String> teamIds = new ArrayList<>();
-            for (Map<String, Object> row : rows) {
-                teamIds.add(String.valueOf(row.get("team_id")));
-            }
-            ScoreboardService.TeamGroupMapping mapping = scoreboardService.buildTeamGroupMapping(contest, teamIds);
-            List<String> groupNames = mapping.groupNames();
-            Map<String, String> teamGroupMap = mapping.teamGroupMap();
-            boolean anyGroup = teamGroupMap.values().stream().anyMatch(v -> v != null && !v.isBlank());
-            if (groupNames != null && !groupNames.isEmpty() && anyGroup) {
-                for (Map<String, Object> row : rows) {
-                    row.put("group", teamGroupMap.get(String.valueOf(row.get("team_id"))));
-                }
-            }
-        }
-        data.put("rows", scoreboardService.calculateMedals(castRows(data.get("rows")),
-                medalConfig instanceof Map<?, ?> m ? (Map<String, Object>) m : null));
-        data.put("medal_config", medalConfig);
+        scoreboardService.attachGroupsAndMedals(contest, data, medalOverride);
     }
 
     @SuppressWarnings("unchecked")
@@ -1136,16 +1177,24 @@ public class ContestsController {
     public void exportScoreboard(@PathVariable Long contestId, @RequestBody(required = false) ScoreboardExportRequest data,
                                  HttpServletResponse response) throws Exception {
         Contest contest = requireContest(contestId);
+        Map<String, Object> medalOverride = (data != null && data.getMedalConfig() != null)
+                ? medalToMap(data.getMedalConfig()) : null;
         Map<String, Object> scoreboardData;
-        try {
-            scoreboardData = scoreboardService.buildScoreboardData(contestId);
-        } catch (Exception e) {
-            throw ApiException.badGateway(e, log);
+        if ("archived".equals(contest.getStatus())) {
+            scoreboardData = loadArchivedScoreboard(contest, medalOverride);
+        } else {
+            try {
+                scoreboardData = scoreboardService.buildScoreboardData(contestId);
+                applyMedalsToScoreboard(contestId, scoreboardData, medalOverride);
+            } catch (IllegalArgumentException e) {
+                throw ApiException.badRequest(e.getMessage());
+            } catch (ApiException e) {
+                throw e;
+            } catch (Exception e) {
+                throw ApiException.badGateway(e, log);
+            }
         }
-        Object medalCfg = (data != null && data.getMedalConfig() != null)
-                ? medalToMap(data.getMedalConfig()) : contest.getMedalConfig();
-        List<Map<String, Object>> rowsWithMedals = scoreboardService.calculateMedals(castRows(scoreboardData.get("rows")),
-                medalCfg instanceof Map<?, ?> m ? (Map<String, Object>) m : null);
+        List<Map<String, Object>> rowsWithMedals = castRows(scoreboardData.get("rows"));
         byte[] content = scoreboardService.exportScoreboardExcel(rowsWithMedals,
                 castListOfMaps(scoreboardData.get("problems")), contest.getName());
         String filename = contest.getName() + "_榜单.xlsx";

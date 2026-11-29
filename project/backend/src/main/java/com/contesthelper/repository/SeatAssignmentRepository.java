@@ -31,6 +31,9 @@ public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, 
            "WHERE sa.seatId IN :seatIds AND c.status IN ('preparing','running','finished','archiving')")
     long countActiveBySeatIds(@Param("seatIds") Collection<Long> seatIds);
 
+    @Query("SELECT COUNT(sa) FROM SeatAssignment sa WHERE sa.contestId = :contestId AND sa.seatId IN :seatIds")
+    long countByContestIdAndSeatIdIn(@Param("contestId") Long contestId, @Param("seatIds") Collection<Long> seatIds);
+
     @Modifying
     @Transactional
     @Query("DELETE FROM SeatAssignment sa WHERE sa.contestId IN :contestIds AND sa.registrationId IN :registrationIds")

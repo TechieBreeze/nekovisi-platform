@@ -63,7 +63,10 @@ defineExpose({ medalCounts })
           :class="cn('border-b transition-colors duration-100 last:border-0 hover:bg-muted/30', medalRowClass(row.medal))"
         >
           <td class="px-3 py-1.5 font-mono">{{ row.rank }}</td>
-          <td class="px-3 py-1.5 font-medium">{{ row.team_name }}</td>
+          <td class="px-3 py-1.5 font-medium">
+            <span>{{ row.team_name }}</span>
+            <span v-if="row.group" class="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">{{ row.group }}</span>
+          </td>
           <td class="px-3 py-1.5 text-muted-foreground">{{ row.organization }}</td>
           <td class="px-3 py-1.5 text-center font-semibold">{{ row.num_solved }}</td>
           <td class="px-3 py-1.5 text-center text-muted-foreground">{{ row.total_time }}</td>

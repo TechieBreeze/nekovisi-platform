@@ -33,6 +33,7 @@ export interface Contest {
   registration_count: number
   assigned_count: number
   account_count: number
+  contest_account_count?: number
   created_at: string
   updated_at: string
 }
@@ -209,6 +210,7 @@ export interface ScoreboardProblem {
   id: string
   label: string
   name: string
+  color?: string
 }
 
 export interface ProblemResult {
@@ -249,7 +251,7 @@ export interface ScoreboardData {
   medal_config: MedalConfig | null
 }
 
-export type ScoreboardSource = 'draft' | 'last_good' | 'mock' | 'none'
+export type ScoreboardSource = 'draft' | 'last_good' | 'mock' | 'archived' | 'none'
 
 export interface ScoreboardCacheResponse {
   has_draft: boolean

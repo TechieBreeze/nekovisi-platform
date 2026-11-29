@@ -43,10 +43,13 @@ let savedTimer: ReturnType<typeof setTimeout> | undefined
 
 const totalSeats = computed(() => contestRooms.value.reduce((sum, r) => sum + r.seat_count, 0))
 const pendingAssign = computed(() => Math.max(0, props.contest.registration_count - props.contest.assigned_count))
-const pendingAccount = computed(() => Math.max(0, props.contest.assigned_count - props.contest.account_count))
+const pendingAccount = computed(() =>
+  Math.max(0, props.contest.registration_count - (props.contest.contest_account_count ?? props.contest.account_count)),
+)
 const hasPending = computed(() => pendingAssign.value > 0 || pendingAccount.value > 0)
 
 const canEdit = computed(() => props.contest.status === 'preparing' || props.contest.status === 'running')
+const canEditOj = computed(() => props.contest.status === 'preparing')
 const canSync = computed(
   () => !!props.contest.oj_config_id && props.contest.status !== 'archived' && props.contest.status !== 'archiving',
 )
@@ -57,7 +60,9 @@ onMounted(async () => {
     formName.value = form.name
     ojConfigs.value = ojConfigsRaw
     ojName.value = ojConfigsRaw.find((c) => c.id === props.contest.oj_config_id)?.name ?? ''
-    contestRooms.value = rooms.filter((r) => props.contest.room_ids.includes(r.id)).map((r) => ({ id: r.id, name: r.name, seat_count: r.seat_count }))
+    contestRooms.value = rooms
+      .filter((r) => props.contest.room_ids.includes(r.id))
+      .map((r) => ({ id: r.id, name: r.name, seat_count: r.numbered_count ?? r.seat_count }))
     ojConfigId.value = props.contest.oj_config_id ? String(props.contest.oj_config_id) : ''
   } catch {
     /* 信息卡字段缺失时显示 - */
@@ -113,6 +118,11 @@ function saveDuration(field: string, h: string, m: string) {
 
 function saveTime(field: string, localValue: string) {
   void save({ [field]: localValue ? new Date(localValue).toISOString() : null })
+}
+
+function savePenalty(rawValue: string) {
+  const parsed = Number.parseInt(rawValue, 10)
+  void save({ penalty_time: Number.isNaN(parsed) ? 20 : Math.max(0, parsed) })
 }
 
 function retrySave() {
@@ -187,7 +197,7 @@ const numClass = 'h-8 text-sm'
         <div class="flex items-center gap-2">
           <span class="text-muted-foreground">关联 OJ：</span>
           <Select
-            v-if="canEdit"
+            v-if="canEditOj"
             v-model="ojConfigId"
             :options="ojConfigs.map((o) => ({ value: String(o.id), label: o.name }))"
             placeholder="选择 OJ 配置"
@@ -196,7 +206,7 @@ const numClass = 'h-8 text-sm'
           />
           <span v-else>{{ ojName || '未配置' }}</span>
           <Button
-            v-if="canEdit && ojConfigId"
+            v-if="canEditOj && ojConfigId"
             variant="ghost"
             size="sm"
             class="h-6 px-2 text-xs text-destructive"
@@ -305,7 +315,7 @@ const numClass = 'h-8 text-sm'
             </div>
             <div class="space-y-1">
               <Label class="text-xs">罚时（分钟）</Label>
-              <Input :value="contest.penalty_time" class="w-20" :class="numClass" type="number" min="0" :disabled="!canEdit" @blur="(e: Event) => save({ penalty_time: parseInt((e.target as HTMLInputElement).value) || 20 })" />
+              <Input :value="contest.penalty_time" class="w-20" :class="numClass" type="number" min="0" :disabled="!canEdit" @blur="(e: Event) => savePenalty((e.target as HTMLInputElement).value)" />
             </div>
           </div>
         </div>

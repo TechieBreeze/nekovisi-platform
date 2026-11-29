@@ -46,9 +46,15 @@ class RollcallControllerTest {
         controller.snapshotFromCache(1L, 1, "last_good", false);
         var data = org.mockito.ArgumentCaptor.forClass(Map.class);
         verify(slots).writeSlot(eq(1), eq(1L), eq("Configured"), data.capture(), eq(false), eq(true), eq(1));
-        Map<String, Object> medals = (Map<String, Object>) data.getValue().get("medals");
-        assertNotNull(medals);
-        assertEquals("bronze", medals.get("Y"));
-        assertNull(medals.get("X"));
+        assertEquals("rollboard/1", data.getValue().get("schema"));
+        Map<String, Object> meta = (Map<String, Object>) data.getValue().get("meta");
+        Map<String, Object> medalsByTeam = (Map<String, Object>) meta.get("medalsByTeam");
+        assertNotNull(medalsByTeam);
+        assertEquals("bronze", medalsByTeam.get("Y"));
+        assertNull(medalsByTeam.get("X"));
+        Map<String, Object> medalsSummary = (Map<String, Object>) meta.get("medals");
+        assertEquals(0, medalsSummary.get("gold"));
+        assertEquals(0, medalsSummary.get("silver"));
+        assertEquals(1, medalsSummary.get("bronze"));
     }
 }

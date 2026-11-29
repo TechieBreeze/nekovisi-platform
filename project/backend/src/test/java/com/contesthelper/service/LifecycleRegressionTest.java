@@ -181,7 +181,9 @@ class LifecycleRegressionTest {
         var feed = new EventFeedService(new AppProperties(),cr,ojs,factory);feed.setScoreboardService(scoreboard);
         var rendered = feed.renderEventFeed(1L,raw);
         var result = RollcallSnapshotBuilder.assemble(new RollcallDataAssembler(new ObjectMapper()),scoreboard,String.valueOf(rendered.get("content")),c);
-        assertEquals("gold", ((Map<?,?>) result.data().get("medals")).get("C001"));
+        assertEquals("rollboard/1", result.data().get("schema"));
+        Map<?,?> meta = (Map<?,?>) result.data().get("meta");
+        assertEquals("gold", ((Map<?,?>) meta.get("medalsByTeam")).get("C001"));
         assertEquals("Senior", ((Map<?,?>)((List<?>)result.data().get("teams")).getFirst()).get("group"));
     }
 

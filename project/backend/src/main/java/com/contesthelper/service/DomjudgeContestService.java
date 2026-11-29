@@ -247,7 +247,8 @@ public class DomjudgeContestService {
             data.put("public", contest.getIsPublic());
             data.put("process_balloons", true);
             data.put("medals", Map.of("enabled", false));
-            if (contest.getFreezeDuration() != null && !contest.getFreezeDuration().isBlank()) {
+            if (contest.getFreezeDuration() != null && !contest.getFreezeDuration().isBlank()
+                    && ScoreboardService.parseDurationToSeconds(contest.getFreezeDuration()) > 0) {
                 data.put("scoreboard_freeze_duration", contest.getFreezeDuration());
             }
         }

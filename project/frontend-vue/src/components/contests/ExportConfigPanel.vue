@@ -160,7 +160,7 @@ function doExport(roomIds: number[] | null) {
           <!-- 已选字段（可拖拽排序） -->
           <div class="min-h-0 flex-1 overflow-y-auto overflow-x-hidden border bg-muted/30">
             <p v-if="activeFields.length === 0" class="py-4 text-center text-sm text-muted-foreground">请至少添加一个字段</p>
-            <draggable v-else v-model="activeFields" item-key="label" handle=".drag-handle" :animation="150" class="divide-y">
+            <draggable v-else v-model="activeFields" :item-key="(el: string) => el" handle=".drag-handle" :animation="150" class="divide-y">
               <template #item="{ element }">
                 <div class="flex items-center gap-2 bg-card px-3 py-2 text-sm">
                   <GripVertical class="drag-handle size-3.5 shrink-0 cursor-grab text-muted-foreground" />

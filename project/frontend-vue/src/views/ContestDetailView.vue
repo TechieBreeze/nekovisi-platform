@@ -103,11 +103,19 @@ function stopCleanupPoll() {
   }
 }
 
-// archiving 状态变化时启停轮询
-watch(isArchiving, (archiving) => {
-  if (archiving) startCleanupPoll()
-  else stopCleanupPoll()
-})
+// archiving 状态变化时启停轮询（immediate 保证刷新页面处于 archiving 时立刻恢复轮询）
+watch(
+  isArchiving,
+  (archiving) => {
+    if (archiving) {
+      void pollCleanup()
+      startCleanupPoll()
+    } else {
+      stopCleanupPoll()
+    }
+  },
+  { immediate: true },
+)
 
 onBeforeUnmount(stopCleanupPoll)
 
@@ -132,7 +140,7 @@ async function confirmStatusChange() {
   try {
     const updated = await updateContestStatus(contestId.value, targetStatus.value)
     contest.value = updated
-    toast.success(`状态已切换为「${CONTEST_STATUS_LABELS[targetStatus.value]}」`)
+    toast.success(`状态已切换为「${CONTEST_STATUS_LABELS[updated.status]}」`)
     confirmOpen.value = false
     targetStatus.value = null
   } catch (err) {
@@ -209,7 +217,7 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
     <AsyncTaskBar
       v-if="cleanupStatus && (isArchiving || cleanupStatus.status === 'failed')"
       variant="card"
-      title="正在清理 DOMjudge 数据..."
+      :title="cleanupStatus.status === 'failed' ? '归档清理失败（已回退为已结束）' : '正在清理 DOMjudge 数据...'"
       :status="cleanupStatus.status === 'idle' ? 'running' : cleanupStatus.status"
       :total="0"
       :success="cleanupStatus.deleted"
@@ -218,7 +226,7 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
       @close="cleanupStatus = null"
     >
       <template #actions>
-        <Button variant="outline" size="sm" class="h-7 text-xs" @click="pickTransition('finished')">
+        <Button v-if="isArchiving" variant="outline" size="sm" class="h-7 text-xs" @click="pickTransition('finished')">
           中止归档
         </Button>
       </template>

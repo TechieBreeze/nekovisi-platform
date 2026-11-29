@@ -66,8 +66,12 @@ const verifying = ref(false)
 let pushPollTimer: ReturnType<typeof setInterval> | undefined
 let prevPushStatus: string | undefined
 
-const isReadonly = computed(() => props.contest.status === 'finished' || props.contest.status === 'archived')
+const isReadonly = computed(
+  () => props.contest.status === 'finished' || props.contest.status === 'archiving' || props.contest.status === 'archived',
+)
 const canPush = computed(() => !!props.contest.oj_config_id && !isReadonly.value)
+const hasAnyAccounts = computed(() => accounts.value.length > 0)
+const hasAnyPushedAccounts = computed(() => accounts.value.some((a) => a.push_status === 'pushed'))
 const isPushRunning = computed(() => pushTask.value?.status === 'running')
 const pushProgress = computed(() =>
   pushTask.value && pushTask.value.status === 'running' && pushTask.value.total > 0
@@ -295,14 +299,14 @@ const accountColumns: DataColumn<ContestAccount>[] = [
         <KeyRound class="size-4" />
         {{ generating ? '生成中...' : '生成账号' }}
       </Button>
-      <Button :disabled="!canPush || isPushRunning || pushing || stats.total === 0" @click="handlePush">
+      <Button :disabled="!canPush || isPushRunning || pushing || !hasAnyAccounts" @click="handlePush">
         <Loader2 v-if="isPushRunning || pushing" class="size-4 animate-spin" />
         <Upload v-else class="size-4" />
         {{ isPushRunning ? '推送中...' : '推送到 OJ' }}
       </Button>
       <Button
         variant="outline"
-        :disabled="!canPush || isPushRunning || verifying || stats.pushed === 0"
+        :disabled="!canPush || isPushRunning || verifying || !hasAnyPushedAccounts"
         @click="handleVerify"
       >
         <Loader2 v-if="verifying" class="size-4 animate-spin" />

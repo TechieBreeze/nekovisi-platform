@@ -373,6 +373,7 @@ public class RegistrationController {
         // 冻结守卫：原实现直接删 records，完全绕过 forms，冻结表也拦不住
         formGuard.requireWritable(formId);
         formGuard.assertDestructiveChangeAllowed(formId);
+        assertSafeToRemoveRegistrations(formId, payload.getIds());
         Map<String, Object> cleanup = cascadeCleanupRegistrations(formId, payload.getIds());
         int deleted = records.deleteByFormIdAndIdIn(formId, payload.getIds());
         Map<String, Object> out = new HashMap<>();
@@ -388,6 +389,7 @@ public class RegistrationController {
         RegistrationForm form = formGuard.requireWritable(formId);
         formGuard.assertDestructiveChangeAllowed(formId);
         List<Long> regIds = records.findIdsByFormIdAndSource(formId, source);
+        assertSafeToRemoveRegistrations(formId, regIds);
         cascadeCleanupRegistrations(formId, regIds);
         records.deleteByFormIdAndSource(formId, source);
         if (form.getSourceGroups() != null && form.getSourceGroups().containsKey(source)) {
@@ -401,6 +403,27 @@ public class RegistrationController {
         List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
         Map<String, Object> sourceCounts = records.countBySource(form.getId());
         return formToResponse(form, count, sources, sourceCounts);
+    }
+
+    /**
+     * 校验待删除的报名记录不会撞上正在运行的 OJ 推送，也不会在 OJ 侧留下孤儿账号。
+     */
+    private void assertSafeToRemoveRegistrations(Long formId, List<Long> registrationIds) {
+        if (registrationIds == null || registrationIds.isEmpty()) {
+            return;
+        }
+        for (Contest owner : contests.findByFormId(formId)) {
+            contests.findLockedById(owner.getId());
+            if (pushTasks != null && pushTasks.hasRunningPush(owner.getId())) {
+                throw ApiException.conflict("比赛「" + owner.getName() + "」正在推送账号，请等待推送结束后再删除报名记录");
+            }
+            List<ContestAccount> linked = contestAccounts.findByContestIdAndRegistrationIdIn(owner.getId(), registrationIds);
+            boolean hasRemoteAccount = linked.stream()
+                    .anyMatch(a -> "pushed".equals(a.getPushStatus()) || "pushing".equals(a.getPushStatus()));
+            if (hasRemoteAccount) {
+                throw ApiException.conflict("所选记录已在比赛「" + owner.getName() + "」中推送到 OJ，不能直接删除报名记录（否则 OJ 会残留孤儿队伍）；请先清理 OJ 账号或原地修改信息");
+            }
+        }
     }
 
     @PutMapping("/forms/{formId}/source-group")
@@ -458,8 +481,17 @@ public class RegistrationController {
         int oldCount = oldIds.size();
         if (!"append".equals(payload.getMode()) && oldCount > 0) {
             formGuard.assertDestructiveChangeAllowed(formId);
+            Set<Long> oldIdSet = new HashSet<>(oldIds);
             for (Contest owner : contests.findByFormId(formId)) {
-                if (!contestAccounts.findByContestId(owner.getId()).isEmpty() || !seatAssignments.findByContestId(owner.getId()).isEmpty()) {
+                contests.findLockedById(owner.getId());
+                if (pushTasks != null && pushTasks.hasRunningPush(owner.getId())) {
+                    throw ApiException.conflict("比赛「" + owner.getName() + "」正在推送账号，请完成后再覆盖导入");
+                }
+                boolean usedByAccount = contestAccounts.findByContestId(owner.getId()).stream()
+                        .anyMatch(a -> a.getRegistrationId() != null && oldIdSet.contains(a.getRegistrationId()));
+                boolean usedBySeat = seatAssignments.findByContestId(owner.getId()).stream()
+                        .anyMatch(s -> s.getRegistrationId() != null && oldIdSet.contains(s.getRegistrationId()));
+                if (usedByAccount || usedBySeat) {
                     throw ApiException.conflict("此来源已经用于账号或排位，不能覆盖重建报名身份；请在原记录上修正信息或追加新选手");
                 }
             }

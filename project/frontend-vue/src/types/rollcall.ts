@@ -1,67 +1,279 @@
-// 滚榜播放台数据契约
-// 形状与 static replica 的 contest-data.json 一致 —— 那是经过验证的模型，
-// 后端按这个结构产出，前端零转换直接喂给 ResolverBoard 内核。
+/**
+ * RollBoard 统一滚榜数据契约（rollboard/1）与旧版 Resolver 快照兼容类型。
+ *
+ * 后端 RollcallDataAssembler 直接产出 canonical `rollboard/1`，前端
+ * `rollboardSchema.ts` 也自动兼容磁盘上可能残留的旧版 ResolverContestData 快照。
+ */
 
-/** 每队每题的结果。null = 从未提交（格子显示题号） */
-export type ProblemResult =
+export type RollboardMedal = 'gold' | 'silver' | 'bronze' | ''
+
+export interface RollboardProblem {
+  id: string
+  label: string
+  name: string
+  color: string
+}
+
+export interface RollboardTeam {
+  id: string
+  name: string
+  org: string
+  orgShort?: string
+  logo?: string
+  group: string
+  starred: boolean
+  hidden: boolean
+}
+
+export interface RollboardCell {
+  attempts: number
+  nonPenalty: number
+  lastFailVerdict: string
+  pending: number
+  solved: boolean
+  solveSec: number | null
+  firstBlood: boolean
+}
+
+export interface RollboardSubmission {
+  id: string
+  teamId: string
+  problemId: string
+  timeSec: number
+  verdict: string
+  penalty: boolean
+  pendingAtFreeze: boolean
+}
+
+export interface RollboardMeta {
+  id: string
+  title: string
+  subtitle: string
+  sourceType: string
+  sourceName: string
+  sourceUrl?: string
+  contestId: string
+  startTime: string
+  endTime: string
+  freezeTime: string
+  durationSec: number
+  freezeSec: number
+  freezeEnabled?: boolean
+  penaltyMin: number
+  medals: {
+    gold: number
+    silver: number
+    bronze: number
+  }
+  /** 平台 MedalPolicy 计算出的权威每队奖项（支持全局/分组/独立配额/0=无奖） */
+  medalsByTeam?: Record<string, 'gold' | 'silver' | 'bronze' | null>
+  groups?: string[]
+  awardPolicyVersion?: number
+  medalConfig?: Record<string, unknown> | null
+  fetchedAt?: string
+  note?: string
+  stats?: Record<string, unknown>
+  validation?: unknown
+}
+
+export interface RollboardData {
+  schema: 'rollboard/1'
+  meta: RollboardMeta
+  problems: RollboardProblem[]
+  teams: RollboardTeam[]
+  frozen: Record<string, Record<string, RollboardCell>>
+  submissions: RollboardSubmission[]
+  __warnings?: string[]
+}
+
+/** 兼容旧版 Resolver 快照（磁盘旧槽位/历史归档） */
+export type LegacyProblemResult =
   | {
-      /** SOLVED = 已解出 / PENDING = 封榜后待揭晓 / FAILED = 已知失败 */
       status: 'SOLVED' | 'PENDING' | 'FAILED'
-      /** 尝试次数（含成功的这次） */
       attempts: number
-      /** 比赛用时（分钟） */
       time: number
-      /** 是否本题首杀 */
       fts: boolean
-      /** 本题计入的罚时；旧快照缺省时按 time + penaltyTime*(attempts-1)。 */
       penalty?: number
     }
   | null
 
-export interface ResolverTeam {
-  id: string
-  name: string
-  /** 地区/组织 */
-  org: string
-  /** 榜上显示的短标签 */
-  label: string
-  /** 队员名单，颁奖屏用；最后一位可为教练 */
-  members: string[]
-  group?: string
-}
-
-export interface ResolverContestData {
+export interface LegacyResolverContestData {
   contest: {
     name: string
     subtitle?: string
-    /** 比赛时长（分钟） */
     duration: number
     penaltyTime?: number
   }
-  /** 题号列表，按顺序 */
   problems: string[]
-  teams: ResolverTeam[]
-  /** 开局时的名次顺序（team id 数组） */
+  teams: Array<{
+    id: string
+    name: string
+    org: string
+    label?: string
+    members?: string[]
+    group?: string
+  }>
   initialOrder: string[]
-  /** teamId → problem → 结果 */
-  results: Record<string, Record<string, ProblemResult>>
-  /**
-   * 待揭晓队列：**只含封榜后的提交**。
-   * 同一队同一题合并为一次题格揭晓；原始提交条数与播放步数分别统计。
-   * 从未提交的队伍仍经过聚焦和收尾。
-   */
+  results: Record<string, Record<string, LegacyProblemResult>>
   pending: Array<{
     team: string
     problem: string
     attempts: number
     time: number
-    /** 这条封榜后提交最终是否 AC */
     solved: boolean
   }>
-  /** 各题首杀（题号 → 队伍与用时） */
   firstToSolve?: Record<string, { team: string; time: number }>
-  /** 新快照保存完整最终格，避免用最后一次提交覆盖首个 AC 的罚时。 */
-  finalResults?: Record<string, Record<string, ProblemResult>>
-  /** 服务端根据赛事配置生成的奖牌；存在时 null 代表明确无奖。 */
+  finalResults?: Record<string, Record<string, LegacyProblemResult>>
   medals?: Record<string, 'gold' | 'silver' | 'bronze' | null>
+}
+
+export type AnyRollcallData = RollboardData | LegacyResolverContestData
+
+export type RollboardStepMode = 'problem' | 'submission'
+export type RollboardFocusStyle = 'invert' | 'accent'
+export type RollboardTheme = 'dark' | 'light'
+
+export interface RollboardBuildOptions {
+  stepMode?: RollboardStepMode
+  includeStarred?: boolean
+  giveAwards?: boolean
+}
+
+export interface RollboardRankRow {
+  teamId: string
+  name: string
+  org: string
+  group: string
+  starred: boolean
+  hidden: boolean
+  solved: number
+  penaltyMin: number
+  lastSolve: number
+  rank: number | null
+  officialIndex: number
+  medal: RollboardMedal
+}
+
+export interface RollboardFrame {
+  state: Record<string, Record<string, RollboardCell>>
+  ranks: RollboardRankRow[]
+  focusTeamId: string | null
+  focusPosition: number
+}
+
+export interface RollboardRevealItem {
+  id: string
+  timeSec: number
+  verdict: string
+  penalty: boolean
+}
+
+export interface RollboardStep {
+  index: number
+  kind: 'select' | 'reveal' | 'ceremony' | 'empty' | 'move'
+  teamId: string
+  teamName: string
+  focusPosition: number
+  focusTeamId: string | null
+  frame: RollboardFrame
+  reveals: RollboardRevealItem[]
+  // select
+  prepare?: 'reveal' | 'ceremony'
+  pendingCount?: number
+  // reveal
+  problemId?: string
+  problemLabel?: string
+  changedCell?: { teamId: string; problemId: string }
+  cellBefore?: RollboardCell
+  cellAfter?: RollboardCell
+  solvedNow?: boolean
+  firstBlood?: boolean
+  rankBefore?: number | null
+  rankAfter?: number | null
+  rankDelta?: number
+  positionBefore?: number
+  positionAfter?: number
+  positionDelta?: number
+  solvedBefore?: number
+  solvedAfter?: number
+  penaltyBefore?: number
+  penaltyAfter?: number
+  medalBefore?: RollboardMedal
+  medalAfter?: RollboardMedal
+  focusTeamBefore?: string
+  focusTeamAfter?: string
+  rankMoved?: boolean
+  // ceremony
+  ceremonyType?: 'firstBlood' | 'award'
+  org?: string
+  group?: string
+  problems?: string[]
+  medal?: RollboardMedal
+  rank?: number | null
+  solved?: number
+  penaltyMin?: number
+  // move
+  via?: 'scan-up' | 'rescan'
+  fromPosition?: number
+  toPosition?: number
+  toTeamId?: string
+}
+
+export interface RollboardBuildStats {
+  totalSteps: number
+  revealSteps: number
+  selectSteps: number
+  ceremonySteps: number
+  emptySteps: number
+  moveSteps: number
+  revealedSubmissions: number
+  revealedCells: number
+  acReveals: number
+  rankChanges: number
+  rankMoved: number
+  firstBloods: number
+  firstBloodPresentations: number
+  awards: number
+  champion: string | null
+}
+
+export interface RollboardBuildResult {
+  steps: RollboardStep[]
+  initialFrame: RollboardFrame
+  finalRanks: RollboardRankRow[]
+  fastestAc: Record<string, number>
+  stats: RollboardBuildStats
+}
+
+export type RollboardCommandName =
+  | 'begin'
+  | 'reverse'
+  | 'advance'
+  | 'toggleAuto'
+  | 'play'
+  | 'pause'
+  | 'speedUp'
+  | 'speedDown'
+  | 'setSpeed'
+  | 'togglePure'
+  | 'setPure'
+  | 'setStepMode'
+  | 'setGiveAwards'
+  | 'setIncludeStarred'
+  | 'setAnimation'
+  | 'setSound'
+  | 'setFocusStyle'
+  | 'toggleTheme'
+  | 'closeSplash'
+  | 'skipPan'
+  | 'jumpEnd'
+  | 'jumpRevealNext'
+  | 'jumpRevealPrev'
+  | 'jumpCeremonyNext'
+  | 'jumpTeamNext'
+
+export interface RollboardCommand {
+  name: RollboardCommandName
+  seq: number
+  payload?: string
 }

@@ -1,5 +1,6 @@
 <script setup lang="ts">
 // 奖牌配置面板（05 §8.6 / scoreboard/MedalConfigPanel）：模式（百分比/名额）+ 全局或分组配置 + 统计
+import { computed } from 'vue'
 import { Trophy } from 'lucide-vue-next'
 
 import { Button } from '@/components/ui/button'
@@ -13,6 +14,7 @@ const props = defineProps<{
   isSaving: boolean
   medalStats: { gold: number; silver: number; bronze: number } | null
   contestGroups?: string[]
+  readonly?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -29,7 +31,7 @@ const DEFAULT_GROUP_CONFIG: GroupMedalConfig = {
   bronze_max: 0,
 }
 
-const hasGroups = (props.contestGroups?.length ?? 0) > 0
+const hasGroups = computed(() => (props.contestGroups?.length ?? 0) > 0)
 
 function setField<K extends keyof MedalConfig>(field: K, value: MedalConfig[K]) {
   emit('change', { ...props.medalConfig, [field]: value })
@@ -58,6 +60,7 @@ function groupConfig(groupName: string): GroupMedalConfig {
         <Label class="text-xs">模式</Label>
         <Select
           :model-value="medalConfig.mode"
+          :disabled="readonly"
           class="h-8 w-28"
           :options="[
             { value: 'percent', label: '按百分比' },
@@ -69,20 +72,21 @@ function groupConfig(groupName: string): GroupMedalConfig {
       <template v-if="!hasGroups">
         <div class="space-y-1">
           <Label class="text-xs">金奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
-          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.gold)" @update:model-value="(v: string) => setField('gold', Number(v))" />
+          <Input type="number" class="h-8 w-20" :disabled="readonly" :model-value="String(medalConfig.gold)" @update:model-value="(v: string) => setField('gold', Number(v))" />
         </div>
         <div class="space-y-1">
           <Label class="text-xs">银奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
-          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.silver)" @update:model-value="(v: string) => setField('silver', Number(v))" />
+          <Input type="number" class="h-8 w-20" :disabled="readonly" :model-value="String(medalConfig.silver)" @update:model-value="(v: string) => setField('silver', Number(v))" />
         </div>
         <div class="space-y-1">
           <Label class="text-xs">铜奖{{ medalConfig.mode === 'percent' ? ' (%)' : ' (人)' }}</Label>
-          <Input type="number" class="h-8 w-20" :model-value="String(medalConfig.bronze)" @update:model-value="(v: string) => setField('bronze', Number(v))" />
+          <Input type="number" class="h-8 w-20" :disabled="readonly" :model-value="String(medalConfig.bronze)" @update:model-value="(v: string) => setField('bronze', Number(v))" />
         </div>
       </template>
-      <Button size="sm" variant="secondary" :disabled="isSaving" @click="emit('save')">
+      <Button v-if="!readonly" size="sm" variant="secondary" :disabled="isSaving" @click="emit('save')">
         保存配置
       </Button>
+      <span v-else class="text-xs text-muted-foreground">已归档，奖牌配置只读</span>
     </div>
 
     <!-- 分组配置表格 -->
@@ -104,12 +108,12 @@ function groupConfig(groupName: string): GroupMedalConfig {
           <tbody>
             <tr v-for="group in contestGroups" :key="group" class="border-b last:border-0">
               <td class="whitespace-nowrap py-1.5 pr-3 font-medium">{{ group }}</td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).gold)" @update:model-value="(v: string) => setGroupField(group, 'gold', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).gold_max)" @update:model-value="(v: string) => setGroupField(group, 'gold_max', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).silver)" @update:model-value="(v: string) => setGroupField(group, 'silver', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).silver_max)" @update:model-value="(v: string) => setGroupField(group, 'silver_max', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).bronze)" @update:model-value="(v: string) => setGroupField(group, 'bronze', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :model-value="String(groupConfig(group).bronze_max)" @update:model-value="(v: string) => setGroupField(group, 'bronze_max', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold)" @update:model-value="(v: string) => setGroupField(group, 'gold', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold_max)" @update:model-value="(v: string) => setGroupField(group, 'gold_max', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver)" @update:model-value="(v: string) => setGroupField(group, 'silver', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver_max)" @update:model-value="(v: string) => setGroupField(group, 'silver_max', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze)" @update:model-value="(v: string) => setGroupField(group, 'bronze', Number(v))" /></td>
+              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze_max)" @update:model-value="(v: string) => setGroupField(group, 'bronze_max', Number(v))" /></td>
             </tr>
           </tbody>
         </table>

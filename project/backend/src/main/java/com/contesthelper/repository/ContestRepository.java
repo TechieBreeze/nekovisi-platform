@@ -54,6 +54,7 @@ public interface ContestRepository extends JpaRepository<Contest, Long> {
                                              @Param("excludeContestId") Long excludeContestId);
 
     Optional<Contest> findByPrefix(String prefix);
+    List<Contest> findByOjConfigId(Long ojConfigId);
     List<Contest> findAllByOrderByIdDesc();
 
     /**

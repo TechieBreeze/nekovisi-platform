@@ -8,31 +8,34 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
- * 滚榜数据装配服务 —— 把 ICPC event feed（NDJSON）转成浏览器播放台要的形状。
+ * 滚榜数据装配服务 —— 把 ICPC event feed（NDJSON）转为 RollBoard 标准格式（rollboard/1）。
  *
- * <p><b>为什么需要它</b>：EventFeedService 产出的是 ICPC Contest API 标准的
- * NDJSON（给官方 Resolver 用），而本地播放台内核（resolverKernel.ts）吃的是
- * 「每队每题一个最终状态 + 独立 pending 队列」的结构。两者语义相同、形状不同，
- * 这里做一次纯函数转换。
+ * <p><b>核心契约（rollboard/1）</b>：
+ * <ul>
+ *   <li>{@code schema}: {@code "rollboard/1"}</li>
+ *   <li>{@code meta}: 比赛标题、起止/封榜时间、时长与封榜相对秒数、罚时分钟、奖项配置等</li>
+ *   <li>{@code problems}: {@code [{id, label, name, color}]}（按 ordinal 升序，保留题目气球色）</li>
+ *   <li>{@code teams}: {@code [{id, name, org, orgShort, logo, group, starred, hidden}]}（完整榜单，含零提交队伍）</li>
+ *   <li>{@code frozen}: 封榜瞬间可见的各队各题状态（含封榜前已公开的一血，绝不剧透封榜后结果）</li>
+ *   <li>{@code submissions}: 封榜期内待揭晓的原始提交列表（按时间与提交号排序，含失败与非罚时提交，跳过封榜前已 AC 的重复提交）</li>
+ * </ul>
  *
- * <p><b>关键语义（不可改）</b>：
- * <ol>
- *   <li><b>完整榜单</b>：所有队伍都在 teams 里，包括从未提交的。零解题队伍占一行，
- *       只是所有格子都是 null。<b>绝不因为"没有待揭晓提交"而隐藏队伍</b> ——
- *       滚榜的重点是镜头自下而上扫过整张榜。</li>
- *   <li><b>pending 队列 = 冻结期内的提交</b>：落在 {@code [state.frozen, state.ended]}
- *       区间的原始提交，<b>含失败的</b>。播放按队伍/题目合并揭晓，原始条数单独统计。</li>
- *   <li><b>无冻结期</b>：pending 为空，滚榜只有「镜头扫过每一行」，
- *       不会有揭晓。前端据此提示"未设置冻结时长"。</li>
- * </ol>
- *
- * <p>本类不碰数据库、不发 HTTP —— 输入是 NDJSON 文本，输出是 Map。便于单测。
+ * <p>纯函数式组装，不访问数据库、不发网络请求；同时提供 {@link #computeFinalRanking(Map)}
+ * 和 {@link #computeFinalScores(Map)} 供奖牌计算与归档终榜一致性校验共用。
  */
 @Service
 public class RollcallDataAssembler {
+
+    public static final String SCHEMA = "rollboard/1";
+
+    private static final Set<String> DEFAULT_NO_PENALTY_VERDICTS = Set.of(
+            "AC", "CE", "PE", "SE", "IR", "SV", "DQ", "PENDING", "JE", "NO"
+    );
 
     private final ObjectMapper mapper;
 
@@ -40,16 +43,21 @@ public class RollcallDataAssembler {
         this.mapper = mapper;
     }
 
-    /** 组装结果：数据本体 + 诊断信息（供设置页显示告警）。 */
+    /** 组装结果：rollboard/1 数据本体 + 诊断告警 + 封榜状态 + 待揭晓提交数。 */
     public record AssembleResult(Map<String, Object> data, List<String> warnings,
                                  boolean freezeEnabled, int pendingCount) {
     }
 
+    /** 终榜重算后的单队成绩，与 RollBoard 引擎 {@code rankTeams} 完全同口径。 */
+    public record TeamFinalScore(String teamId, String name, String org, String group,
+                                 boolean starred, int solved, long penaltyMin, long lastSolveSec) {
+    }
+
     /**
-     * 从 event feed NDJSON 组装播放台数据。
+     * 从 event feed NDJSON 组装 rollboard/1 播放台数据。
      *
      * @param ndjson      EventFeedService 产出的 NDJSON 全文
-     * @param contestName 比赛名（splash 页显示；feed 里也有，缺省时用它兜底）
+     * @param contestName 比赛名（feed 缺省时兜底）
      */
     public AssembleResult assemble(String ndjson, String contestName) {
         List<String> warnings = new ArrayList<>();
@@ -74,11 +82,10 @@ public class RollcallDataAssembler {
             throw new IllegalArgumentException("event feed 解析后为空");
         }
 
-        // ── 2. 按类型归集 ──
+        // ── 2. 按事件类型归集 ──
         Map<String, Object> contest = null;
         Map<String, Object> state = null;
-        Map<String, Integer> penaltyJudgementTypes = new LinkedHashMap<>();
-        List<String> problemOrder = new ArrayList<>();
+        Map<String, Boolean> judgementPenaltyMap = new LinkedHashMap<>();
         Map<String, Map<String, Object>> problems = new LinkedHashMap<>();
         Map<String, Map<String, Object>> teams = new LinkedHashMap<>();
         Map<String, Map<String, Object>> orgs = new LinkedHashMap<>();
@@ -96,14 +103,11 @@ public class RollcallDataAssembler {
                 case "contest" -> contest = data;
                 case "state" -> state = data;
                 case "judgement-types" -> {
-                    if (Boolean.TRUE.equals(data.get("penalty"))) {
-                        penaltyJudgementTypes.put(id, 1);
+                    if (id != null && data.containsKey("penalty")) {
+                        judgementPenaltyMap.put(id.toUpperCase(Locale.ROOT), Boolean.TRUE.equals(data.get("penalty")));
                     }
                 }
-                case "problems" -> {
-                    problems.put(id, data);
-                    // 按 ordinal 排序后再赋 label 顺序
-                }
+                case "problems" -> problems.put(id, data);
                 case "teams" -> teams.put(id, data);
                 case "organizations" -> orgs.put(id, data);
                 case "groups" -> groups.put(id, firstNonBlank(str(data.get("name")), id));
@@ -111,7 +115,7 @@ public class RollcallDataAssembler {
                 case "judgements" -> judgementsBySubmission
                         .computeIfAbsent(str(data.get("submission_id")), k -> new ArrayList<>())
                         .add(data);
-                default -> { /* languages / groups / awards 等滚榜不用 */ }
+                default -> { /* languages / awards 等按需忽略 */ }
             }
         }
 
@@ -122,23 +126,27 @@ public class RollcallDataAssembler {
             throw new IllegalArgumentException("event feed 缺少 teams 事件");
         }
 
-        // ── 3. 题目顺序：按 ordinal 升序 ──
+        // ── 3. 题目列表：按 ordinal 升序，保留气球色 ──
+        List<Map<String, Object>> problemOut = new ArrayList<>();
+        List<String> problemLabels = new ArrayList<>();
         problems.values().stream()
                 .sorted(Comparator.comparingInt(p -> intOf(p.get("ordinal"))))
-                .forEach(p -> problemOrder.add(str(p.get("label"))));
-        if (problemOrder.isEmpty()) {
+                .forEach(p -> {
+                    String label = firstNonBlank(str(p.get("label")), str(p.get("id")));
+                    String name = firstNonBlank(str(p.get("name")), label);
+                    String color = firstNonBlank(str(p.get("rgb")), str(p.get("color")), "");
+                    problemLabels.add(label);
+                    problemOut.add(linkedMap(
+                            "id", label,
+                            "label", label,
+                            "name", name,
+                            "color", color));
+                });
+        if (problemOut.isEmpty()) {
             warnings.add("event feed 没有 problems 事件，滚榜将只有队伍没有题目格");
         }
 
-        // ── 4. 冻结边界 ──
-        // pending 的判定和 ICPC Resolver 完全一致：只看 state.frozen 时间戳，
-        // 不看 judgement 是否缺失。
-        //
-        // ⚠️ 时间基准：state.frozen 是**绝对时间**（ISO-8601），而 submission 的
-        // contest_time 是**比赛相对秒数**。两者不能直接比 —— 必须先算出
-        // started，再把 frozen/ended 换算到同一基准。早先版本把 epoch 秒
-        // 直接和 contest_time 比，冻结期内的提交一条都判不出来
-        // （实测 pending=0），且 cell.time 存成了 2100（秒）而非 35（分钟）。
+        // ── 4. 冻结边界（换算为相对开赛秒数） ──
         String startedAt = state == null ? null : str(state.get("started"));
         String frozenAt = state == null ? null : str(state.get("frozen"));
         String endedAt = state == null ? null : str(state.get("ended"));
@@ -146,258 +154,452 @@ public class RollcallDataAssembler {
         long frozenMs = parseIsoMs(frozenAt);
         long endedMs = parseIsoMs(endedAt);
 
-        // 换算成比赛相对秒
+        long durationSec = contestTimeSeconds(str(contest.get("duration")));
+        if (durationSec <= 0 && startedMs > 0 && endedMs > startedMs) {
+            durationSec = (endedMs - startedMs) / 1000;
+        }
+        if (durationSec <= 0) {
+            durationSec = 18000L;
+        }
         long frozenAtSec = startedMs > 0 && frozenMs > 0 ? (frozenMs - startedMs) / 1000 : -1;
         long endedAtSec = startedMs > 0 && endedMs > 0 ? (endedMs - startedMs) / 1000 : -1;
         boolean freezeEnabled = frozenAtSec >= 0 && endedAtSec > frozenAtSec;
         if (!freezeEnabled) {
-            // 这是**最常见的误配**：Contest.freeze_duration 没填 → state.frozen=null
-            // → Resolver 会报 "Resolving 0 pending submissions"（滚榜空转）。
-            // 必须提示操作者去设冻结时长，而不是让他对着不动的榜单猜原因。
             warnings.add("本次滚榜没有可揭晓的提交：state.frozen 未设置或不在 (frozen, ended) 区间内"
                     + "（started=" + startedAt + ", frozen=" + frozenAt + ", ended=" + endedAt
                     + "）。若要滚榜，请在比赛设置里填写冻结时长（freeze_duration），"
                     + "或确认这场比赛确实没有封榜期。");
         }
 
-        // Frozen visible cells and final cells are separate snapshots. A later submission
-        // must never hide a known AC or replace the time/penalty of the first accepted run.
-        Map<String, Object> results = new LinkedHashMap<>();
-        Map<String, Object> finalResults = new LinkedHashMap<>();
-        List<Map<String, Object>> pending = new ArrayList<>();
-        Map<String, long[]> firstSolve = new LinkedHashMap<>();
+        int penaltyMin = contest.containsKey("penalty_time")
+                ? Math.max(0, intOf(contest.get("penalty_time"))) : 20;
+
+        // ── 5. 队伍列表（完整榜单，含零提交队伍） ──
         List<String> teamIds = new ArrayList<>(teams.keySet());
         teamIds.sort(Comparator.naturalOrder());
-        int penaltyTime = contest.containsKey("penalty_time") ? Math.max(0, intOf(contest.get("penalty_time"))) : 20;
-        for (String tid : teamIds) {
-            Map<String, Object> frozenRow = new LinkedHashMap<>();
-            Map<String, Object> finalRow = new LinkedHashMap<>();
-            for (String pid : problemOrder) { frozenRow.put(pid, null); finalRow.put(pid, null); }
-            results.put(tid, frozenRow);
-            finalResults.put(tid, finalRow);
-        }
-        Map<String, Integer> attemptsByCell = new LinkedHashMap<>();
-        Map<String, Integer> penaltiesByCell = new LinkedHashMap<>();
-        List<Map.Entry<String, Map<String, Object>>> orderedSubmissions = new ArrayList<>(submissions.entrySet());
-        orderedSubmissions.sort(Comparator.comparingLong(e -> contestTimeSeconds(str(e.getValue().get("contest_time")))));
-        for (Map.Entry<String, Map<String, Object>> entry : orderedSubmissions) {
-            String subId = entry.getKey();
-            Map<String, Object> sub = entry.getValue();
-            String tid = str(sub.get("team_id"));
-            String pid = problemIdToLabel(str(sub.get("problem_id")), problems);
-            if (!results.containsKey(tid) || !problemOrder.contains(pid)) {
-                warnings.add("提交 " + subId + " 引用了不存在的队伍或题目（team_id=" + tid + ", problem_id=" + pid + "），已忽略");
-                continue;
-            }
-            long timeSec = contestTimeSeconds(str(sub.get("contest_time")));
-            if (endedAtSec >= 0 && timeSec > endedAtSec) continue;
-            boolean inFreeze = freezeEnabled && timeSec >= frozenAtSec;
-            @SuppressWarnings("unchecked")
-            Map<String, Object> frozenRow = (Map<String, Object>) results.get(tid);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> finalRow = (Map<String, Object>) finalResults.get(tid);
-            String key = tid + "\u0000" + pid;
-            int attempts = attemptsByCell.merge(key, 1, Integer::sum);
-            List<Map<String, Object>> js = judgementsBySubmission.getOrDefault(subId, List.of());
-            // The last completed judgement wins; an unfinished update is not a WA.
-            Map<String, Object> judgement = null;
-            for (Map<String, Object> j : js) if (str(j.get("judgement_type_id")) != null) judgement = j;
-            String jt = judgement == null ? null : str(judgement.get("judgement_type_id"));
-            boolean ac = "AC".equals(jt) || "correct".equalsIgnoreCase(jt)
-                    || (judgement != null && Boolean.TRUE.equals(judgement.get("correct")));
-            Object previous = finalRow.get(pid);
-            boolean alreadySolved = previous instanceof Map<?, ?> m && "SOLVED".equals(m.get("status"));
-            if (!alreadySolved) {
-                int wrong = penaltiesByCell.getOrDefault(key, 0);
-                Map<String, Object> finalCell = newCell(attempts, timeSec, ac ? "SOLVED" : "FAILED", false);
-                if (ac) {
-                    finalCell.put("penalty", timeSec / 60 + (long) penaltyTime * wrong);
-                    long[] first = firstSolve.get(pid);
-                    if (first == null || timeSec < first[0]) firstSolve.put(pid, new long[]{timeSec, teamIds.indexOf(tid)});
-                } else if (penaltyJudgementTypes.containsKey(jt)) {
-                    penaltiesByCell.put(key, wrong + 1);
-                }
-                finalRow.put(pid, finalCell);
-            }
-            if (inFreeze) {
-                pending.add(pendingItem(tid, pid, attempts, timeSec, ac));
-                Object visible = frozenRow.get(pid);
-                if (!(visible instanceof Map<?, ?> m && "SOLVED".equals(m.get("status")))) {
-                    frozenRow.put(pid, newCell(attempts, timeSec, "PENDING", false));
-                }
-            } else {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> finalCell = (Map<String, Object>) finalRow.get(pid);
-                frozenRow.put(pid, new LinkedHashMap<>(finalCell));
-            }
-        }
 
-        Map<String, Object> ftsOut = new LinkedHashMap<>();
-        firstSolve.forEach((pid, v) -> {
-            String tid = teamIds.get((int) v[1]);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> frozenRow = (Map<String, Object>) results.get(tid);
-            @SuppressWarnings("unchecked")
-            Map<String, Object> finalRow = (Map<String, Object>) finalResults.get(tid);
-            if (frozenRow.get(pid) instanceof Map<?, ?> cell && "SOLVED".equals(cell.get("status"))) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> visible = (Map<String, Object>) cell;
-                visible.put("fts", true);
-            }
-            if (finalRow.get(pid) instanceof Map<?, ?> cell) {
-                @SuppressWarnings("unchecked")
-                Map<String, Object> finalCell = (Map<String, Object>) cell;
-                finalCell.put("fts", true);
-            }
-            ftsOut.put(pid, Map.of("team", tid, "time", v[0] / 60));
-        });
-        // ── 7. 组装 teams / problems / initialOrder ──
         List<Map<String, Object>> teamOut = new ArrayList<>();
         for (String tid : teamIds) {
             Map<String, Object> t = teams.get(tid);
             String orgId = str(t.get("organization_id"));
+            String orgName = "";
+            String orgShort = "";
+            if (orgId != null && !orgId.isBlank()) {
+                Map<String, Object> orgData = orgs.get(orgId);
+                if (orgData != null) {
+                    orgName = firstNonBlank(str(orgData.get("formal_name")), str(orgData.get("name")), orgId);
+                    orgShort = firstNonBlank(str(orgData.get("shortname")), str(orgData.get("name")), "");
+                } else {
+                    orgName = orgId;
+                }
+            }
+            String group = "";
+            if (t.get("group_ids") instanceof List<?> groupIds && !groupIds.isEmpty()) {
+                String gid = str(groupIds.get(0));
+                group = groups.getOrDefault(gid, gid == null ? "" : gid);
+            }
+            boolean hidden = Boolean.TRUE.equals(t.get("hidden"));
+            boolean starred = Boolean.TRUE.equals(t.get("starred"));
             teamOut.add(linkedMap(
                     "id", tid,
                     "name", firstNonBlank(str(t.get("display_name")), str(t.get("name")), tid),
-                    "org", orgId == null ? "" : (orgs.containsKey(orgId) ? str(orgs.get(orgId).get("name")) : orgId),
-                    "label", shortLabel(firstNonBlank(str(t.get("name")), str(t.get("display_name")), tid)),
-                    "group", t.get("group_ids") instanceof List<?> groupIds && !groupIds.isEmpty()
-                            ? groups.getOrDefault(str(groupIds.get(0)), str(groupIds.get(0))) : "",
-                    /* 队员名单：始终为空，这是**数据源的限制**而不是待补的 TODO。
-                       ICPC Contest API 的 `person` 是顶层事件，由 Contest Data
-                       导入（报名 CSV / 队伍管理）产生；本项目的 event feed 是
-                       EventFeedService 从 OJ scoreboard 反推的（见该类
-                       "EVENT 7: teams"，只取 name / display_name /
-                       organization_id），OJ 侧根本不导出队员名单。实测所有
-                       缓存 feed 的 person 事件数均为 0。
-
-                       本地库里也没有可映射的来源：contest_accounts 是 OJ
-                       **登录账号**（username/password），registrations 是
-                       报名表且没有 team_id 字段，group_room_mappings 只按
-                       group 映射房间。
-
-                       所以颁奖卡的 #awPeople 会是空的。要显示队员名，需要先
-                       有一条 person 事件的来源（导入 Contest Data，或在
-                       EventFeedService 里接 OJ 的队伍详情接口）。届时把它
-                       解析成字符串数组塞这里即可 —— 内核已按「每人一条、
-                       教练名以 (coach) 结尾」消费（见 resolverKernel.ts
-                       的 awPeople 渲染）。 */
-                    "members", List.of()));
+                    "org", orgName,
+                    "orgShort", orgShort,
+                    "logo", firstNonBlank(str(t.get("logo")), ""),
+                    "group", group,
+                    "starred", starred,
+                    "hidden", hidden));
         }
 
-        // Same comparison chain as the frontend: solved, penalty, last AC, frozen tie order.
-        List<String> initialOrder = new ArrayList<>(teamIds);
-        initialOrder.sort((a, b) -> {
-            long[] sa = scoreOf(results, a, problemOrder);
-            long[] sb = scoreOf(results, b, problemOrder);
-            int c = Long.compare(sb[0], sa[0]);
-            if (c != 0) {
-                return c;
+        // ── 6. 构建封榜瞬间 frozen 与封榜后待揭晓 submissions ──
+        Map<String, Map<String, Map<String, Object>>> frozen = new LinkedHashMap<>();
+        for (String tid : teamIds) {
+            Map<String, Map<String, Object>> row = new LinkedHashMap<>();
+            for (String pid : problemLabels) {
+                row.put(pid, blankCell());
             }
-            c = Long.compare(sa[1], sb[1]);
-            if (c != 0) {
-                return c;
+            frozen.put(tid, row);
+        }
+
+        List<Map<String, Object>> pendingSubmissions = new ArrayList<>();
+        Map<String, Long> fastestAcSec = new LinkedHashMap<>();
+
+        List<Map.Entry<String, Map<String, Object>>> orderedSubs = new ArrayList<>(submissions.entrySet());
+        orderedSubs.sort((a, b) -> {
+            long ta = contestTimeSeconds(str(a.getValue().get("contest_time")));
+            long tb = contestTimeSeconds(str(b.getValue().get("contest_time")));
+            int c = Long.compare(ta, tb);
+            return c != 0 ? c : naturalCompare(a.getKey(), b.getKey());
+        });
+
+        for (Map.Entry<String, Map<String, Object>> entry : orderedSubs) {
+            String subId = entry.getKey();
+            Map<String, Object> sub = entry.getValue();
+            String tid = str(sub.get("team_id"));
+            String pid = problemIdToLabel(str(sub.get("problem_id")), problems);
+            if (!frozen.containsKey(tid) || !problemLabels.contains(pid)) {
+                warnings.add("提交 " + subId + " 引用了不存在的队伍或题目（team_id=" + tid + ", problem_id=" + pid + "），已忽略");
+                continue;
             }
-            c = Long.compare(sa[2], sb[2]);
-            if (c != 0) return c;
-            return teamName(teams, a).compareTo(teamName(teams, b));
-        });
-        List<String> finalOrder = new ArrayList<>(initialOrder);
-        finalOrder.sort((a, b) -> {
-            long[] sa = scoreOf(finalResults, a, problemOrder), sb = scoreOf(finalResults, b, problemOrder);
-            int c = Long.compare(sb[0], sa[0]);
-            if (c == 0) c = Long.compare(sa[1], sb[1]);
-            if (c == 0) c = Long.compare(sa[2], sb[2]);
-            return c != 0 ? c : Integer.compare(initialOrder.indexOf(a), initialOrder.indexOf(b));
-        });
+            long timeSec = contestTimeSeconds(str(sub.get("contest_time")));
+            if (endedAtSec >= 0 && timeSec > endedAtSec) {
+                continue;
+            }
+
+            List<Map<String, Object>> js = judgementsBySubmission.getOrDefault(subId, List.of());
+            // 最后一条有效且有结果的判定胜出
+            Map<String, Object> judgement = null;
+            for (Map<String, Object> j : js) {
+                if (Boolean.FALSE.equals(j.get("valid"))) {
+                    continue;
+                }
+                if (str(j.get("judgement_type_id")) != null) {
+                    judgement = j;
+                }
+            }
+            String rawJt = judgement == null ? null : str(judgement.get("judgement_type_id"));
+            boolean ac = "AC".equalsIgnoreCase(rawJt) || "correct".equalsIgnoreCase(rawJt)
+                    || (judgement != null && Boolean.TRUE.equals(judgement.get("correct")));
+            String verdict = ac ? "AC" : normalizeVerdict(rawJt);
+            boolean penalty = !ac && isPenalized(rawJt, verdict, judgementPenaltyMap);
+
+            if (ac) {
+                fastestAcSec.merge(pid, timeSec, Math::min);
+            }
+
+            Map<String, Object> frozenCell = frozen.get(tid).get(pid);
+            boolean solvedBeforeFreeze = Boolean.TRUE.equals(frozenCell.get("solved"));
+            boolean inFreeze = freezeEnabled && timeSec >= frozenAtSec;
+
+            if (inFreeze) {
+                // 封榜前已 AC 的题目不再进入待揭晓队列，不抹掉已知成绩与首杀
+                if (solvedBeforeFreeze) {
+                    continue;
+                }
+                frozenCell.put("pending", intOf(frozenCell.get("pending")) + 1);
+                pendingSubmissions.add(linkedMap(
+                        "id", subId,
+                        "teamId", tid,
+                        "problemId", pid,
+                        "timeSec", timeSec,
+                        "verdict", verdict,
+                        "penalty", penalty,
+                        "pendingAtFreeze", true));
+            } else if (!solvedBeforeFreeze) {
+                if (ac) {
+                    frozenCell.put("solved", true);
+                    frozenCell.put("solveSec", timeSec);
+                } else if (!"PENDING".equals(verdict)) {
+                    if (penalty) {
+                        frozenCell.put("attempts", intOf(frozenCell.get("attempts")) + 1);
+                    } else {
+                        frozenCell.put("nonPenalty", intOf(frozenCell.get("nonPenalty")) + 1);
+                        frozenCell.put("lastFailVerdict", verdict);
+                    }
+                }
+            }
+        }
+
+        // 只给封榜前已公开且确实是全场最快 AC 的格子标 firstBlood（绝不剧透封榜后一血）
+        for (String tid : teamIds) {
+            Map<String, Map<String, Object>> row = frozen.get(tid);
+            for (String pid : problemLabels) {
+                Map<String, Object> cell = row.get(pid);
+                if (Boolean.TRUE.equals(cell.get("solved")) && cell.get("solveSec") != null) {
+                    Long fastest = fastestAcSec.get(pid);
+                    if (fastest != null && longOf(cell.get("solveSec")) <= fastest) {
+                        cell.put("firstBlood", true);
+                    }
+                }
+            }
+        }
+
+        // ── 7. 组装 meta 与顶层 rollboard/1 对象 ──
+        String title = firstNonBlank(str(contest.get("name")), contestName, "Contest");
+        Map<String, Object> meta = new LinkedHashMap<>();
+        meta.put("id", firstNonBlank(str(contest.get("id")), "contest"));
+        meta.put("title", title);
+        meta.put("subtitle", contestName == null || contestName.equals(title) ? "" : contestName);
+        meta.put("sourceType", "nekovisi");
+        meta.put("sourceName", "ContestHelper");
+        meta.put("contestId", firstNonBlank(str(contest.get("id")), ""));
+        meta.put("startTime", startedAt == null ? "" : startedAt);
+        meta.put("endTime", endedAt == null ? "" : endedAt);
+        meta.put("freezeTime", frozenAt == null ? "" : frozenAt);
+        meta.put("durationSec", durationSec);
+        meta.put("freezeSec", freezeEnabled ? frozenAtSec : durationSec);
+        meta.put("freezeEnabled", freezeEnabled);
+        meta.put("penaltyMin", penaltyMin);
+        meta.put("medals", linkedMap("gold", 0, "silver", 0, "bronze", 0));
+        meta.put("awardPolicyVersion", 2);
 
         Map<String, Object> out = new LinkedHashMap<>();
-        out.put("contest", linkedMap(
-                "name", firstNonBlank(str(contest.get("name")), contestName, "Contest"),
-                "subtitle", contestName == null ? "" : contestName,
-                // duration 是 "H:MM:SS" 字符串，转成分钟供内核计算
-                "duration", reltimeMinutes(str(contest.get("duration"))), "penaltyTime", penaltyTime));
-        out.put("problems", problemOrder);
+        out.put("schema", SCHEMA);
+        out.put("meta", meta);
+        out.put("problems", problemOut);
         out.put("teams", teamOut);
-        out.put("initialOrder", initialOrder);
-        out.put("results", results);
-        out.put("finalResults", finalResults);
-        out.put("finalOrder", finalOrder);
-        out.put("pending", pending);
-        out.put("firstToSolve", ftsOut);
+        out.put("frozen", frozen);
+        out.put("submissions", pendingSubmissions);
 
-        if (freezeEnabled && pending.isEmpty()) {
+        if (freezeEnabled && pendingSubmissions.isEmpty()) {
             warnings.add("已设置冻结期，但冻结期内没有任何提交 —— 滚榜只有镜头扫榜，没有揭晓步骤");
         }
-        return new AssembleResult(out, warnings, freezeEnabled, pending.size());
+        return new AssembleResult(out, warnings, freezeEnabled, pendingSubmissions.size());
+    }
+
+    // ==================== 终榜重算（与 RollBoard 前端引擎同口径） ====================
+
+    /**
+     * 按 rollboard/1 规则重放全部待揭晓提交，返回排序后的终榜队伍列表。
+     * 同时兼容旧版 Resolver 快照（含 {@code finalResults}）以便平滑迁移。
+     */
+    @SuppressWarnings("unchecked")
+    public static List<TeamFinalScore> computeFinalRanking(Map<String, Object> data) {
+        if (data == null) {
+            return List.of();
+        }
+        if (!SCHEMA.equals(data.get("schema")) && data.get("finalResults") instanceof Map<?, ?>) {
+            return computeLegacyFinalRanking(data);
+        }
+
+        Map<String, Object> meta = data.get("meta") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        int penaltyMin = meta.containsKey("penaltyMin") ? Math.max(0, intOf(meta.get("penaltyMin"))) : 20;
+        List<Map<String, Object>> problems = data.get("problems") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+        List<Map<String, Object>> teams = data.get("teams") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+        Map<String, Object> frozen = data.get("frozen") instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+        List<Map<String, Object>> subs = data.get("submissions") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+
+        // 复制初始态
+        Map<String, Map<String, Map<String, Object>>> state = new LinkedHashMap<>();
+        for (Map<String, Object> t : teams) {
+            String tid = str(t.get("id"));
+            Map<String, Object> fRow = frozen.get(tid) instanceof Map<?, ?> fm ? (Map<String, Object>) fm : Map.of();
+            Map<String, Map<String, Object>> row = new LinkedHashMap<>();
+            for (Map<String, Object> p : problems) {
+                String pid = str(p.get("id"));
+                Map<String, Object> c = fRow.get(pid) instanceof Map<?, ?> cm ? (Map<String, Object>) cm : Map.of();
+                Map<String, Object> copy = blankCell();
+                copy.put("attempts", intOf(c.get("attempts")));
+                copy.put("nonPenalty", intOf(c.get("nonPenalty")));
+                copy.put("solved", Boolean.TRUE.equals(c.get("solved")));
+                copy.put("solveSec", c.get("solveSec") == null ? null : longOf(c.get("solveSec")));
+                row.put(pid, copy);
+            }
+            state.put(tid, row);
+        }
+
+        // 按 (timeSec, naturalCompare(id)) 升序重放待揭晓提交
+        List<Map<String, Object>> sortedSubs = new ArrayList<>(subs);
+        sortedSubs.sort((a, b) -> {
+            int c = Long.compare(longOf(a.get("timeSec")), longOf(b.get("timeSec")));
+            return c != 0 ? c : naturalCompare(str(a.get("id")), str(b.get("id")));
+        });
+        for (Map<String, Object> s : sortedSubs) {
+            String tid = str(s.get("teamId"));
+            String pid = str(s.get("problemId"));
+            Map<String, Map<String, Object>> row = state.get(tid);
+            if (row == null) continue;
+            Map<String, Object> cell = row.get(pid);
+            if (cell == null || Boolean.TRUE.equals(cell.get("solved"))) continue;
+            String verdict = str(s.get("verdict"));
+            if ("AC".equalsIgnoreCase(verdict)) {
+                cell.put("solved", true);
+                cell.put("solveSec", longOf(s.get("timeSec")));
+            } else if (!"PENDING".equalsIgnoreCase(verdict)) {
+                if (!Boolean.FALSE.equals(s.get("penalty"))) {
+                    cell.put("attempts", intOf(cell.get("attempts")) + 1);
+                } else {
+                    cell.put("nonPenalty", intOf(cell.get("nonPenalty")) + 1);
+                }
+            }
+        }
+
+        List<TeamFinalScore> ranking = new ArrayList<>(teams.size());
+        for (Map<String, Object> t : teams) {
+            String tid = str(t.get("id"));
+            Map<String, Map<String, Object>> row = state.getOrDefault(tid, Map.of());
+            int solved = 0;
+            long totalPenalty = 0;
+            long lastSolveSec = 0;
+            for (Map<String, Object> p : problems) {
+                String pid = str(p.get("id"));
+                Map<String, Object> c = row.get(pid);
+                if (c == null || !Boolean.TRUE.equals(c.get("solved"))) continue;
+                long solveSec = longOf(c.get("solveSec"));
+                int wrongAttempts = intOf(c.get("attempts"));
+                solved++;
+                totalPenalty += (solveSec / 60L) + (long) penaltyMin * wrongAttempts;
+                lastSolveSec = Math.max(lastSolveSec, solveSec);
+            }
+            ranking.add(new TeamFinalScore(
+                    tid,
+                    firstNonBlank(str(t.get("name")), tid),
+                    firstNonBlank(str(t.get("org")), ""),
+                    firstNonBlank(str(t.get("group")), ""),
+                    Boolean.TRUE.equals(t.get("starred")),
+                    solved,
+                    totalPenalty,
+                    lastSolveSec));
+        }
+
+        ranking.sort((a, b) -> {
+            int c = Integer.compare(b.solved(), a.solved());
+            if (c != 0) return c;
+            c = Long.compare(a.penaltyMin(), b.penaltyMin());
+            if (c != 0) return c;
+            c = Long.compare(a.lastSolveSec(), b.lastSolveSec());
+            if (c != 0) return c;
+            c = Boolean.compare(a.starred(), b.starred());
+            if (c != 0) return c;
+            return naturalCompare(a.teamId(), b.teamId());
+        });
+        return ranking;
+    }
+
+    /** 按 teamId 索引的终榜成绩映射。 */
+    public static Map<String, TeamFinalScore> computeFinalScores(Map<String, Object> data) {
+        Map<String, TeamFinalScore> map = new LinkedHashMap<>();
+        for (TeamFinalScore score : computeFinalRanking(data)) {
+            map.put(score.teamId(), score);
+        }
+        return map;
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<TeamFinalScore> computeLegacyFinalRanking(Map<String, Object> data) {
+        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
+        List<Map<String, Object>> teams = data.get("teams") instanceof List<?> l
+                ? (List<Map<String, Object>>) l : List.of();
+        Map<String, Object> contest = data.get("contest") instanceof Map<?, ?> m
+                ? (Map<String, Object>) m : Map.of();
+        int penaltyMin = contest.containsKey("penaltyTime") ? Math.max(0, intOf(contest.get("penaltyTime"))) : 20;
+        List<TeamFinalScore> out = new ArrayList<>();
+        for (Map<String, Object> t : teams) {
+            String tid = str(t.get("id"));
+            Map<String, Object> cells = finals.get(tid) instanceof Map<?, ?> m ? (Map<String, Object>) m : Map.of();
+            int solved = 0;
+            long penalty = 0;
+            long lastSolveSec = 0;
+            for (Object v : cells.values()) {
+                if (v instanceof Map<?, ?> c && "SOLVED".equals(c.get("status"))) {
+                    solved++;
+                    long timeMin = longOf(c.get("time"));
+                    long p = c.containsKey("penalty")
+                            ? longOf(c.get("penalty"))
+                            : timeMin + (long) penaltyMin * Math.max(0L, longOf(c.get("attempts")) - 1L);
+                    penalty += p;
+                    lastSolveSec = Math.max(lastSolveSec, timeMin * 60L);
+                }
+            }
+            out.add(new TeamFinalScore(
+                    tid,
+                    firstNonBlank(str(t.get("name")), tid),
+                    firstNonBlank(str(t.get("org")), ""),
+                    firstNonBlank(str(t.get("group")), ""),
+                    false,
+                    solved,
+                    penalty,
+                    lastSolveSec));
+        }
+        out.sort((a, b) -> {
+            int c = Integer.compare(b.solved(), a.solved());
+            if (c != 0) return c;
+            c = Long.compare(a.penaltyMin(), b.penaltyMin());
+            if (c != 0) return c;
+            c = Long.compare(a.lastSolveSec(), b.lastSolveSec());
+            if (c != 0) return c;
+            return naturalCompare(a.teamId(), b.teamId());
+        });
+        return out;
     }
 
     // ==================== 辅助 ====================
 
-    /**
-     * 每队每题的结果格。fts 由首杀回填阶段统一设置。
-     *
-     * <p><b>time 用分钟</b>（内核 resolverKernel.ts 的罚时公式
-     * {@code time + 20*(attempts-1)} 期望分钟；ICPC 榜单也按分钟显示）。
-     * event feed 里的 contest_time 是「H:MM:SS」字符串，这里已在调用前
-     * 换算成秒，所以再除 60。
-     */
-    private static Map<String, Object> newCell(int attempts, long timeSec,
-                                               String status, boolean fts) {
-        return linkedMap("status", status, "attempts", attempts,
-                "time", timeSec / 60, "fts", fts);
+    private static Map<String, Object> blankCell() {
+        Map<String, Object> cell = new LinkedHashMap<>();
+        cell.put("attempts", 0);
+        cell.put("nonPenalty", 0);
+        cell.put("lastFailVerdict", "");
+        cell.put("pending", 0);
+        cell.put("solved", false);
+        cell.put("solveSec", null);
+        cell.put("firstBlood", false);
+        return cell;
     }
 
-    private static Map<String, Object> pendingItem(String team, String problem,
-                                                   int attempts, long timeSec, boolean solved) {
-        return linkedMap("team", team, "problem", problem,
-                "attempts", attempts, "time", timeSec / 60, "solved", solved);
+    private static String normalizeVerdict(String rawJt) {
+        if (rawJt == null || rawJt.isBlank()) {
+            return "PENDING";
+        }
+        String s = rawJt.strip().toUpperCase(Locale.ROOT).replace('-', '_').replace(' ', '_');
+        return switch (s) {
+            case "AC", "ACCEPTED", "CORRECT", "OK" -> "AC";
+            case "WA", "WRONG_ANSWER" -> "WA";
+            case "TLE", "TIMELIMIT", "TIME_LIMIT", "TIME_LIMIT_EXCEEDED" -> "TLE";
+            case "MLE", "MEMORY_LIMIT", "MEMORY_LIMIT_EXCEEDED" -> "MLE";
+            case "RE", "RTE", "RUN_ERROR", "RUNTIME_ERROR" -> "RE";
+            case "OLE", "OUTPUT_LIMIT", "OUTPUT_LIMIT_EXCEEDED" -> "OLE";
+            case "CE", "COMPILER_ERROR", "COMPILE_ERROR" -> "CE";
+            case "PE", "PRESENTATION_ERROR" -> "PE";
+            case "NO", "NO_OUTPUT" -> "NO";
+            case "SE", "SYSTEM_ERROR" -> "SE";
+            case "PENDING", "WAITING", "JUDGING" -> "PENDING";
+            default -> s.length() > 12 ? s.substring(0, 12) : s;
+        };
     }
 
-    /** 队伍得分：{解题数, 总罚时}。罚时与 ICPC 一致：每题 time + 20×(attempts−1)。 */
-    @SuppressWarnings("unchecked")
-    private static long[] scoreOf(Map<String, Object> results, String teamId, List<String> problems) {
-        long solved = 0, penalty = 0, lastSolve = -1;
-        Map<String, Object> row = results.get(teamId) instanceof Map<?, ?> m
-                ? (Map<String, Object>) m : Map.of();
-        for (String p : problems) {
-            Object c = row.get(p);
-            if (!(c instanceof Map<?, ?> cm)) {
-                continue;
-            }
-            Map<String, Object> cell = (Map<String, Object>) cm;
-            if ("SOLVED".equals(str(cell.get("status")))) {
-                solved++;
-                // cell.time 已是分钟（newCell 里换算过）
-                penalty += cell.containsKey("penalty") ? longOf(cell.get("penalty"))
-                        : longOf(cell.get("time")) + 20L * (longOf(cell.get("attempts")) - 1);
-                lastSolve = Math.max(lastSolve, longOf(cell.get("time")));
+    private static boolean isPenalized(String rawJt, String normalizedVerdict, Map<String, Boolean> jtPenaltyMap) {
+        if (rawJt != null) {
+            Boolean explicit = jtPenaltyMap.get(rawJt.strip().toUpperCase(Locale.ROOT));
+            if (explicit != null) {
+                return explicit;
             }
         }
-        return new long[]{ solved, penalty, lastSolve };
+        Boolean explicitNorm = jtPenaltyMap.get(normalizedVerdict);
+        if (explicitNorm != null) {
+            return explicitNorm;
+        }
+        return !DEFAULT_NO_PENALTY_VERDICTS.contains(normalizedVerdict);
     }
 
     private static String problemIdToLabel(String pid, Map<String, Map<String, Object>> problems) {
-        if (problems.containsKey(pid)) {
-            return str(problems.get(pid).get("label"));
+        if (pid != null && problems.containsKey(pid)) {
+            return firstNonBlank(str(problems.get(pid).get("label")), pid);
         }
         return pid;
     }
 
-    private static String teamName(Map<String, Map<String, Object>> teams, String tid) {
-        Map<String, Object> t = teams.get(tid);
-        return t == null ? tid : firstNonBlank(str(t.get("name")), str(t.get("display_name")), tid);
-    }
-
-    /** 队名简称：取首个空格前的部分（颁奖屏的 monogram 用） */
-    private static String shortLabel(String full) {
-        if (full == null || full.isBlank()) {
-            return "?";
+    /** 与 JS localeCompare(en, numeric:true, sensitivity:'base') 对齐的自然比较 */
+    public static int naturalCompare(String a, String b) {
+        String sa = a == null ? "" : a;
+        String sb = b == null ? "" : b;
+        int ia = 0, ib = 0, la = sa.length(), lb = sb.length();
+        while (ia < la && ib < lb) {
+            char ca = sa.charAt(ia);
+            char cb = sb.charAt(ib);
+            if (Character.isDigit(ca) && Character.isDigit(cb)) {
+                int ja = ia, jb = ib;
+                while (ja < la && Character.isDigit(sa.charAt(ja))) ja++;
+                while (jb < lb && Character.isDigit(sb.charAt(jb))) jb++;
+                String na = sa.substring(ia, ja).replaceFirst("^0+(?!$)", "");
+                String nb = sb.substring(ib, jb).replaceFirst("^0+(?!$)", "");
+                if (na.length() != nb.length()) return Integer.compare(na.length(), nb.length());
+                int cmp = na.compareTo(nb);
+                if (cmp != 0) return cmp;
+                ia = ja;
+                ib = jb;
+            } else {
+                char lca = Character.toLowerCase(ca);
+                char lcb = Character.toLowerCase(cb);
+                if (lca != lcb) return Character.compare(lca, lcb);
+                ia++;
+                ib++;
+            }
         }
-        String s = full.strip();
-        int sp = s.indexOf(' ');
-        String head = sp > 0 ? s.substring(0, sp) : s;
-        return head.length() > 6 ? head.substring(0, 4) : head;
+        return Integer.compare(la - ia, lb - ib);
     }
 
     /** "H:MM:SS(.sss)" → 秒 */
@@ -420,11 +622,6 @@ public class RollcallDataAssembler {
         } catch (NumberFormatException e) {
             return 0L;
         }
-    }
-
-    /** "H:MM:SS(.sss)" → 分钟（内核的 contest.duration 用） */
-    private static int reltimeMinutes(String rel) {
-        return (int) (contestTimeSeconds(rel) / 60);
     }
 
     /** ISO-8601 → epoch 毫秒；无法解析返回 0 */

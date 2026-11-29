@@ -19,11 +19,21 @@ public final class OjScoreboardBase {
     }
 
     /** 统一的题目信息 — 对应 ScoreboardProblem dataclass */
-    public record ScoreboardProblem(String id, String label, String name) {
+    public record ScoreboardProblem(String id, String label, String name, String color) {
+        public ScoreboardProblem(String id, String label, String name) {
+            this(id, label, name, null);
+        }
     }
 
     /** 统一的队伍信息 — 对应 ScoreboardTeam dataclass */
-    public record ScoreboardTeam(String id, String name, String displayName, String organization) {
+    public record ScoreboardTeam(String id, String name, String displayName, String organization,
+                                 boolean hidden, List<String> groupIds) {
+        public ScoreboardTeam {
+            groupIds = groupIds == null ? List.of() : List.copyOf(groupIds);
+        }
+        public ScoreboardTeam(String id, String name, String displayName, String organization) {
+            this(id, name, displayName, organization, false, List.of());
+        }
     }
 
     /** 单题结果 — 对应 ProblemResult dataclass（time 单位：分钟） */

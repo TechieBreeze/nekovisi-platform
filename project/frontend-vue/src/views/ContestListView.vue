@@ -40,9 +40,12 @@ const deleting = ref(false)
 const statusOptions = computed(() => {
   const counts: Record<string, number> = { all: rows.value.length }
   for (const r of rows.value) counts[r.status] = (counts[r.status] ?? 0) + 1
+  const baseStatuses: ContestStatus[] = ['preparing', 'running', 'finished']
+  if ((counts.archiving ?? 0) > 0) baseStatuses.push('archiving')
+  baseStatuses.push('archived')
   return [
     { value: 'all', label: '全部', count: counts.all },
-    ...(['preparing', 'running', 'finished', 'archived'] as ContestStatus[]).map((s) => ({
+    ...baseStatuses.map((s) => ({
       value: s,
       label: CONTEST_STATUS_LABELS[s],
       count: counts[s] ?? 0,
@@ -222,12 +225,12 @@ const columns: DataColumn<ContestListRow>[] = [
       </template>
     </DataTable>
 
-    <ContestCreateDialog v-model:open="createOpen" />
+    <ContestCreateDialog v-model:open="createOpen" @created="load" />
 
     <ConfirmDialog
       v-model:open="deleteOpen"
       title="删除比赛"
-      description="删除比赛「{{ deleteTarget?.name }}」？"
+      :description="`删除比赛「${deleteTarget?.name ?? ''}」？`"
       warning="其所有数据（座位分配、账号等）将一并删除，此操作不可撤销。"
       danger-level="danger"
       confirm-text="确认删除"

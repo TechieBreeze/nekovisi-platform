@@ -97,7 +97,11 @@ public class ContestArchiveService {
             String content = String.valueOf(rendered.get("content"));
             var built = RollcallSnapshotBuilder.assemble(assembler, scoreboard, content, contest);
             verifyTerminalScores(raw, built.data());
-            archive.put("scoreboard", scoreboard.buildScoreboardData(id, false, raw));
+            Map<String, Object> archivedScoreboard = scoreboard.buildScoreboardData(id, false, raw);
+            if (archivedScoreboard != null) {
+                scoreboard.attachGroupsAndMedals(contest, archivedScoreboard, null);
+            }
+            archive.put("scoreboard", archivedScoreboard);
             archive.put("event_feed", content);
             archive.put("rollcall", built.data());
             archive.put("freeze_enabled", built.freezeEnabled());
@@ -109,21 +113,12 @@ public class ContestArchiveService {
         read(id); // Read-back and hash verification must complete before cleanup may proceed.
     }
 
-    @SuppressWarnings("unchecked")
     private void verifyTerminalScores(OjScoreboardBase.RawScoreboardData raw, Map<String, Object> data) {
-        Map<String, Object> finals = (Map<String, Object>) data.get("finalResults");
+        Map<String, RollcallDataAssembler.TeamFinalScore> scores = RollcallDataAssembler.computeFinalScores(data);
         for (var row : raw.rows()) {
-            Map<String, Object> cells = (Map<String, Object>) finals.get(row.teamId());
-            if (cells == null) throw ApiException.conflict("终榜队伍与事件流不一致");
-            int solved = 0;
-            long penalty = 0;
-            for (Object cell : cells.values()) {
-                if (cell instanceof Map<?, ?> value && "SOLVED".equals(value.get("status"))) {
-                    solved++;
-                    penalty += ((Number) value.get("penalty")).longValue();
-                }
-            }
-            if (solved != row.numSolved() || penalty != row.totalTime()) {
+            RollcallDataAssembler.TeamFinalScore score = scores.get(row.teamId());
+            if (score == null) throw ApiException.conflict("终榜队伍与事件流不一致");
+            if (score.solved() != row.numSolved() || score.penaltyMin() != row.totalTime()) {
                 throw ApiException.conflict("事件流重算结果与 OJ 终榜不一致：" + row.teamId() + "；已停止清理");
             }
         }

@@ -16,6 +16,7 @@ import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.repository.RegistrationRepository;
 import com.contesthelper.repository.RoomRepository;
 import com.contesthelper.repository.SeatAssignmentRepository;
+import com.contesthelper.repository.SeatRepository;
 import jakarta.persistence.EntityManager;
 import jakarta.persistence.PersistenceContext;
 import org.springframework.stereotype.Service;
@@ -55,6 +56,7 @@ public class ContestRoomMappingService {
     private final RegistrationRepository registrations;
     private final SeatAssignmentRepository seatAssignments;
     private final ContestAccountRepository contestAccounts;
+    private final SeatRepository seats;
 
     /**
      * 显式 setter（仅用于单元测试注入 mock EntityManager）。
@@ -76,6 +78,19 @@ public class ContestRoomMappingService {
                                      RegistrationRepository registrations,
                                      SeatAssignmentRepository seatAssignments,
                                      ContestAccountRepository contestAccounts) {
+        this(contests, contestRooms, rooms, groupMappings, forms, registrations, seatAssignments, contestAccounts, null);
+    }
+
+    @org.springframework.beans.factory.annotation.Autowired
+    public ContestRoomMappingService(ContestRepository contests,
+                                     ContestRoomRepository contestRooms,
+                                     RoomRepository rooms,
+                                     GroupRoomMappingRepository groupMappings,
+                                     RegistrationFormRepository forms,
+                                     RegistrationRepository registrations,
+                                     SeatAssignmentRepository seatAssignments,
+                                     ContestAccountRepository contestAccounts,
+                                     SeatRepository seats) {
         this.contests = contests;
         this.contestRooms = contestRooms;
         this.rooms = rooms;
@@ -84,6 +99,7 @@ public class ContestRoomMappingService {
         this.registrations = registrations;
         this.seatAssignments = seatAssignments;
         this.contestAccounts = contestAccounts;
+        this.seats = seats;
     }
 
     // ─── 机房关联 ──────────────────────────────────────────────
@@ -111,9 +127,20 @@ public class ContestRoomMappingService {
         Set<Long> removedRooms = contestRooms.findByContestId(contestId).stream()
                 .map(ContestRoom::getRoomId).collect(java.util.stream.Collectors.toSet());
         removedRooms.removeAll(roomIds);
-        if (!removedRooms.isEmpty() && (!seatAssignments.findByContestId(contestId).isEmpty()
-                || groupMappings.findByContestId(contestId).stream().anyMatch(m -> removedRooms.contains(m.getRoomId())))) {
-            throw ApiException.conflict("移除机房前请先清除座位分配，并移除该机房的组别映射");
+        if (!removedRooms.isEmpty()) {
+            boolean removedHasMappings = groupMappings.findByContestId(contestId).stream()
+                    .anyMatch(m -> removedRooms.contains(m.getRoomId()));
+            boolean removedHasSeats;
+            if (seats != null) {
+                List<Long> removedSeatIds = seats.findIdsByRoomIdIn(removedRooms);
+                removedHasSeats = !removedSeatIds.isEmpty()
+                        && seatAssignments.countByContestIdAndSeatIdIn(contestId, removedSeatIds) > 0;
+            } else {
+                removedHasSeats = !seatAssignments.findByContestId(contestId).isEmpty();
+            }
+            if (removedHasSeats || removedHasMappings) {
+                throw ApiException.conflict("移除机房前请先清除该机房的座位分配，并移除该机房的组别映射");
+            }
         }
         if ("running".equals(contest.getStatus())) {
             Set<Long> current = new HashSet<>();

@@ -16,6 +16,7 @@ import {
   stopResolver,
   updateMedalConfig,
 } from '@/api/contests'
+import { getForm } from '@/api/registration'
 import { EmptyState } from '@/components/common'
 import type { Contest, MedalConfig, ScoreboardCacheResponse, ScoreboardData, ScoreboardSource } from '@/types/contest'
 
@@ -48,17 +49,29 @@ const resolverPhase = ref('')
 
 let resolverPollTimer: ReturnType<typeof setInterval> | undefined
 
+const isArchived = computed(() => props.contest.status === 'archived')
+const formSourceGroups = ref<string[]>([])
+
 const medalStats = computed(() =>
   scoreboard.value
     ? {
-        gold: scoreboard.value.rows.filter((r) => r.medal === 'gold').length,
-        silver: scoreboard.value.rows.filter((r) => r.medal === 'silver').length,
-        bronze: scoreboard.value.rows.filter((r) => r.medal === 'bronze').length,
+        gold: (scoreboard.value.rows ?? []).filter((r) => r.medal === 'gold').length,
+        silver: (scoreboard.value.rows ?? []).filter((r) => r.medal === 'silver').length,
+        bronze: (scoreboard.value.rows ?? []).filter((r) => r.medal === 'bronze').length,
       }
     : null,
 )
 
-const contestGroups = computed(() => [...new Set((props.contest.group_mappings ?? []).map((g) => g.group_name))])
+const contestGroups = computed(() => {
+  const set = new Set<string>()
+  for (const g of props.contest.group_mappings ?? []) {
+    if (g.group_name) set.add(g.group_name)
+  }
+  for (const g of formSourceGroups.value) {
+    if (g) set.add(g)
+  }
+  return [...set]
+})
 
 async function refreshCacheStatus() {
   try {
@@ -69,6 +82,30 @@ async function refreshCacheStatus() {
 }
 
 onMounted(async () => {
+  void getForm(props.contest.form_id)
+    .then((form) => {
+      const vals = Object.values(form.source_groups ?? {}).filter(Boolean)
+      formSourceGroups.value = [...new Set(vals)]
+    })
+    .catch(() => {})
+
+  if (isArchived.value) {
+    isFetching.value = true
+    try {
+      const archivedSb = await getScoreboard(props.contestId)
+      scoreboard.value = archivedSb
+      scoreboardSource.value = 'archived'
+      if (archivedSb.medal_config) {
+        medalConfig.value = archivedSb.medal_config
+      }
+    } catch {
+      /* 归档无终榜数据时保持空态 */
+    } finally {
+      isFetching.value = false
+    }
+    return
+  }
+
   void getResolverStatus(props.contestId)
     .then((s) => (resolverRunning.value = s.running))
     .catch(() => {})
@@ -219,7 +256,7 @@ async function handleStopResolver() {
 </script>
 
 <template>
-  <div v-if="!contest.oj_config_id || !contest.oj_contest_id" class="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
+  <div v-if="!isArchived && (!contest.oj_config_id || !contest.oj_contest_id)" class="rounded-lg border border-dashed p-8 text-center text-sm text-muted-foreground">
     此比赛未关联 OJ，无法拉取榜单。请先在概览中配置 OJ 信息并同步 DOMjudge 比赛 ID。
   </div>
 
@@ -232,6 +269,7 @@ async function handleStopResolver() {
       :scoreboard-source="scoreboardSource"
       :has-last-good="cacheStatus?.has_last_good ?? false"
       :is-restoring="isRestoring"
+      :archived="isArchived"
       @fetch="handleFetch"
       @export="handleExport"
       @toggle-mock="(v: boolean) => (mockMode = v)"
@@ -242,6 +280,7 @@ async function handleStopResolver() {
       :resolver-running="resolverRunning"
       :resolver-starting="resolverStarting"
       :resolver-phase="resolverPhase"
+      :archived="isArchived"
       @start-resolver="handleStartResolver"
       @stop-resolver="handleStopResolver"
     />
@@ -251,14 +290,15 @@ async function handleStopResolver() {
       :is-saving="savingMedal"
       :medal-stats="medalStats"
       :contest-groups="contestGroups.length > 0 ? contestGroups : undefined"
+      :readonly="isArchived"
       @change="(c: MedalConfig) => (medalConfig = c)"
       @save="handleSaveMedal"
     />
     <ScoreboardTable v-if="scoreboard" :scoreboard="scoreboard" />
     <EmptyState
       v-else-if="!isFetching"
-      :title="mockMode ? '尚未生成 Mock 数据' : '尚未拉取榜单'"
-      :description="mockMode ? '点击「生成 Mock 数据」随机生成模拟提交数据' : '点击「拉取榜单」从已关联 OJ 获取最新排名数据'"
+      :title="isArchived ? '该归档比赛无终榜数据' : mockMode ? '尚未生成 Mock 数据' : '尚未拉取榜单'"
+      :description="isArchived ? '归档时未包含 OJ 赛果终榜' : mockMode ? '点击「生成 Mock 数据」随机生成模拟提交数据' : '点击「拉取榜单」从已关联 OJ 获取最新排名数据'"
     />
   </div>
 </template>
