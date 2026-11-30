@@ -96,11 +96,11 @@ export async function clearRollcallSlot(slot: number): Promise<void> {
 }
 
 /** 拉 OJ 实时数据 → 播放台数据（不入槽）。 */
-export async function previewRollcall(contestId: number): Promise<RollcallPayload> {
-  return unwrap<RollcallPayload>(await fetch(`/api/rollcall/preview/${contestId}`, {
-    method: 'POST',
-    credentials: 'include',
-  }))
+export async function previewRollcall(contestId: number, allowPending = false): Promise<RollcallPayload> {
+  return unwrap<RollcallPayload>(await fetch(
+    `/api/rollcall/preview/${contestId}${qs({ allow_pending: allowPending || undefined })}`,
+    { method: 'POST', credentials: 'include' },
+  ))
 }
 
 /** 拉 OJ 实时数据并存入槽位。槽位已占用且未 overwrite → 409。 */
@@ -108,9 +108,10 @@ export async function snapshotRollcall(
   contestId: number,
   slot: number,
   overwrite = false,
+  allowPending = false,
 ): Promise<RollcallSnapshotResult> {
   return unwrap(await fetch(
-    `/api/rollcall/snapshot/${contestId}${qs({ slot, overwrite })}`,
+    `/api/rollcall/snapshot/${contestId}${qs({ slot, overwrite, allow_pending: allowPending || undefined })}`,
     { method: 'POST', credentials: 'include' },
   ))
 }

@@ -35,6 +35,7 @@ const scoreboard = ref<ScoreboardData | null>(null)
 const scoreboardSource = ref<ScoreboardSource>('none')
 const cacheStatus = ref<ScoreboardCacheResponse | null>(null)
 const isFetching = ref(false)
+const pendingFetchError = ref('')
 const isExporting = ref(false)
 const isRestoring = ref(false)
 const mockMode = ref(false)
@@ -127,24 +128,30 @@ onBeforeUnmount(() => {
   if (resolverPollTimer) clearInterval(resolverPollTimer)
 })
 
-async function handleFetch() {
+async function handleFetch(allowPending = false) {
   isFetching.value = true
   try {
     if (mockMode.value) {
       const data = await mockGenerate(props.contestId)
       scoreboard.value = data
       scoreboardSource.value = 'mock'
+      pendingFetchError.value = ''
       toast.success(`Mock 数据已生成，共 ${data.rows.length} 支队伍`)
     } else {
-      const data = await fetchScoreboard(props.contestId)
+      const data = await fetchScoreboard(props.contestId, allowPending)
       scoreboard.value = data.scoreboard
       scoreboardSource.value = 'draft'
+      pendingFetchError.value = ''
       await refreshCacheStatus()
       data.warnings?.forEach((w) => toast.warning(w))
       toast.success(`已拉取榜单，共 ${data.scoreboard.rows.length} 支队伍`)
     }
   } catch (err) {
-    toast.error(`拉取失败：${(err as Error).message}`)
+    const msg = (err as Error).message
+    if (!allowPending && (msg.includes('尚未判题') || msg.includes('未判题'))) {
+      pendingFetchError.value = msg
+    }
+    toast.error(`拉取失败：${msg}`)
   } finally {
     isFetching.value = false
   }
@@ -272,11 +279,25 @@ async function handleStopResolver() {
       :has-last-good="cacheStatus?.has_last_good ?? false"
       :is-restoring="isRestoring"
       :archived="isArchived"
-      @fetch="handleFetch"
+      @fetch="() => handleFetch(false)"
       @export="handleExport"
       @toggle-mock="(v: boolean) => (mockMode = v)"
       @restore-last-good="handleRestoreLastGood"
     />
+    <div
+      v-if="pendingFetchError && !isArchived && !mockMode"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-amber-500/50 bg-amber-500/10 px-4 py-2.5 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <span>{{ pendingFetchError }}</span>
+      <button
+        type="button"
+        class="shrink-0 rounded-md border border-amber-500/60 bg-background px-2.5 py-1 text-xs font-medium text-foreground transition-colors hover:bg-muted disabled:opacity-50"
+        :disabled="isFetching"
+        @click="handleFetch(true)"
+      >
+        忽略未判提交应急拉取
+      </button>
+    </div>
     <LiveControlPanel
       :contest-id="contestId"
       :resolver-running="resolverRunning"

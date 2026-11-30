@@ -1165,13 +1165,15 @@ public class ContestsController {
     }
 
     @PostMapping("/{contestId}/scoreboard/fetch")
-    public Map<String, Object> fetchRealScoreboard(@PathVariable Long contestId) {
+    public Map<String, Object> fetchRealScoreboard(
+            @PathVariable Long contestId,
+            @RequestParam(name = "allow_pending", defaultValue = "false") boolean allowPending) {
         requireContest(contestId);
         try {
             OjScoreboardBase.RawScoreboardData raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
             Map<String, Object> payload = scoreboardService.buildScoreboardData(contestId, false, raw);
             applyMedalsToScoreboard(contestId, payload);
-            Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, raw);
+            Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, raw, allowPending);
             @SuppressWarnings("unchecked")
             List<String> warnings = rendered.get("warnings") instanceof List<?> l
                     ? (List<String>) l : new ArrayList<>();

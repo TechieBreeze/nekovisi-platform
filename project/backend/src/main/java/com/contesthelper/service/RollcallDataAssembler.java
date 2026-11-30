@@ -255,6 +255,9 @@ public class RollcallDataAssembler {
                 continue;
             }
             long timeSec = contestTimeSeconds(str(sub.get("contest_time")));
+            if (timeSec < 0) {
+                continue;
+            }
             if (endedAtSec >= 0 && timeSec > endedAtSec) {
                 continue;
             }
@@ -274,6 +277,9 @@ public class RollcallDataAssembler {
             boolean ac = "AC".equalsIgnoreCase(rawJt) || "correct".equalsIgnoreCase(rawJt)
                     || (judgement != null && Boolean.TRUE.equals(judgement.get("correct")));
             String verdict = ac ? "AC" : normalizeVerdict(rawJt);
+            if (endedAtSec >= 0 && timeSec == endedAtSec && "PENDING".equals(verdict)) {
+                continue;
+            }
             boolean penalty = !ac && isPenalized(rawJt, verdict, judgementPenaltyMap);
 
             if (ac) {
@@ -615,23 +621,30 @@ public class RollcallDataAssembler {
         return Integer.compare(la - ia, lb - ib);
     }
 
-    /** "H:MM:SS(.sss)" → 秒 */
+    /** "[-]H:MM:SS(.sss)" → 秒（支持负号，如赛前测试提交） */
     private static long contestTimeSeconds(String rel) {
         if (rel == null || rel.isBlank()) {
             return 0L;
         }
         String s = rel.strip();
+        boolean negative = s.startsWith("-");
+        if (negative) {
+            s = s.substring(1).strip();
+        }
         String[] parts = s.split(":");
         try {
+            double secs;
             if (parts.length == 3) {
-                return (long) (Double.parseDouble(parts[0]) * 3600
+                secs = Double.parseDouble(parts[0]) * 3600
                         + Double.parseDouble(parts[1]) * 60
-                        + Double.parseDouble(parts[2]));
+                        + Double.parseDouble(parts[2]);
+            } else if (parts.length == 2) {
+                secs = Double.parseDouble(parts[0]) * 60 + Double.parseDouble(parts[1]);
+            } else {
+                secs = Double.parseDouble(s);
             }
-            if (parts.length == 2) {
-                return (long) (Double.parseDouble(parts[0]) * 60 + Double.parseDouble(parts[1]));
-            }
-            return (long) Double.parseDouble(s);
+            long val = (long) Math.floor(secs);
+            return negative ? -val : val;
         } catch (NumberFormatException e) {
             return 0L;
         }

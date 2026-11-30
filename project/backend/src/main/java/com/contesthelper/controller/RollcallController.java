@@ -97,7 +97,8 @@ public class RollcallController {
      */
     @PostMapping("/preview/{contestId}")
     @SuppressWarnings("unchecked")
-    public Map<String, Object> previewContest(@PathVariable Long contestId) {
+    public Map<String, Object> previewContest(@PathVariable Long contestId,
+                                              @RequestParam(name = "allow_pending", defaultValue = "false") boolean allowPending) {
         Contest contest = requireContest(contestId);
         if ("archived".equals(contest.getStatus())) {
             Map<String, Object> archived = archives.read(contest.getId());
@@ -117,17 +118,18 @@ public class RollcallController {
             out.put("pending_count", pending);
             return out;
         }
-        Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, null);
+        // 只拉取一次 OJ scoreboard，复用到 event feed 生成与 draft 缓存，避免高负载下重复请求 OJ。
+        var raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
+        Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, raw, allowPending);
         String content = String.valueOf(rendered.get("content"));
+        List<String> feedWarnings = rendered.get("warnings") instanceof List<?> l ? (List<String>) l : List.of();
 
         // 顺手存 draft（失败不阻塞：draft 只是现场兜底）
         try {
-            var raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
             var payload = scoreboardService.buildScoreboardData(contestId, false, raw);
-            List<String> warn = rendered.get("warnings") instanceof List<?> l ? (List<String>) l : List.of();
-            scoreboardCacheService.saveDraft(contestId, payload, content, warn);
+            scoreboardCacheService.saveDraft(contestId, payload, content, feedWarnings);
         } catch (Exception e) {
-            // 拉榜单失败不影响滚榜（event feed 已经有全部素材）
+            // 写 draft 失败不影响滚榜（event feed 已经有全部素材）
         }
 
         RollcallDataAssembler.AssembleResult r = assembleForContest(content, contest);
@@ -136,7 +138,7 @@ public class RollcallController {
         out.put("contestId", contestId);
         out.put("contestName", contest.getName());
         out.put("data", r.data());
-        out.put("warnings", r.warnings());
+        out.put("warnings", mergeWarnings(feedWarnings, r.warnings()));
         out.put("freeze_enabled", r.freezeEnabled());
         out.put("pending_count", r.pendingCount());
         return out;
@@ -151,19 +153,21 @@ public class RollcallController {
     @PostMapping("/snapshot/{contestId}")
     public Map<String, Object> snapshot(@PathVariable Long contestId,
                                         @RequestParam int slot,
-                                        @RequestParam(defaultValue = "false") boolean overwrite) {
+                                        @RequestParam(defaultValue = "false") boolean overwrite,
+                                        @RequestParam(name = "allow_pending", defaultValue = "false") boolean allowPending) {
         Contest contest = requireContest(contestId);
         if ("archived".equals(contest.getStatus())) return archivedSnapshot(contest, slot, overwrite);
-        Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, null);
+        // 只拉取一次 OJ scoreboard，复用到 event feed 生成与 draft 缓存。
+        var raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
+        Map<String, Object> rendered = eventFeedService.renderEventFeed(contestId, raw, allowPending);
         String content = String.valueOf(rendered.get("content"));
+        @SuppressWarnings("unchecked")
+        List<String> feedWarnings = rendered.get("warnings") instanceof List<?> l ? (List<String>) l : List.of();
 
         // 存 draft（现场兜底）
         try {
-            var raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
             var payload = scoreboardService.buildScoreboardData(contestId, false, raw);
-            @SuppressWarnings("unchecked")
-            List<String> warn = rendered.get("warnings") instanceof List<?> l ? (List<String>) l : List.of();
-            scoreboardCacheService.saveDraft(contestId, payload, content, warn);
+            scoreboardCacheService.saveDraft(contestId, payload, content, feedWarnings);
         } catch (Exception ignored) {
             // 同 preview：存 draft 失败不阻塞入槽
         }
@@ -175,7 +179,7 @@ public class RollcallController {
 
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("slot", meta);
-        out.put("warnings", r.warnings());
+        out.put("warnings", mergeWarnings(feedWarnings, r.warnings()));
         out.put("freeze_enabled", r.freezeEnabled());
         out.put("pending_count", r.pendingCount());
         return out;
@@ -248,6 +252,21 @@ public class RollcallController {
         } catch (Exception e) {
             throw new RuntimeException("读取缓存 event feed 失败: " + p, e);
         }
+    }
+
+    private static List<String> mergeWarnings(List<String> first, List<String> second) {
+        java.util.LinkedHashSet<String> set = new java.util.LinkedHashSet<>();
+        if (first != null) {
+            for (String w : first) {
+                if (w != null && !w.isBlank()) set.add(w);
+            }
+        }
+        if (second != null) {
+            for (String w : second) {
+                if (w != null && !w.isBlank()) set.add(w);
+            }
+        }
+        return new ArrayList<>(set);
     }
 
     private Contest requireContest(Long contestId) {

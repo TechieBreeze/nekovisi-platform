@@ -24,6 +24,8 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
     private static final Logger log = LoggerFactory.getLogger(OjScoreboardDomjudge.class);
 
     private static final int TIMEOUT_SECONDS = 30;
+    /** 提交与判题列表在大规模比赛结束附近数据量较大，适当放宽超时避免高负载 502。 */
+    private static final int HEAVY_TIMEOUT_SECONDS = 90;
 
     private final DomjudgeClient client;
 
@@ -200,10 +202,11 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
     public List<OjScoreboardBase.SubmissionRun> fetchSubmissions(String baseUrl, String username, String password,
                                                                  String contestId) {
         try {
-            List<Map<String, Object>> judgements = asMapList(client.getJson(baseUrl, username, password,
-                    apiUrl(baseUrl, "/contests/" + contestId + "/judgements"), TIMEOUT_SECONDS));
+            // 先拉 submissions 再拉 judgements：避免两次请求间隔内新产生或刚判完的提交在 judgements 中缺失而误判为 pending。
             List<Map<String, Object>> submissions = asMapList(client.getJson(baseUrl, username, password,
-                    apiUrl(baseUrl, "/contests/" + contestId + "/submissions"), TIMEOUT_SECONDS));
+                    apiUrl(baseUrl, "/contests/" + contestId + "/submissions"), HEAVY_TIMEOUT_SECONDS));
+            List<Map<String, Object>> judgements = asMapList(client.getJson(baseUrl, username, password,
+                    apiUrl(baseUrl, "/contests/" + contestId + "/judgements"), HEAVY_TIMEOUT_SECONDS));
 
             // submission_id → 最新有效 judgement（跳过 DOMjudge 重判失效的 valid=false 记录）
             Map<String, Map<String, Object>> judgementMap = new HashMap<>();

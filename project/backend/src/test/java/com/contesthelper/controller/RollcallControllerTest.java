@@ -57,4 +57,53 @@ class RollcallControllerTest {
         assertEquals(0, medalsSummary.get("silver"));
         assertEquals(1, medalsSummary.get("bronze"));
     }
+
+    @Test
+    @SuppressWarnings("unchecked")
+    void liveSnapshotReusesSingleOjFetchAndMergesEventFeedWarnings() {
+        ContestRepository contests = mock(ContestRepository.class);
+        Contest contest = new Contest();
+        contest.setId(2L);
+        contest.setName("LiveContest");
+        contest.setStatus("running");
+        when(contests.findById(2L)).thenReturn(Optional.of(contest));
+
+        OjScoreboardBase.RawScoreboardData raw = new OjScoreboardBase.RawScoreboardData(
+                java.util.List.of(),
+                Map.of("X", new OjScoreboardBase.ScoreboardTeam("X", "X", "X", "Org")),
+                java.util.List.of(new OjScoreboardBase.ScoreboardProblem("A", "A", "A")),
+                new OjScoreboardBase.ScoreboardState(
+                        "2026-10-25T10:00:00+08:00", "2026-10-25T14:00:00+08:00", "2026-10-25T15:00:00+08:00", null, null),
+                "5:00:00");
+        ScoreboardService scoreboard = mock(ScoreboardService.class);
+        when(scoreboard.fetchScoreboardFromOj(2L, false)).thenReturn(raw);
+        when(scoreboard.buildScoreboardData(2L, false, raw)).thenReturn(Map.of("rows", java.util.List.of()));
+        when(scoreboard.calculateMedals(anyList(), any())).thenReturn(java.util.List.of());
+
+        String feed = """
+                {"type":"contest","data":{"name":"LiveContest","duration":"5:00:00"}}
+                {"type":"state","data":{"started":"2026-10-25T10:00:00+08:00","frozen":"2026-10-25T14:00:00+08:00","ended":"2026-10-25T15:00:00+08:00"}}
+                {"type":"problems","id":"A","data":{"label":"A","ordinal":1}}
+                {"type":"teams","id":"X","data":{"name":"X"}}
+                {"type":"submissions","id":"s1","data":{"team_id":"X","problem_id":"A","contest_time":"4:10:00"}}
+                {"type":"judgements","id":"j1","data":{"submission_id":"s1","judgement_type_id":"AC"}}
+                """;
+        EventFeedService eventFeed = mock(EventFeedService.class);
+        when(eventFeed.renderEventFeed(2L, raw, true)).thenReturn(Map.of(
+                "content", feed,
+                "warnings", java.util.List.of("已自动忽略 2 条赛后迟交（too-late）提交")
+        ));
+
+        ScoreboardCacheService cache = mock(ScoreboardCacheService.class);
+        RollcallSlotService slots = mock(RollcallSlotService.class);
+        RollcallController controller = new RollcallController(contests, scoreboard, eventFeed,
+                cache, new RollcallDataAssembler(new ObjectMapper()), slots, mock(ContestArchiveService.class));
+
+        Map<String, Object> out = controller.snapshot(2L, 1, false, true);
+
+        verify(scoreboard, times(1)).fetchScoreboardFromOj(2L, false);
+        verify(eventFeed, times(1)).renderEventFeed(2L, raw, true);
+        java.util.List<String> warnings = (java.util.List<String>) out.get("warnings");
+        assertTrue(warnings.contains("已自动忽略 2 条赛后迟交（too-late）提交"));
+    }
 }

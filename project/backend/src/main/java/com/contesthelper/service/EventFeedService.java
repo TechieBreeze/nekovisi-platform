@@ -59,8 +59,11 @@ public class EventFeedService {
     /** 无时区时间默认使用的时区偏移（+08:00）— 对应 timezone(timedelta(hours=8)) */
     private static final ZoneOffset CN_OFFSET = ZoneOffset.ofHours(8);
 
-    /** 相对时间规范化正则 — 对应 _parse_reltime_to_timedelta 中的 re.match */
-    private static final Pattern RELTIME_PATTERN = Pattern.compile("(\\d+):(\\d{2}):(\\d{2})\\.(\\d{3})");
+    /** 相对时间规范化正则（支持负号，如赛前测试提交 -0:05:10.000） — 对应 _parse_reltime_to_timedelta */
+    private static final Pattern RELTIME_PATTERN = Pattern.compile("(-)?(\\d+):(\\d{2}):(\\d{2})\\.(\\d{3})");
+
+    /** 本地结束时间判定允许的轻微时钟偏差（秒），避免刚好到结束时刻因几秒钟偏差被误判为未结束 */
+    private static final long END_TIME_CLOCK_SKEW_SECONDS = 5L;
 
     private final AppProperties props;
     private final ContestRepository contestRepository;
@@ -128,14 +131,18 @@ public class EventFeedService {
     // ==================== 时间辅助函数 ====================
 
     /**
-     * 规范化相对时间为 H:MM:SS.sss 格式 — 对应 _normalize_reltime。
-     * 输入 "5:00:00" → "5:00:00.000"；输入 "1:23:45.123" → "1:23:45.123"；输入 null/空 → "0:00:00.000"。
+     * 规范化相对时间为 [-]H:MM:SS.sss 格式 — 对应 _normalize_reltime。
+     * 输入 "5:00:00" → "5:00:00.000"；输入 "-0:05:10.1" → "-0:05:10.100"；输入 null/空 → "0:00:00.000"。
      */
     static String normalizeReltime(String t) {
         if (t == null || t.isBlank()) {
             return "0:00:00.000";
         }
         String s = t.strip();
+        boolean negative = s.startsWith("-");
+        if (negative) {
+            s = s.substring(1).strip();
+        }
         // 分离毫秒部分
         String mainPart;
         String msPart;
@@ -159,28 +166,37 @@ public class EventFeedService {
         }
 
         String[] parts = mainPart.split(":");
+        int h, min, sec;
         if (parts.length == 3) {
-            return String.format("%d:%02d:%02d.%s", parseLenientInt(parts[0]),
-                    parseLenientInt(parts[1]), parseLenientInt(parts[2]), msPart);
+            h = Math.abs(parseLenientInt(parts[0]));
+            min = Math.abs(parseLenientInt(parts[1]));
+            sec = Math.abs(parseLenientInt(parts[2]));
         } else if (parts.length == 2) {
-            return String.format("%d:%02d:00.%s", parseLenientInt(parts[0]),
-                    parseLenientInt(parts[1]), msPart);
+            h = Math.abs(parseLenientInt(parts[0]));
+            min = Math.abs(parseLenientInt(parts[1]));
+            sec = 0;
+        } else {
+            return "0:00:00.000";
         }
-        return "0:00:00.000";
+        boolean nonZero = h != 0 || min != 0 || sec != 0 || !"000".equals(msPart);
+        String prefix = (negative && nonZero) ? "-" : "";
+        return String.format("%s%d:%02d:%02d.%s", prefix, h, min, sec, msPart);
     }
 
-    /** 将 H:MM:SS.sss 格式的相对时间解析为 Duration — 对应 _parse_reltime_to_timedelta */
+    /** 将 [-]H:MM:SS.sss 格式的相对时间解析为 Duration — 对应 _parse_reltime_to_timedelta */
     static Duration parseReltimeToDuration(String t) {
         String normalized = normalizeReltime(t);
         Matcher m = RELTIME_PATTERN.matcher(normalized);
         if (!m.matches()) {
             return Duration.ZERO;
         }
-        long h = Long.parseLong(m.group(1));
-        long min = Long.parseLong(m.group(2));
-        long sec = Long.parseLong(m.group(3));
-        long ms = Long.parseLong(m.group(4));
-        return Duration.ofHours(h).plusMinutes(min).plusSeconds(sec).plusMillis(ms);
+        boolean negative = m.group(1) != null;
+        long h = Long.parseLong(m.group(2));
+        long min = Long.parseLong(m.group(3));
+        long sec = Long.parseLong(m.group(4));
+        long ms = Long.parseLong(m.group(5));
+        Duration d = Duration.ofHours(h).plusMinutes(min).plusSeconds(sec).plusMillis(ms);
+        return negative ? d.negated() : d;
     }
 
     /** 解析 ISO 8601 时间字符串为 OffsetDateTime — 对应 _parse_iso_datetime */
@@ -275,7 +291,7 @@ public class EventFeedService {
                                                List<OjScoreboardBase.SubmissionRun> mockSubmissions,
                                                OjScoreboardBase.RawScoreboardData rawScoreboard) {
         BuildOutcome out = buildEventFeedContent(contestId, testMode, groups, teamGroups,
-                awards, mockSubmissions, rawScoreboard);
+                awards, mockSubmissions, rawScoreboard, false);
 
         Path outputDir = props.dataDirPath().resolve(String.valueOf(contestId)).resolve("resolver");
         try {
@@ -300,8 +316,19 @@ public class EventFeedService {
                                         List<Map<String, Object>> awards,
                                         List<OjScoreboardBase.SubmissionRun> mockSubmissions,
                                         OjScoreboardBase.RawScoreboardData rawScoreboard) {
+        return renderEventFeed(contestId, testMode, groups, teamGroups, awards, mockSubmissions, rawScoreboard, false);
+    }
+
+    /** 生成 event feed NDJSON 文本与派生元数据（可选 allowPending 应急跳过未判赛内提交）。 */
+    public RenderResult renderEventFeed(Long contestId, boolean testMode,
+                                        List<Map<String, Object>> groups,
+                                        Map<String, String> teamGroups,
+                                        List<Map<String, Object>> awards,
+                                        List<OjScoreboardBase.SubmissionRun> mockSubmissions,
+                                        OjScoreboardBase.RawScoreboardData rawScoreboard,
+                                        boolean allowPending) {
         BuildOutcome out = buildEventFeedContent(contestId, testMode, groups, teamGroups,
-                awards, mockSubmissions, rawScoreboard);
+                awards, mockSubmissions, rawScoreboard, allowPending);
         EventFeedBuildResult result = out.result();
         List<String> warnings = result.getWarnings() == null ? List.of() : result.getWarnings();
         return new RenderResult(
@@ -321,6 +348,14 @@ public class EventFeedService {
      * 返回 Map（key 与 Python RenderResult 字段一致），供上层直接读取 content / warnings。
      */
     public Map<String, Object> renderEventFeed(Long contestId, OjScoreboardBase.RawScoreboardData raw) {
+        return renderEventFeed(contestId, raw, false);
+    }
+
+    /**
+     * 控制器便捷重载：支持 allowPending 应急跳过未判的赛内提交。
+     */
+    public Map<String, Object> renderEventFeed(Long contestId, OjScoreboardBase.RawScoreboardData raw,
+                                               boolean allowPending) {
         List<Map<String, Object>> groups = null;
         Map<String, String> teamGroups = null;
         if (scoreboardService != null) {
@@ -346,7 +381,7 @@ public class EventFeedService {
                 if (groupIds.containsKey(entry.getValue())) teamGroups.put(entry.getKey(), groupIds.get(entry.getValue()));
             }
         }
-        RenderResult r = renderEventFeed(contestId, false, groups, teamGroups, null, null, raw);
+        RenderResult r = renderEventFeed(contestId, false, groups, teamGroups, null, null, raw, allowPending);
         Map<String, Object> m = new LinkedHashMap<>();
         m.put("content", r.content());
         m.put("warnings", r.warnings());
@@ -369,7 +404,8 @@ public class EventFeedService {
                                                Map<String, String> teamGroups,
                                                List<Map<String, Object>> awards,
                                                List<OjScoreboardBase.SubmissionRun> mockSubmissions,
-                                               OjScoreboardBase.RawScoreboardData rawScoreboard) {
+                                               OjScoreboardBase.RawScoreboardData rawScoreboard,
+                                               boolean allowPending) {
         EventFeedBuildResult result = EventFeedBuildResult.builder().testMode(testMode).build();
         List<String> events = new ArrayList<>();
 
@@ -501,7 +537,12 @@ public class EventFeedService {
         }
 
         // EVENT 8 & 9: submissions + judgements
-        buildSubmissionsAndJudgements(events, submissions, contest, raw, testMode, result);
+        String effectiveStartTime = firstNonBlank(
+                stateData.get("started") == null ? null : String.valueOf(stateData.get("started")),
+                contest.getStartTime());
+        Duration effectiveDuration = resolveEffectiveDuration(stateData, contest);
+        buildSubmissionsAndJudgements(events, submissions, contest, raw, testMode, result,
+                effectiveDuration, effectiveStartTime, allowPending);
 
         // EVENT 10: awards（可选，在 judgements 之后）
         if (awards != null) {
@@ -534,12 +575,13 @@ public class EventFeedService {
 
     /**
      * 构建 state 事件数据 — 对应 _build_state_data。
-     * 优先使用 OJ 返回的 state；否则从 Contest 配置推导。正式模式下若无法确定 finalized，返回 null 表示硬失败。
+     * 优先使用 OJ 返回的 state（包括已结束但尚未 Finalize 的状态）；仅在 OJ 未返回结束状态时才回退到 Contest 本地配置推导。
+     * 正式模式下若比赛尚未结束且无法确定结束状态，返回 null 表示硬失败。
      */
     private Map<String, Object> buildStateData(Contest contest, Map<String, Object> ojState,
                                                OjScoreboardBase.ScoreboardState scoreboardState,
                                                boolean testMode, EventFeedBuildResult result) {
-        // 优先使用 OJ 返回的 state
+        // 1. 优先使用 OJ 返回的已 Finalize state
         if (ojState != null && truthy(ojState.get("finalized"))) {
             result.setFinalizedSnapshot(true);
             result.setFinalizedSource("oj_state");
@@ -550,7 +592,7 @@ public class EventFeedService {
                     "finalized", ojState.get("finalized"));
         }
 
-        // 尝试从 scoreboard_state 获取
+        // 2. 尝试从 scoreboard_state 获取已 Finalize state
         if (scoreboardState != null && truthy(scoreboardState.finalized())) {
             result.setFinalizedSnapshot(true);
             result.setFinalizedSource("oj_state");
@@ -561,14 +603,51 @@ public class EventFeedService {
                     "finalized", scoreboardState.finalized());
         }
 
-        // 从 Contest 配置推导
-        OffsetDateTime startDt = parseIsoDatetime(contest.getStartTime());
+        // 3. OJ 已标记比赛结束（state.ended 非空），但尚未手动 Finalize：
+        // 优先采信 OJ 的 started/frozen/ended，避免因本地未同步开赛时间或时钟偏差导致赛后滚榜拉取失败。
+        String ojStarted = firstNonBlank(
+                ojState != null && truthy(ojState.get("started")) ? String.valueOf(ojState.get("started")) : null,
+                scoreboardState != null ? scoreboardState.started() : null);
+        String ojFrozen = firstNonBlank(
+                ojState != null && truthy(ojState.get("frozen")) ? String.valueOf(ojState.get("frozen")) : null,
+                scoreboardState != null ? scoreboardState.frozen() : null);
+        String ojEnded = firstNonBlank(
+                ojState != null && truthy(ojState.get("ended")) ? String.valueOf(ojState.get("ended")) : null,
+                scoreboardState != null ? scoreboardState.ended() : null);
+
+        if (ojEnded != null && !ojEnded.isBlank()) {
+            String effectiveStarted = firstNonBlank(ojStarted, contest.getStartTime());
+            String effectiveFrozen = ojFrozen;
+            if (effectiveFrozen == null || effectiveFrozen.isBlank()) {
+                OffsetDateTime endedDt = parseIsoDatetime(ojEnded);
+                Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
+                if (endedDt != null && !freezeDelta.isZero() && !freezeDelta.isNegative()) {
+                    OffsetDateTime startedDt = parseIsoDatetime(effectiveStarted);
+                    OffsetDateTime candidateFrozen = endedDt.minus(freezeDelta);
+                    if (startedDt == null || !candidateFrozen.isBefore(startedDt)) {
+                        effectiveFrozen = formatIsoDatetime(candidateFrozen);
+                    }
+                }
+            }
+            Map<String, Object> stateData = new LinkedHashMap<>();
+            stateData.put("started", effectiveStarted);
+            stateData.put("frozen", (effectiveFrozen == null || effectiveFrozen.isBlank()) ? null : effectiveFrozen);
+            stateData.put("ended", ojEnded);
+            stateData.put("finalized", null);
+            result.setFinalizedSnapshot(false);
+            result.setFinalizedSource(testMode ? "test_only" : "oj_ended_unfinalized");
+            result.getWarnings().add("比赛已结束，但 OJ 尚未审定终榜（未 Finalize）；已使用 OJ 结束状态生成快照，不能作为正式归档");
+            return stateData;
+        }
+
+        // 4. 从 Contest 配置推导（本地 startTime 缺失时可借用 OJ 的 started）
+        OffsetDateTime startDt = parseIsoDatetime(firstNonBlank(contest.getStartTime(), ojStarted));
         if (startDt != null) {
             Duration durationDelta = parseReltimeToDuration(contest.getDuration());
             Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
 
             OffsetDateTime endedDt = startDt.plus(durationDelta);
-            if (!testMode && endedDt.isAfter(OffsetDateTime.now())) return null;
+            if (!testMode && endedDt.isAfter(OffsetDateTime.now().plusSeconds(END_TIME_CLOCK_SKEW_SECONDS))) return null;
             boolean freezeEnabled = !freezeDelta.isZero() && !freezeDelta.isNegative();
             OffsetDateTime frozenDt = freezeEnabled ? endedDt.minus(freezeDelta) : null;
 
@@ -583,17 +662,31 @@ public class EventFeedService {
             return stateData;
         }
 
-        // 无法推导
+        // 5. 无法推导
         if (testMode) {
             result.setFinalizedSnapshot(false);
             result.setFinalizedSource("test_only");
             // 测试模式下 state 可以不完整
-            String started = scoreboardState != null ? scoreboardState.started() : null;
-            return linkedMap("started", started, "frozen", null, "ended", null, "finalized", null);
+            return linkedMap("started", ojStarted, "frozen", null, "ended", null, "finalized", null);
         }
 
         // 正式模式硬失败
         return null;
+    }
+
+    /** 优先以 state 中的实际起止跨度作为有效赛程时长，缺失时回退到本地 Contest.duration。 */
+    private static Duration resolveEffectiveDuration(Map<String, Object> stateData, Contest contest) {
+        if (stateData != null) {
+            OffsetDateTime s = parseIsoDatetime(stateData.get("started") == null ? null : String.valueOf(stateData.get("started")));
+            OffsetDateTime e = parseIsoDatetime(stateData.get("ended") == null ? null : String.valueOf(stateData.get("ended")));
+            if (s != null && e != null) {
+                Duration d = Duration.between(s, e);
+                if (!d.isNegative() && !d.isZero()) {
+                    return d;
+                }
+            }
+        }
+        return parseReltimeToDuration(contest.getDuration());
     }
 
     /** 构建 organizations 事件并返回 team_id → org_id 映射 — 对应 _build_organizations */
@@ -684,22 +777,115 @@ public class EventFeedService {
                                                OjScoreboardBase.RawScoreboardData raw,
                                                boolean testMode,
                                                EventFeedBuildResult result) {
+        buildSubmissionsAndJudgements(events, submissions, contest, raw, testMode, result,
+                parseReltimeToDuration(contest.getDuration()), contest.getStartTime(), false);
+    }
+
+    private void buildSubmissionsAndJudgements(List<String> events,
+                                               List<OjScoreboardBase.SubmissionRun> submissions,
+                                               Contest contest,
+                                               OjScoreboardBase.RawScoreboardData raw,
+                                               boolean testMode,
+                                               EventFeedBuildResult result,
+                                               Duration effectiveDuration,
+                                               String effectiveStartTime,
+                                               boolean allowPending) {
         // 按 contest_time 排序（稳定排序，与 Python sorted 一致）
         List<OjScoreboardBase.SubmissionRun> sortedSubs = new ArrayList<>(submissions);
         sortedSubs.sort(Comparator.comparing(s -> parseReltimeToDuration(s.contestTime())));
 
-        // 校验：正式模式下检查是否有 pending（OJ 侧尚未判题完成的提交）
-        long pendingCount = sortedSubs.stream().filter(s -> "pending".equals(s.status())).count();
-        if (!testMode && pendingCount > 0) {
+        // 建立有效 team_id 和 problem_id 集合用于引用完整性校验（必须先于 pending 统计执行）
+        Set<String> validTeamIds = raw.teams().keySet();
+        Set<String> validProblemIds = raw.problems().stream()
+                .map(OjScoreboardBase.ScoreboardProblem::label)
+                .collect(Collectors.toSet());
+        Map<String, String> problemIdToLabel = raw.problems().stream()
+                .collect(Collectors.toMap(OjScoreboardBase.ScoreboardProblem::id,
+                        OjScoreboardBase.ScoreboardProblem::label, (a, b) -> a, LinkedHashMap::new));
+
+        Duration durationDelta = (effectiveDuration != null && !effectiveDuration.isNegative() && !effectiveDuration.isZero())
+                ? effectiveDuration
+                : parseReltimeToDuration(contest.getDuration());
+        boolean hasValidDuration = durationDelta != null && !durationDelta.isNegative() && !durationDelta.isZero();
+
+        // 预过滤：剔除无效引用、赛前负时间、赛后 too-late（DOMjudge admin /submissions 会返回迟交，但 /judgements 永远不返回其判定）
+        // 以及隐藏队伍（裁判/测试队）的未判提交，避免它们污染 pending 计数导致正式滚榜被误杀。
+        record NormalizedSubmission(OjScoreboardBase.SubmissionRun run, String problemId, Duration relTime, int originalIndex) {
+        }
+        List<NormalizedSubmission> validSubs = new ArrayList<>(sortedSubs.size());
+        int preContestSkipped = 0;
+        int tooLateSkipped = 0;
+        int hiddenPendingSkipped = 0;
+
+        for (int i = 0; i < sortedSubs.size(); i++) {
+            OjScoreboardBase.SubmissionRun sub = sortedSubs.get(i);
+            String subIdForMsg = (sub.submissionId() == null || sub.submissionId().isBlank())
+                    ? String.valueOf(i) : sub.submissionId();
+
+            if (!validTeamIds.contains(sub.teamId())) {
+                result.getWarnings().add("Submission " + subIdForMsg + ": team_id '" + sub.teamId()
+                        + "' 不在队伍列表中，已跳过");
+                continue;
+            }
+
+            String problemId = sub.problemId();
+            if (!validProblemIds.contains(problemId)) {
+                if (problemIdToLabel.containsKey(problemId)) {
+                    problemId = problemIdToLabel.get(problemId);
+                } else {
+                    result.getWarnings().add("Submission " + subIdForMsg + ": problem_id '"
+                            + sub.problemId() + "' 不在题目列表中，已跳过");
+                    continue;
+                }
+            }
+
+            Duration relTime = parseReltimeToDuration(sub.contestTime());
+            if (relTime.isNegative()) {
+                preContestSkipped++;
+                continue;
+            }
+            if (hasValidDuration) {
+                int cmpEnd = relTime.compareTo(durationDelta);
+                if (cmpEnd > 0 || (cmpEnd == 0 && "pending".equals(sub.status()))) {
+                    tooLateSkipped++;
+                    continue;
+                }
+            }
+
+            OjScoreboardBase.ScoreboardTeam team = raw.teams().get(sub.teamId());
+            if ("pending".equals(sub.status()) && team != null && team.hidden()) {
+                hiddenPendingSkipped++;
+                continue;
+            }
+
+            validSubs.add(new NormalizedSubmission(sub, problemId, relTime, i));
+        }
+
+        if (tooLateSkipped > 0) {
+            result.getWarnings().add("已自动忽略 " + tooLateSkipped + " 条赛后迟交（too-late）提交");
+        }
+        if (preContestSkipped > 0) {
+            result.getWarnings().add("已自动忽略 " + preContestSkipped + " 条赛前测试提交");
+        }
+        if (hiddenPendingSkipped > 0) {
+            result.getWarnings().add("已忽略隐藏队伍（如裁判/测试队）的 " + hiddenPendingSkipped + " 条未判题提交");
+        }
+
+        // 校验：仅对赛内、可见参赛队的有效提交检查 pending
+        long pendingCount = validSubs.stream().filter(ns -> "pending".equals(ns.run().status())).count();
+        if (!testMode && !allowPending && pendingCount > 0) {
             throw new IllegalArgumentException(
-                    "正式模式下有 " + pendingCount + " 个未判题的提交，请等待所有提交判题完成或使用测试模式");
+                    "正式模式下有 " + pendingCount + " 个赛内有效提交尚未判题完成（若测评机已空闲，请检查 DOMjudge 是否开启了 verification_required）；"
+                            + "可等待判题完成后重试，或使用「忽略未判提交」应急拉取");
+        }
+        if (!testMode && allowPending && pendingCount > 0) {
+            result.getWarnings().add("应急模式：已忽略 " + pendingCount + " 条尚未判题的赛内提交，请待判题全部完成后重新拉取正式终榜");
         }
 
         // A 修复：算出冻结时刻。freeze 为空/≤0 → 无冻结期（freezeEnabled=false），全部提交照常判定。
         // 注意：不能用 freezeAtSec==0 当"无冻结期"的哨兵 —— contest time 为 0 的提交
         // （开场瞬间就提交）会与它混淆，导致该提交被误判为冻结内。必须用显式 boolean。
         Duration freezeDelta = parseReltimeToDuration(contest.getFreezeDuration());
-        Duration durationDelta = parseReltimeToDuration(contest.getDuration());
         boolean freezeEnabled = !freezeDelta.isZero() && !freezeDelta.isNegative();
         long freezeAtSec = 0L;
         if (freezeEnabled) {
@@ -712,9 +898,8 @@ public class EventFeedService {
         // 计数冻结期内提交（用于 UI 提示"可揭晓 N 步"）
         int hiddenCount = 0;
         if (freezeEnabled) {
-            for (OjScoreboardBase.SubmissionRun sub : sortedSubs) {
-                if (!"pending".equals(sub.status())
-                        && parseReltimeToDuration(sub.contestTime()).getSeconds() >= freezeAtSec) {
+            for (NormalizedSubmission ns : validSubs) {
+                if (!"pending".equals(ns.run().status()) && ns.relTime().getSeconds() >= freezeAtSec) {
                     hiddenCount++;
                 }
             }
@@ -722,53 +907,25 @@ public class EventFeedService {
         result.setHiddenForResolveCount(hiddenCount);
         result.setDiscardedUnjudgedCount((int) pendingCount);
 
-        // 建立有效 team_id 和 problem_id 集合用于引用完整性校验
-        Set<String> validTeamIds = raw.teams().keySet();
-        Set<String> validProblemIds = raw.problems().stream()
-                .map(OjScoreboardBase.ScoreboardProblem::label)
-                .collect(Collectors.toSet());
-        // 也接受 problem.id 作为有效引用（适配器可能返回 id 而非 label）
-        Map<String, String> problemIdToLabel = raw.problems().stream()
-                .collect(Collectors.toMap(OjScoreboardBase.ScoreboardProblem::id,
-                        OjScoreboardBase.ScoreboardProblem::label, (a, b) -> a, LinkedHashMap::new));
-
-        int idx = 0;
-        for (OjScoreboardBase.SubmissionRun sub : sortedSubs) {
-            int currentIdx = idx++;
-            String subIdForMsg = (sub.submissionId() == null || sub.submissionId().isBlank())
-                    ? String.valueOf(currentIdx) : sub.submissionId();
-
-            // 跳过引用不完整的 submission
-            if (!validTeamIds.contains(sub.teamId())) {
-                result.getWarnings().add("Submission " + subIdForMsg + ": team_id '" + sub.teamId()
-                        + "' 不在队伍列表中，已跳过");
+        for (NormalizedSubmission ns : validSubs) {
+            OjScoreboardBase.SubmissionRun sub = ns.run();
+            if (!testMode && allowPending && "pending".equals(sub.status())) {
+                // 应急模式下直接跳过未判题的赛内提交，避免下游滚榜/Resolver 读到无判定记录而报错
                 continue;
-            }
-
-            // 规范化 problem_id（如果是 id 则映射为 label）
-            String problemId = sub.problemId();
-            if (!validProblemIds.contains(problemId)) {
-                if (problemIdToLabel.containsKey(problemId)) {
-                    problemId = problemIdToLabel.get(problemId);
-                } else {
-                    result.getWarnings().add("Submission " + subIdForMsg + ": problem_id '"
-                            + sub.problemId() + "' 不在题目列表中，已跳过");
-                    continue;
-                }
             }
 
             // submission id
             String subId = (sub.submissionId() == null || sub.submissionId().isBlank())
-                    ? "sub-" + currentIdx : sub.submissionId();
+                    ? "sub-" + ns.originalIndex() : sub.submissionId();
             String contestTimeStr = normalizeReltime(sub.contestTime());
 
             // 计算绝对时间
-            String absTime = addTimeToDatetime(contest.getStartTime(), sub.contestTime());
+            String absTime = addTimeToDatetime(effectiveStartTime, sub.contestTime());
 
             Map<String, Object> subData = new LinkedHashMap<>();
             subData.put("id", subId);
             subData.put("team_id", sub.teamId());
-            subData.put("problem_id", problemId);
+            subData.put("problem_id", ns.problemId());
             subData.put("language_id", "unknown");
             subData.put("contest_time", contestTimeStr);
             if (absTime != null) {

@@ -210,9 +210,13 @@ export function getScoreboard(id: number): Promise<ScoreboardData> {
 }
 
 /** POST /api/contests/{id}/scoreboard/fetch */
-export function fetchScoreboard(id: number): Promise<{ source: 'draft'; scoreboard: ScoreboardData; warnings: string[] }> {
+export function fetchScoreboard(
+  id: number,
+  allowPending = false,
+): Promise<{ source: 'draft'; scoreboard: ScoreboardData; warnings: string[] }> {
+  const qs = allowPending ? '?allow_pending=true' : ''
   return request<{ source: 'draft'; scoreboard: ScoreboardData; warnings: string[] }>(
-    `/api/contests/${id}/scoreboard/fetch`,
+    `/api/contests/${id}/scoreboard/fetch${qs}`,
     { method: 'POST' },
   )
 }

@@ -25,6 +25,8 @@ const slots = ref<RollcallSlotMeta[]>([])
 const savingSlot = ref<number | null>(null)
 /** 等待二次确认的槽位：非 null 时，再点一次就是覆盖 */
 const pendingOverwrite = ref<number | null>(null)
+/** 因存在未判题的赛内提交而受阻的槽位与错误详情：提供现场一键「忽略未判提交应急存入」 */
+const pendingRetry = ref<{ slot: number; overwrite: boolean; message: string } | null>(null)
 const loading = ref(false)
 
 const SLOT_COUNT = 4
@@ -56,17 +58,18 @@ const hasFreeze = computed(() => {
   return !!f && f.trim() !== '' && !/^0+(:0+)*$/.test(f.trim())
 })
 
-async function save(slot: number) {
+async function save(slot: number, allowPending = false, forceOverwrite?: boolean) {
   savingSlot.value = slot
-  const overwrite = pendingOverwrite.value === slot
+  const overwrite = forceOverwrite ?? (pendingOverwrite.value === slot)
   try {
-    const r = await snapshotRollcall(props.contest.id, slot, overwrite)
+    const r = await snapshotRollcall(props.contest.id, slot, overwrite, allowPending)
     toast.success(
       `已存入槽位 ${slot}：${r.slot.team_count} 队 / ${r.slot.problem_count} 题，`
       + `${r.pending_count} 条待揭晓`,
     )
     if (r.warnings.length) toast.warning(r.warnings.join('；'))
     pendingOverwrite.value = null
+    pendingRetry.value = null
     await loadSlots(true)
   } catch (e) {
     const msg = e instanceof Error ? e.message : String(e)
@@ -74,8 +77,12 @@ async function save(slot: number) {
     // （部分内嵌浏览器禁用了 window.confirm，会静默返回 false）。
     if (msg.includes('占用')) {
       pendingOverwrite.value = slot
+      pendingRetry.value = null
       const owner = slots.value[slot - 1]?.contest_name ?? '其他比赛'
       toast.warning(`槽位 ${slot} 已被「${owner}」占用。再点一次即覆盖（原快照会丢失）。`)
+    } else if (!allowPending && (msg.includes('尚未判题') || msg.includes('未判题'))) {
+      pendingRetry.value = { slot, overwrite, message: msg }
+      toast.error(msg)
     } else {
       toast.error(msg)
     }
@@ -141,6 +148,22 @@ function label(n: number): string {
     <p v-if="pendingOverwrite !== null" class="text-xs font-medium text-destructive">
       ⚠ 再点一次「{{ label(pendingOverwrite) }}」即覆盖槽位 {{ pendingOverwrite }}，原快照不可恢复。
     </p>
+
+    <div
+      v-if="pendingRetry"
+      class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/50 bg-amber-500/10 px-3 py-2 text-xs text-amber-700 dark:text-amber-300"
+    >
+      <span>{{ pendingRetry.message }}</span>
+      <Button
+        variant="outline"
+        size="sm"
+        class="h-7 shrink-0 border-amber-500/60 text-xs"
+        :disabled="savingSlot !== null"
+        @click="save(pendingRetry.slot, true, pendingRetry.overwrite)"
+      >
+        忽略未判提交并存入槽位 {{ pendingRetry.slot }}（应急）
+      </Button>
+    </div>
 
     <p v-if="mine.length" class="text-xs text-success">
       本场已存入：
