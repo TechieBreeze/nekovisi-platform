@@ -1,6 +1,5 @@
 <script setup lang="ts">
-// 颁奖入口 /award（导航直链）：选择比赛 → 打开全屏颁奖页
-// 有榜单数据的比赛更靠前（finished 状态优先）。
+// 颁奖入口 /award（导航直链）：选择比赛 + 每批上台队数 → 打开「玉白鎏金」全屏颁奖页
 import { computed, onMounted, ref } from 'vue'
 import { ArrowRight, Trophy } from 'lucide-vue-next'
 import { useRouter } from 'vue-router'
@@ -15,6 +14,15 @@ const router = useRouter()
 const contests = ref<ContestListItem[]>([])
 const loading = ref(true)
 const error = ref('')
+const perRound = ref<number>(3)
+
+const BATCH_OPTIONS = [
+  { value: 1, label: '每次 1 队（单队特写）' },
+  { value: 3, label: '每批 3 队' },
+  { value: 4, label: '每批 4 队' },
+  { value: 6, label: '每批 6 队' },
+  { value: 0, label: '整档全部展示' },
+]
 
 async function load() {
   loading.value = true
@@ -32,15 +40,42 @@ onMounted(load)
 
 const sorted = computed(() =>
   [...contests.value].sort((a, b) => {
-    const rank = (s: string) => (s === 'finished' ? 0 : s === 'running' ? 1 : 2)
+    const rank = (s: string) => (s === 'archived' ? 0 : s === 'finished' ? 1 : s === 'running' ? 2 : 3)
     return rank(a.status) - rank(b.status)
   }),
 )
+
+function openAward(contestId: number) {
+  const query = perRound.value > 0 ? { perRound: String(perRound.value) } : undefined
+  void router.push({ path: `/award/${contestId}`, query })
+}
 </script>
 
 <template>
   <div class="space-y-6">
-    <PageHeader title="颁奖" desc="选择一场比赛，以全屏幻灯片展示获奖队伍（组 × 奖牌 × 轮次）" />
+    <PageHeader title="颁奖" desc="选择一场比赛并设置每批上台人数，以「玉白鎏金」礼堂全屏模式依次颁发铜、银、金奖" />
+
+    <!-- 每批上台人数快捷选择 -->
+    <div class="flex flex-wrap items-center gap-2 rounded-lg border bg-card px-4 py-3 text-sm">
+      <span class="font-medium text-muted-foreground">默认每批上台人数：</span>
+      <button
+        v-for="opt in BATCH_OPTIONS"
+        :key="opt.value"
+        type="button"
+        class="rounded-full border px-3 py-1 text-xs font-medium transition-colors"
+        :class="
+          perRound === opt.value
+            ? 'border-primary bg-primary text-primary-foreground'
+            : 'border-border bg-background text-foreground hover:bg-accent'
+        "
+        @click="perRound = opt.value"
+      >
+        {{ opt.label }}
+      </button>
+      <span class="ml-auto text-xs text-muted-foreground">
+        进入颁奖大屏后也可在底部悬浮栏随时切换每批人数
+      </span>
+    </div>
 
     <SkeletonList v-if="loading" :count="3" />
 
@@ -71,7 +106,7 @@ const sorted = computed(() =>
           variant="outline"
           size="sm"
           class="gap-1"
-          @click="router.push(`/award/${contest.id}`)"
+          @click="openAward(contest.id)"
         >
           打开颁奖
           <ArrowRight class="size-3.5" />
