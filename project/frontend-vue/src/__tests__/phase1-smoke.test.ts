@@ -162,6 +162,10 @@ describe('Phase 1 页面挂载冒烟', () => {
     expect(w.text()).toContain('共 2 个团队')
     expect(w.text()).toContain('team01')
     expect(w.text()).toContain('队伍一')
+    // 每行提供直接打开对应 DOMjudge 页面的外链按钮
+    const teamLinks = w.findAll('a').map((a) => a.attributes('href'))
+    expect(teamLinks).toContain('http://localhost:12345/jury/teams/11')
+    expect(teamLinks).toContain('http://localhost:12345/jury/teams')
     // 切换到比赛视图（限定在 SegmentedControl 的 tablist 内，避免命中 Select 触发器）
     const contestTab = w.findAll('[role="tab"]').find((b) => b.text().includes('比赛'))
     expect(contestTab).toBeTruthy()

@@ -36,6 +36,7 @@ export interface TestConnectionResult {
 /** OJ 代理只读实体（DOMjudge 原始字段，宽松类型） */
 export interface OjProxyContest {
   id: string | number
+  cid?: number | string
   name?: string
   formal_name?: string
   start_time?: string | null
@@ -46,6 +47,7 @@ export interface OjProxyContest {
 
 export interface OjProxyTeam {
   id: string | number
+  teamid?: number | string
   name?: string | null
   display_name?: string | null
   group_ids?: Array<string | number> | null
@@ -54,6 +56,7 @@ export interface OjProxyTeam {
 
 export interface OjProxyUser {
   id: string | number
+  userid?: number | string
   username?: string | null
   name?: string | null
   roles?: Array<{ roleid?: string } | string> | null
@@ -63,6 +66,7 @@ export interface OjProxyUser {
 
 export interface OjProxyCategory {
   id: string | number
+  categoryid?: number | string
   name?: string | null
   sortorder?: number | null
   color?: string | null
@@ -71,6 +75,7 @@ export interface OjProxyCategory {
 
 export interface OjProxyOrganization {
   id: string | number
+  affilid?: number | string
   name?: string | null
   formal_name?: string | null
   shortname?: string | null

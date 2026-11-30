@@ -491,7 +491,11 @@ public class AccountsController {
     }
 
     @GetMapping("/oj-proxy/{configId}/teams")
-    public Object proxyTeams(@PathVariable Long configId) {
+    public Object proxyTeams(@PathVariable Long configId,
+                             @RequestParam(value = "contest_id", required = false) String contestId) {
+        if (contestId != null && !contestId.isBlank()) {
+            return proxyGet(configId, "/api/contests/" + contestId + "/teams");
+        }
         return proxyGet(configId, "/api/teams");
     }
 

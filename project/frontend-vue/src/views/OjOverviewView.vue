@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { computed, h, onMounted, reactive, ref, watch } from 'vue'
 
-import { Building2, Layers, Radar, Shield, Trophy, Users } from 'lucide-vue-next'
+import { Building2, ExternalLink, Layers, Radar, Shield, Trophy, Users } from 'lucide-vue-next'
 
 import {
   ojProxyCategories,
@@ -58,6 +58,13 @@ const effectiveConfigId = computed(() => {
   if (selectedConfigId.value) return selectedConfigId.value
   return activeConfig.value ? String(activeConfig.value.id) : ''
 })
+const currentConfig = computed(() =>
+  configs.value.find((c) => String(c.id) === effectiveConfigId.value) ?? activeConfig.value,
+)
+const ojWebRoot = computed(() => {
+  const raw = currentConfig.value?.base_url ?? ''
+  return raw.replace(/\/+$/, '').replace(/\/api(?:\/v4)?$/i, '')
+})
 const configIdNum = computed(() => {
   const v = effectiveConfigId.value
   return v ? Number(v) : null
@@ -69,6 +76,49 @@ const effectiveContest = computed(() => {
   const first = contestsList.value[0]
   return first && first.id != null ? String(first.id) : ''
 })
+
+/** 比赛下拉在「团队 / 分组 / 机构」视图下生效；比赛/用户为 OJ 全局视图 */
+const contestScopedView = computed(
+  () => activeView.value === 'teams' || activeView.value === 'categories' || activeView.value === 'organizations',
+)
+
+function numericIdOf(primary: string | number | undefined, fallback: string | number | undefined): string | null {
+  if (primary != null && /^\d+$/.test(String(primary))) return String(primary)
+  if (fallback != null && /^\d+$/.test(String(fallback))) return String(fallback)
+  return null
+}
+
+function ojSectionPath(view: ViewKey): string {
+  switch (view) {
+    case 'contests':
+      return '/jury/contests'
+    case 'teams':
+      return '/jury/teams'
+    case 'users':
+      return '/jury/users'
+    case 'categories':
+      return '/jury/categories'
+    case 'organizations':
+      return '/jury/affiliations'
+  }
+}
+
+function ojSectionUrl(view: ViewKey): string {
+  if (!ojWebRoot.value) return ''
+  return `${ojWebRoot.value}${ojSectionPath(view)}`
+}
+
+function ojItemUrl(view: ViewKey, row: Record<string, unknown>): string {
+  if (!ojWebRoot.value) return ''
+  const base = `${ojWebRoot.value}${ojSectionPath(view)}`
+  let numId: string | null = null
+  if (view === 'contests') numId = numericIdOf(row.cid as string | number | undefined, row.id as string | number | undefined)
+  else if (view === 'teams') numId = numericIdOf(row.teamid as string | number | undefined, row.id as string | number | undefined)
+  else if (view === 'users') numId = numericIdOf(row.userid as string | number | undefined, row.id as string | number | undefined)
+  else if (view === 'categories') numId = numericIdOf(row.categoryid as string | number | undefined, row.id as string | number | undefined)
+  else numId = numericIdOf(row.affilid as string | number | undefined, row.id as string | number | undefined)
+  return numId ? `${base}/${numId}` : base
+}
 
 const viewOptions = [
   { key: 'contests' as ViewKey, label: '比赛', icon: Trophy },
@@ -100,7 +150,7 @@ async function fetchView(key: ViewKey, force = false) {
     if (key === 'contests') {
       data = await ojProxyContests(configId)
     } else if (key === 'teams') {
-      data = await ojProxyTeams(configId)
+      data = await ojProxyTeams(configId, selectedContest.value || undefined)
     } else if (key === 'users') {
       data = await ojProxyUsers(configId)
     } else if (key === 'categories') {
@@ -138,9 +188,18 @@ watch(configIdNum, async (id) => {
   await fetchView(activeView.value, true)
 }, { immediate: true })
 
-// 切换比赛 → 重载依赖比赛的视图（分组/机构）
+// 切换比赛 → 清空依赖比赛的视图缓存并重载当前视图（团队 / 分组 / 机构）
+watch(selectedContest, () => {
+  views.teams.data = []
+  views.categories.data = []
+  views.organizations.data = []
+  if (activeView.value === 'teams' || activeView.value === 'categories' || activeView.value === 'organizations') {
+    fetchView(activeView.value, true)
+  }
+})
+
 watch(effectiveContest, () => {
-  if (activeView.value === 'categories' || activeView.value === 'organizations') {
+  if (!selectedContest.value && (activeView.value === 'categories' || activeView.value === 'organizations')) {
     fetchView(activeView.value, true)
   }
 })
@@ -240,26 +299,66 @@ const organizationsColumns = computed<DataColumn<OjProxyOrganization>[]>(() => [
   { key: 'country', header: '国家', cell: (o) => o.country || '—' },
 ])
 
-const activeColumns = computed<DataColumn<Record<string, unknown>>[]>(() => {
-  switch (activeView.value) {
-    case 'contests':
-      return contestsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
-    case 'users':
-      return usersColumns.value as unknown as DataColumn<Record<string, unknown>>[]
-    case 'categories':
-      return categoriesColumns.value as unknown as DataColumn<Record<string, unknown>>[]
-    case 'organizations':
-      return organizationsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
-    default:
-      return teamsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+function openInOjColumn<T extends Record<string, unknown>>(view: ViewKey): DataColumn<T> {
+  return {
+    key: '_oj_open',
+    header: '操作',
+    align: 'right',
+    width: '96px',
+    className: 'whitespace-nowrap',
+    cell: (row) => {
+      const href = ojItemUrl(view, row)
+      if (!href) return '—'
+      return h(
+        'a',
+        {
+          href,
+          target: '_blank',
+          rel: 'noopener noreferrer',
+          class:
+            'inline-flex h-7 items-center gap-1 rounded-md border border-border bg-background px-2 text-xs font-medium text-foreground transition-colors hover:bg-accent hover:text-accent-foreground',
+          title: `在 DOMjudge 中打开：${href}`,
+        },
+        [h(ExternalLink, { class: 'size-3' }), '打开 OJ'],
+      )
+    },
   }
+}
+
+const activeColumns = computed<DataColumn<Record<string, unknown>>[]>(() => {
+  const cols = (() => {
+    switch (activeView.value) {
+      case 'contests':
+        return contestsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+      case 'users':
+        return usersColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+      case 'categories':
+        return categoriesColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+      case 'organizations':
+        return organizationsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+      default:
+        return teamsColumns.value as unknown as DataColumn<Record<string, unknown>>[]
+    }
+  })()
+  return ojWebRoot.value ? [...cols, openInOjColumn(activeView.value)] : cols
 })
 
 const activeData = computed(() => views[activeView.value].data as Record<string, unknown>[])
 </script>
 
 <template>
-  <PageHeader title="OJ 概览" desc="查看 DOMjudge 上的比赛、团队、用户、分组和机构数据（只读）">
+  <PageHeader title="OJ 概览" desc="查看 DOMjudge 上的比赛、团队、用户、分组和机构数据，并支持一键跳转对应 OJ 管理页">
+    <template v-if="ojWebRoot" #actions>
+      <a
+        :href="ojSectionUrl(activeView)"
+        target="_blank"
+        rel="noopener noreferrer"
+        class="inline-flex h-9 items-center gap-1.5 rounded-md border border-input bg-background px-3 text-sm font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground"
+      >
+        <ExternalLink class="size-3.5" />
+        打开 OJ 后台
+      </a>
+    </template>
   </PageHeader>
 
   <!-- 无实例：引导去 OJ 设置激活 -->
@@ -293,14 +392,21 @@ const activeData = computed(() => views[activeView.value].data as Record<string,
         @update:model-value="selectedConfigId = $event"
       />
 
-      <template v-if="configIdNum != null && contestsList.length > 0">
+      <template v-if="configIdNum != null && contestsList.length > 0 && contestScopedView">
         <span class="text-sm text-muted-foreground">/</span>
         <Select
-          class="w-52"
-          :model-value="selectedContest"
-          :placeholder="'选择比赛...'"
-          :options="contestsList.map((c) => ({ value: String(c.id), label: c.name || c.formal_name || String(c.id) }))"
-          @update:model-value="selectedContest = $event"
+          class="w-56"
+          :model-value="activeView === 'teams' ? (selectedContest || '__all__') : effectiveContest"
+          :placeholder="activeView === 'teams' ? '全部比赛（全局团队）' : '选择比赛...'"
+          :options="
+            activeView === 'teams'
+              ? [
+                  { value: '__all__', label: '全部比赛（全局团队）' },
+                  ...contestsList.map((c) => ({ value: String(c.id), label: c.name || c.formal_name || String(c.id) })),
+                ]
+              : contestsList.map((c) => ({ value: String(c.id), label: c.name || c.formal_name || String(c.id) }))
+          "
+          @update:model-value="selectedContest = $event === '__all__' ? '' : $event"
         />
       </template>
 

@@ -65,8 +65,9 @@ export function ojProxyContests(configId: number): Promise<OjProxyContest[]> {
   })
 }
 
-export function ojProxyTeams(configId: number): Promise<OjProxyTeam[]> {
-  return request<OjProxyTeam[]>(`/api/oj-proxy/${configId}/teams`, { skipAuthRedirect: true })
+export function ojProxyTeams(configId: number, contestId?: string): Promise<OjProxyTeam[]> {
+  const qs = contestId ? `?contest_id=${encodeURIComponent(contestId)}` : ''
+  return request<OjProxyTeam[]>(`/api/oj-proxy/${configId}/teams${qs}`, { skipAuthRedirect: true })
 }
 
 export function ojProxyUsers(configId: number): Promise<OjProxyUser[]> {
