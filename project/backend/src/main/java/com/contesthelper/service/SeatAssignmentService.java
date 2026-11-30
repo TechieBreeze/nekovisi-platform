@@ -159,7 +159,7 @@ public class SeatAssignmentService {
         }
 
         if (!List.of("preparing", "running").contains(contest.getStatus())) throw com.contesthelper.exception.ApiException.conflict("当前比赛状态不允许排位");
-        if (!List.of("random", "sequential").contains(mode)) throw com.contesthelper.exception.ApiException.badRequest("无效分配方式");
+        if (!List.of("random", "sequential", "row_spaced", "grid_spaced").contains(mode)) throw com.contesthelper.exception.ApiException.badRequest("无效分配方式");
 
         // force_reassign 只在 preparing 状态允许
         if (forceReassign) {
@@ -203,6 +203,10 @@ public class SeatAssignmentService {
         int assignedCount = 0;
         List<SeatAssignment> planned = new ArrayList<>();
         Set<Long> reserved = new HashSet<>();
+        Set<Long> dbOccupiedSeatIds = forceReassign
+                ? Set.of()
+                : new HashSet<>(seatAssignments.findSeatIdsByContestId(contestId));
+        boolean isSpacedMode = "row_spaced".equals(mode) || "grid_spaced".equals(mode);
 
         for (Map.Entry<String, List<Registration>> groupEntry : groups.entrySet()) {
             String groupName = groupEntry.getKey();
@@ -265,13 +269,18 @@ public class SeatAssignmentService {
             Map<Long, Integer> roomCapacities = new LinkedHashMap<>();
             Map<Long, List<Seat>> roomAvailableSeats = new HashMap<>();
             for (Long roomId : roomIds) {
-                List<Seat> available = forceReassign
-                        ? seats.findByRoomIdOrderBySortOrder(roomId).stream()
-                                .filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0)
-                                .sorted(Comparator.comparing(Seat::getSeatNo).thenComparing(Seat::getId))
-                                .toList()
-                        : getAvailableSeats(contestId, roomId);
-                available = available.stream().filter(s -> !reserved.contains(s.getId())).toList();
+                List<Seat> allRoomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
+                List<Seat> available = allRoomSeats.stream()
+                        .filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0)
+                        .filter(s -> !dbOccupiedSeatIds.contains(s.getId()) && !reserved.contains(s.getId()))
+                        .sorted(Comparator.comparing(Seat::getSeatNo).thenComparing(Seat::getId))
+                        .toList();
+                if (isSpacedMode) {
+                    List<Seat> occupiedInRoom = allRoomSeats.stream()
+                            .filter(s -> dbOccupiedSeatIds.contains(s.getId()) || reserved.contains(s.getId()))
+                            .toList();
+                    available = selectSpacedSeats(available, occupiedInRoom, mode);
+                }
                 roomCapacities.put(roomId, available.size());
                 roomAvailableSeats.put(roomId, available);
             }
@@ -284,7 +293,13 @@ public class SeatAssignmentService {
 
             if (totalAvailable < need) {
                 int shortage = need - totalAvailable;
-                errors.add(String.format("座位不足：「%s」组还需 %d 个座位。请为该组别追加机房后重试。", groupName, shortage));
+                if ("row_spaced".equals(mode)) {
+                    errors.add(String.format("座位不足（同排间隔模式）：「%s」组还需 %d 个可用间隔座位。请追加机房或改用其他分配方式。", groupName, shortage));
+                } else if ("grid_spaced".equals(mode)) {
+                    errors.add(String.format("座位不足（前后左右间隔模式）：「%s」组还需 %d 个可用间隔座位。请追加机房或改用其他分配方式。", groupName, shortage));
+                } else {
+                    errors.add(String.format("座位不足：「%s」组还需 %d 个座位。请为该组别追加机房后重试。", groupName, shortage));
+                }
                 // 分配能分配的部分
                 need = totalAvailable;
                 if (need == 0) {
@@ -295,9 +310,9 @@ public class SeatAssignmentService {
             // Hamilton 加权分配
             Map<Long, Integer> allocation = weightedDistribute(need, roomCapacities);
 
-            // 选手顺序
+            // 选手顺序（随机与间隔防作弊模式均打乱选手顺序）
             List<Registration> toAssign = new ArrayList<>(registrations.subList(0, need));
-            if ("random".equals(mode)) {
+            if ("random".equals(mode) || isSpacedMode) {
                 Collections.shuffle(toAssign);
             }
 
@@ -310,10 +325,10 @@ public class SeatAssignmentService {
                 List<Seat> availableSeats = roomAvailableSeats.get(allocEntry.getKey());
                 // 选座方式
                 List<Seat> selectedSeats;
-                if ("sequential".equals(mode)) {
-                    selectedSeats = availableSeats.subList(0, Math.min(count, availableSeats.size()));
-                } else {
+                if ("random".equals(mode)) {
                     selectedSeats = randomSample(availableSeats, Math.min(count, availableSeats.size()));
+                } else {
+                    selectedSeats = availableSeats.subList(0, Math.min(count, availableSeats.size()));
                 }
 
                 for (Seat seat : selectedSeats) {
@@ -337,6 +352,13 @@ public class SeatAssignmentService {
 
         // A failed full plan must leave the old seating untouched.
         if (forceReassign && !errors.isEmpty()) return result(0, errors);
+        // 记录重排前每位选手的实际 seat_id，用于判断哪些已推送账号换了物理座位
+        Map<Long, Long> prevRegSeatId = new HashMap<>();
+        for (SeatAssignment oldSa : seatAssignments.findByContestId(contestId)) {
+            if (oldSa.getRegistrationId() != null) {
+                prevRegSeatId.put(oldSa.getRegistrationId(), oldSa.getSeatId());
+            }
+        }
         if (forceReassign) {
             contestAccounts.clearSeatAssignmentIds(contestId);
             seatAssignments.deleteByContestId(contestId);
@@ -346,27 +368,246 @@ public class SeatAssignmentService {
 
         // 重新关联已有账号的 seat_assignment_id（通过 registration_id 匹配）
         // Relink every push status; pushed/failed accounts retain the same credentials.
+        // 若已推送账号的物理座位发生变化（首次落座或换座），自动标记为 pending 以便原地同步 DOMjudge location。
         List<ContestAccount> existingAccounts =
                 contestAccounts.findByContestId(contestId);
         if (!existingAccounts.isEmpty()) {
             Set<Long> regIds = existingAccounts.stream()
                 .map(ContestAccount::getRegistrationId)
+                .filter(Objects::nonNull)
                 .collect(Collectors.toSet());
-            // 只查需要的 registration_ids
-            Map<Long, Long> regToAssignment = new HashMap<>();
-            for (SeatAssignment a : seatAssignments.findByContestIdAndRegistrationIdIn(contestId, regIds)) {
-                regToAssignment.put(a.getRegistrationId(), a.getId());
+            Map<Long, SeatAssignment> regToAssignment = new HashMap<>();
+            if (!regIds.isEmpty()) {
+                for (SeatAssignment a : seatAssignments.findByContestIdAndRegistrationIdIn(contestId, regIds)) {
+                    regToAssignment.put(a.getRegistrationId(), a);
+                }
             }
             for (ContestAccount acc : existingAccounts) {
-                Long newSaId = regToAssignment.get(acc.getRegistrationId());
-                if (newSaId != null) {
-                    acc.setSeatAssignmentId(newSaId);
+                SeatAssignment newSa = regToAssignment.get(acc.getRegistrationId());
+                if (newSa != null) {
+                    acc.setSeatAssignmentId(newSa.getId());
+                    Long prevSeatId = prevRegSeatId.get(acc.getRegistrationId());
+                    if ("pushed".equals(acc.getPushStatus()) && !Objects.equals(prevSeatId, newSa.getSeatId())) {
+                        acc.setPushStatus("pending");
+                    }
                     contestAccounts.save(acc);
                 }
             }
         }
 
         return result(assignedCount, errors);
+    }
+
+    /**
+     * 在不规则/分段 2D 机房上按间隔规则选出最大可用座位集（已考虑既有占用座位与跨组保留座位）。
+     *
+     * <ul>
+     *   <li>{@code row_spaced}: 同排左右不相邻（y 相同且 |x1-x2|==1 禁止），前后不限；按连续横段取 0,2,4... 为精确最大独立集。</li>
+     *   <li>{@code grid_spaced}: 前后左右均不相邻（|x1-x2|+|y1-y2|==1 禁止）；网格图天然二分，
+     *       对每个 4-连通分量求二分图最大匹配（König 定理）得出精确最大独立集；当单色棋盘已达最优时优先返回规整棋盘。</li>
+     * </ul>
+     */
+    public static List<Seat> selectSpacedSeats(List<Seat> available, Collection<Seat> occupiedSeats, String mode) {
+        if (available == null || available.isEmpty()) {
+            return List.of();
+        }
+        Set<Long> blockedCoords = new HashSet<>();
+        if (occupiedSeats != null) {
+            for (Seat occ : occupiedSeats) {
+                if (occ.getX() == null || occ.getY() == null) continue;
+                int ox = occ.getX(), oy = occ.getY();
+                blockedCoords.add(coordKey(ox, oy));
+                blockedCoords.add(coordKey(ox - 1, oy));
+                blockedCoords.add(coordKey(ox + 1, oy));
+                if ("grid_spaced".equals(mode)) {
+                    blockedCoords.add(coordKey(ox, oy - 1));
+                    blockedCoords.add(coordKey(ox, oy + 1));
+                }
+            }
+        }
+        List<Seat> candidates = new ArrayList<>();
+        for (Seat s : available) {
+            if (s.getX() == null || s.getY() == null) continue;
+            if (!blockedCoords.contains(coordKey(s.getX(), s.getY()))) {
+                candidates.add(s);
+            }
+        }
+        if (candidates.isEmpty()) {
+            return List.of();
+        }
+
+        List<Seat> chosen;
+        if ("row_spaced".equals(mode)) {
+            chosen = selectRowSpaced(candidates);
+        } else if ("grid_spaced".equals(mode)) {
+            chosen = selectGridSpaced(candidates);
+        } else {
+            chosen = candidates;
+        }
+        chosen.sort(Comparator.comparing(Seat::getSeatNo, Comparator.nullsLast(Integer::compareTo))
+                .thenComparing(Seat::getId, Comparator.nullsLast(Long::compareTo)));
+        return chosen;
+    }
+
+    private static List<Seat> selectRowSpaced(List<Seat> candidates) {
+        Map<Integer, List<Seat>> byRow = new TreeMap<>();
+        for (Seat s : candidates) {
+            byRow.computeIfAbsent(s.getY(), k -> new ArrayList<>()).add(s);
+        }
+        List<Seat> out = new ArrayList<>();
+        for (List<Seat> row : byRow.values()) {
+            row.sort(Comparator.comparingInt(Seat::getX));
+            Integer lastPickedX = null;
+            for (Seat s : row) {
+                if (lastPickedX == null || s.getX() - lastPickedX > 1) {
+                    out.add(s);
+                    lastPickedX = s.getX();
+                }
+            }
+        }
+        return out;
+    }
+
+    private static List<Seat> selectGridSpaced(List<Seat> candidates) {
+        int n = candidates.size();
+        Map<Long, Integer> coordToIdx = new HashMap<>(n * 2);
+        for (int i = 0; i < n; i++) {
+            Seat s = candidates.get(i);
+            coordToIdx.put(coordKey(s.getX(), s.getY()), i);
+        }
+
+        boolean[] visited = new boolean[n];
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        List<Seat> out = new ArrayList<>();
+
+        for (int i = 0; i < n; i++) {
+            if (visited[i]) continue;
+            List<Integer> comp = new ArrayList<>();
+            ArrayDeque<Integer> q = new ArrayDeque<>();
+            q.add(i);
+            visited[i] = true;
+            while (!q.isEmpty()) {
+                int u = q.poll();
+                comp.add(u);
+                Seat su = candidates.get(u);
+                for (int[] d : dirs) {
+                    Integer nb = coordToIdx.get(coordKey(su.getX() + d[0], su.getY() + d[1]));
+                    if (nb != null && !visited[nb]) {
+                        visited[nb] = true;
+                        q.add(nb);
+                    }
+                }
+            }
+            out.addAll(solveBipartiteComponentMis(candidates, comp, coordToIdx));
+        }
+        return out;
+    }
+
+    /** 二分图连通分量精确最大独立集（Kuhn 最大匹配 + König 交替路构造）。 */
+    private static List<Seat> solveBipartiteComponentMis(List<Seat> candidates,
+                                                         List<Integer> comp,
+                                                         Map<Long, Integer> coordToIdx) {
+        List<Integer> even = new ArrayList<>();
+        List<Integer> odd = new ArrayList<>();
+        Map<Integer, Integer> globalToOdd = new HashMap<>();
+        for (int idx : comp) {
+            Seat s = candidates.get(idx);
+            if (((s.getX() + s.getY()) & 1) == 0) {
+                even.add(idx);
+            } else {
+                globalToOdd.put(idx, odd.size());
+                odd.add(idx);
+            }
+        }
+        int leftSize = even.size();
+        int rightSize = odd.size();
+        if (leftSize == 0) return odd.stream().map(candidates::get).toList();
+        if (rightSize == 0) return even.stream().map(candidates::get).toList();
+
+        List<List<Integer>> adj = new ArrayList<>(leftSize);
+        int[][] dirs = {{1, 0}, {-1, 0}, {0, 1}, {0, -1}};
+        for (int u = 0; u < leftSize; u++) {
+            Seat su = candidates.get(even.get(u));
+            List<Integer> neighbors = new ArrayList<>(4);
+            for (int[] d : dirs) {
+                Integer nbGlobal = coordToIdx.get(coordKey(su.getX() + d[0], su.getY() + d[1]));
+                if (nbGlobal != null) {
+                    Integer v = globalToOdd.get(nbGlobal);
+                    if (v != null) neighbors.add(v);
+                }
+            }
+            adj.add(neighbors);
+        }
+
+        int[] matchLeft = new int[leftSize];
+        int[] matchRight = new int[rightSize];
+        Arrays.fill(matchLeft, -1);
+        Arrays.fill(matchRight, -1);
+        int matching = 0;
+        for (int u = 0; u < leftSize; u++) {
+            boolean[] seenRight = new boolean[rightSize];
+            if (kuhnDfs(u, adj, seenRight, matchLeft, matchRight)) {
+                matching++;
+            }
+        }
+
+        int misSize = comp.size() - matching;
+        // 若规整单色棋盘已达精确最大独立集，优先返回规整棋盘
+        if (Math.max(leftSize, rightSize) == misSize) {
+            List<Integer> side = leftSize >= rightSize ? even : odd;
+            return side.stream().map(candidates::get).toList();
+        }
+
+        // König 定理：从未匹配左点出发走交替路（未匹配边 左→右，匹配边 右→左）
+        boolean[] visLeft = new boolean[leftSize];
+        boolean[] visRight = new boolean[rightSize];
+        ArrayDeque<Integer> q = new ArrayDeque<>();
+        for (int u = 0; u < leftSize; u++) {
+            if (matchLeft[u] == -1) {
+                visLeft[u] = true;
+                q.add(u);
+            }
+        }
+        while (!q.isEmpty()) {
+            int u = q.poll();
+            for (int v : adj.get(u)) {
+                if (!visRight[v] && matchLeft[u] != v) {
+                    visRight[v] = true;
+                    int nextU = matchRight[v];
+                    if (nextU != -1 && !visLeft[nextU]) {
+                        visLeft[nextU] = true;
+                        q.add(nextU);
+                    }
+                }
+            }
+        }
+
+        List<Seat> mis = new ArrayList<>(misSize);
+        for (int u = 0; u < leftSize; u++) {
+            if (visLeft[u]) mis.add(candidates.get(even.get(u)));
+        }
+        for (int v = 0; v < rightSize; v++) {
+            if (!visRight[v]) mis.add(candidates.get(odd.get(v)));
+        }
+        return mis;
+    }
+
+    private static boolean kuhnDfs(int u, List<List<Integer>> adj, boolean[] seenRight,
+                                   int[] matchLeft, int[] matchRight) {
+        for (int v : adj.get(u)) {
+            if (seenRight[v]) continue;
+            seenRight[v] = true;
+            if (matchRight[v] == -1 || kuhnDfs(matchRight[v], adj, seenRight, matchLeft, matchRight)) {
+                matchLeft[u] = v;
+                matchRight[v] = u;
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static long coordKey(int x, int y) {
+        return (((long) x) << 32) ^ (y & 0xffffffffL);
     }
 
     /** 无放回随机取样（对应 random.sample） */

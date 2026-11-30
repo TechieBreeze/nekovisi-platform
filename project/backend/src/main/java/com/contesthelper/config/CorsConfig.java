@@ -19,9 +19,9 @@ public class CorsConfig implements WebMvcConfigurer {
     @Override
     public void addCorsMappings(CorsRegistry registry) {
         if (props.isDev()) {
-            // dev 模式：硬编码 Vite 默认端口
+            // dev 模式：允许 Vite 默认端口的 localhost 与 127.0.0.1
             registry.addMapping("/**")
-                    .allowedOrigins("http://localhost:5173")
+                    .allowedOrigins("http://localhost:5173", "http://127.0.0.1:5173")
                     .allowedMethods("*")
                     .allowedHeaders("*")
                     .allowCredentials(true);

@@ -165,8 +165,10 @@ async function handleAssign(force = false) {
           :options="[
             { value: 'random', label: '随机分配' },
             { value: 'sequential', label: '顺序分配' },
+            { value: 'row_spaced', label: '同排间隔（左右不相邻）' },
+            { value: 'grid_spaced', label: '棋盘间隔（前后左右不相邻）' },
           ]"
-          class="w-32"
+          class="w-56"
         />
         <Button
           :disabled="assigning || allRoomsAssignable === false"

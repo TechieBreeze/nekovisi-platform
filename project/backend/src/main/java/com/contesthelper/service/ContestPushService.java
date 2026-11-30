@@ -6,6 +6,9 @@ import com.contesthelper.model.ContestOjEntity;
 import com.contesthelper.model.OjConfig;
 import com.contesthelper.model.Registration;
 import com.contesthelper.model.RegistrationForm;
+import com.contesthelper.model.Room;
+import com.contesthelper.model.Seat;
+import com.contesthelper.model.SeatAssignment;
 import com.contesthelper.repository.ContestAccountRepository;
 import com.contesthelper.repository.ContestOjEntityRepository;
 import com.contesthelper.repository.ContestRepository;
@@ -13,7 +16,11 @@ import com.contesthelper.repository.GroupRoomMappingRepository;
 import com.contesthelper.repository.OjConfigRepository;
 import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.repository.RegistrationRepository;
+import com.contesthelper.repository.RoomRepository;
+import com.contesthelper.repository.SeatAssignmentRepository;
+import com.contesthelper.repository.SeatRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
@@ -54,6 +61,9 @@ public class ContestPushService {
     private final GroupRoomMappingRepository groupRoomMappingRepository;
     private final DomjudgeClient domjudgeClient;
     private final DomjudgeWebClientFactory webClientFactory;
+    private final SeatAssignmentRepository seatAssignmentRepository;
+    private final SeatRepository seatRepository;
+    private final RoomRepository roomRepository;
     private final ObjectMapper mapper = new ObjectMapper();
     private final Object trackingLock = new Object();
 
@@ -66,6 +76,24 @@ public class ContestPushService {
                               GroupRoomMappingRepository groupRoomMappingRepository,
                               DomjudgeClient domjudgeClient,
                               DomjudgeWebClientFactory webClientFactory) {
+        this(contestRepository, ojConfigRepository, registrationFormRepository, registrationRepository,
+                contestAccountRepository, contestOjEntityRepository, groupRoomMappingRepository,
+                domjudgeClient, webClientFactory, null, null, null);
+    }
+
+    @Autowired
+    public ContestPushService(ContestRepository contestRepository,
+                              OjConfigRepository ojConfigRepository,
+                              RegistrationFormRepository registrationFormRepository,
+                              RegistrationRepository registrationRepository,
+                              ContestAccountRepository contestAccountRepository,
+                              ContestOjEntityRepository contestOjEntityRepository,
+                              GroupRoomMappingRepository groupRoomMappingRepository,
+                              DomjudgeClient domjudgeClient,
+                              DomjudgeWebClientFactory webClientFactory,
+                              SeatAssignmentRepository seatAssignmentRepository,
+                              SeatRepository seatRepository,
+                              RoomRepository roomRepository) {
         this.contestRepository = contestRepository;
         this.ojConfigRepository = ojConfigRepository;
         this.registrationFormRepository = registrationFormRepository;
@@ -75,6 +103,18 @@ public class ContestPushService {
         this.groupRoomMappingRepository = groupRoomMappingRepository;
         this.domjudgeClient = domjudgeClient;
         this.webClientFactory = webClientFactory;
+        this.seatAssignmentRepository = seatAssignmentRepository;
+        this.seatRepository = seatRepository;
+        this.roomRepository = roomRepository;
+    }
+
+    /** 构造 DOMjudge team location 描述（机房名 + #座位号）。 */
+    public static String formatTeamLocation(String roomName, Integer seatNo, String fallbackLabel) {
+        if (roomName == null || roomName.isBlank()) {
+            return "";
+        }
+        String seatStr = seatNo != null ? String.valueOf(seatNo) : (fallbackLabel == null ? "" : fallbackLabel.trim());
+        return seatStr.isEmpty() ? roomName.trim() : roomName.trim() + " #" + seatStr;
     }
 
     /** 进度回调：(success, failed, total, errors) — 对应 Python 的 progress_cb */
@@ -269,6 +309,45 @@ public class ContestPushService {
             }
         }
 
+        // 批量加载已分配座位信息，用于写入 DOMjudge team location[description]
+        Map<Long, String> saLocationMap = new HashMap<>();
+        if (seatAssignmentRepository != null && seatRepository != null && roomRepository != null) {
+            Set<Long> saIds = new HashSet<>();
+            for (ContestAccount account : accounts) {
+                if (account.getSeatAssignmentId() != null) {
+                    saIds.add(account.getSeatAssignmentId());
+                }
+            }
+            if (!saIds.isEmpty()) {
+                List<SeatAssignment> sas = seatAssignmentRepository.findAllById(saIds);
+                Set<Long> seatIds = new HashSet<>();
+                for (SeatAssignment sa : sas) {
+                    if (sa.getSeatId() != null) seatIds.add(sa.getSeatId());
+                }
+                Map<Long, Seat> seatMap = new HashMap<>();
+                Set<Long> roomIds = new HashSet<>();
+                if (!seatIds.isEmpty()) {
+                    for (Seat s : seatRepository.findAllById(seatIds)) {
+                        seatMap.put(s.getId(), s);
+                        if (s.getRoomId() != null) roomIds.add(s.getRoomId());
+                    }
+                }
+                Map<Long, Room> roomMap = new HashMap<>();
+                if (!roomIds.isEmpty()) {
+                    for (Room r : roomRepository.findAllById(roomIds)) {
+                        roomMap.put(r.getId(), r);
+                    }
+                }
+                for (SeatAssignment sa : sas) {
+                    Seat s = sa.getSeatId() == null ? null : seatMap.get(sa.getSeatId());
+                    Room r = s == null ? null : roomMap.get(s.getRoomId());
+                    if (s != null && r != null) {
+                        saLocationMap.put(sa.getId(), formatTeamLocation(r.getName(), s.getSeatNo(), s.getLabel()));
+                    }
+                }
+            }
+        }
+
         for (ContestAccount account : accounts) {
             String orgId = "";
             String groupId = contest.getPrefix() + "__default__";
@@ -296,6 +375,9 @@ public class ContestPushService {
             team.put("name", name);
             team.put("org_id", orgId);
             team.put("group_id", groupId);
+            String location = account.getSeatAssignmentId() == null ? ""
+                    : saLocationMap.getOrDefault(account.getSeatAssignmentId(), "");
+            team.put("location", location);
             teams.put(account.getUsername(), team);
         }
         return teams;
@@ -829,6 +911,7 @@ public class ContestPushService {
             task.put("name", expected.get("name"));
             task.put("org_id", actualOrgId);
             task.put("group_id", actualGid);
+            task.put("location", expected.getOrDefault("location", ""));
             task.put("password", account.getPassword());
             pushTasks.add(task);
         }
@@ -978,6 +1061,7 @@ public class ContestPushService {
             String name = String.valueOf(task.get("name"));
             String orgId = java.util.Objects.toString(task.get("org_id"), "");
             String groupId = java.util.Objects.toString(task.get("group_id"), "");
+            String localLocation = java.util.Objects.toString(task.get("location"), "").trim();
             Map<String, String> teamData = new LinkedHashMap<>();
             teamData.put("id", teamId);teamData.put("name", name);teamData.put("display_name", name);
             if (remoteTeamId != null) {
@@ -987,9 +1071,13 @@ public class ContestPushService {
                 for (String field : List.of("label", "icpc_id", "public_description")) {
                     if (original.get(field) != null) teamData.put(field, String.valueOf(original.get(field)));
                 }
-                if (original.get("location") instanceof Map<?, ?> location && location.get("description") != null) {
+                if (localLocation.isEmpty() && original.get("location") instanceof Map<?, ?> location
+                        && location.get("description") != null) {
                     teamData.put("location[description]", String.valueOf(location.get("description")));
                 }
+            }
+            if (!localLocation.isEmpty()) {
+                teamData.put("location[description]", localLocation);
             }
             teamData.put("organization_id", orgId);
             if (!groupId.isEmpty()) teamData.put("group_ids[]", groupId);

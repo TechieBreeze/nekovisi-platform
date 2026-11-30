@@ -6,13 +6,20 @@ import com.contesthelper.model.ContestOjEntity;
 import com.contesthelper.model.OjConfig;
 import com.contesthelper.model.Registration;
 import com.contesthelper.model.RegistrationForm;
+import com.contesthelper.model.Room;
+import com.contesthelper.model.Seat;
+import com.contesthelper.model.SeatAssignment;
 import com.contesthelper.repository.ContestAccountRepository;
 import com.contesthelper.repository.ContestOjEntityRepository;
 import com.contesthelper.repository.ContestRepository;
 import com.contesthelper.repository.OjConfigRepository;
 import com.contesthelper.repository.RegistrationFormRepository;
 import com.contesthelper.repository.RegistrationRepository;
+import com.contesthelper.repository.RoomRepository;
+import com.contesthelper.repository.SeatAssignmentRepository;
+import com.contesthelper.repository.SeatRepository;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.stereotype.Service;
 
 import java.net.http.HttpResponse;
@@ -50,6 +57,9 @@ public class PushVerifyService {
     private final ContestPushService contestPushService;
     private final DomjudgeClient domjudgeClient;
     private final DomjudgeWebClientFactory webClientFactory;
+    private final SeatAssignmentRepository seatAssignmentRepository;
+    private final SeatRepository seatRepository;
+    private final RoomRepository roomRepository;
     private final ObjectMapper mapper = new ObjectMapper();
 
     public PushVerifyService(ContestRepository contestRepository,
@@ -61,6 +71,24 @@ public class PushVerifyService {
                              ContestPushService contestPushService,
                              DomjudgeClient domjudgeClient,
                              DomjudgeWebClientFactory webClientFactory) {
+        this(contestRepository, ojConfigRepository, registrationFormRepository, registrationRepository,
+                contestAccountRepository, contestOjEntityRepository, contestPushService,
+                domjudgeClient, webClientFactory, null, null, null);
+    }
+
+    @Autowired
+    public PushVerifyService(ContestRepository contestRepository,
+                             OjConfigRepository ojConfigRepository,
+                             RegistrationFormRepository registrationFormRepository,
+                             RegistrationRepository registrationRepository,
+                             ContestAccountRepository contestAccountRepository,
+                             ContestOjEntityRepository contestOjEntityRepository,
+                             ContestPushService contestPushService,
+                             DomjudgeClient domjudgeClient,
+                             DomjudgeWebClientFactory webClientFactory,
+                             SeatAssignmentRepository seatAssignmentRepository,
+                             SeatRepository seatRepository,
+                             RoomRepository roomRepository) {
         this.contestRepository = contestRepository;
         this.ojConfigRepository = ojConfigRepository;
         this.registrationFormRepository = registrationFormRepository;
@@ -70,6 +98,9 @@ public class PushVerifyService {
         this.contestPushService = contestPushService;
         this.domjudgeClient = domjudgeClient;
         this.webClientFactory = webClientFactory;
+        this.seatAssignmentRepository = seatAssignmentRepository;
+        this.seatRepository = seatRepository;
+        this.roomRepository = roomRepository;
     }
 
     /**
@@ -185,6 +216,43 @@ public class PushVerifyService {
         int consistent = 0;
         String schoolKey = ContestPushService.findSchoolKey(formFields);
 
+        // 批量加载已分配座位信息，用于校验 DOMjudge team location[description]
+        Map<Long, String> saLocationMap = new HashMap<>();
+        if (seatAssignmentRepository != null && seatRepository != null && roomRepository != null) {
+            Set<Long> saIds = new HashSet<>();
+            for (ContestAccount acc : pushedAccounts) {
+                if (acc.getSeatAssignmentId() != null) saIds.add(acc.getSeatAssignmentId());
+            }
+            if (!saIds.isEmpty()) {
+                List<SeatAssignment> sas = seatAssignmentRepository.findAllById(saIds);
+                Set<Long> seatIds = new HashSet<>();
+                for (SeatAssignment sa : sas) {
+                    if (sa.getSeatId() != null) seatIds.add(sa.getSeatId());
+                }
+                Map<Long, Seat> seatMap = new HashMap<>();
+                Set<Long> roomIds = new HashSet<>();
+                if (!seatIds.isEmpty()) {
+                    for (Seat s : seatRepository.findAllById(seatIds)) {
+                        seatMap.put(s.getId(), s);
+                        if (s.getRoomId() != null) roomIds.add(s.getRoomId());
+                    }
+                }
+                Map<Long, Room> roomMap = new HashMap<>();
+                if (!roomIds.isEmpty()) {
+                    for (Room r : roomRepository.findAllById(roomIds)) {
+                        roomMap.put(r.getId(), r);
+                    }
+                }
+                for (SeatAssignment sa : sas) {
+                    Seat s = sa.getSeatId() == null ? null : seatMap.get(sa.getSeatId());
+                    Room r = s == null ? null : roomMap.get(s.getRoomId());
+                    if (s != null && r != null) {
+                        saLocationMap.put(sa.getId(), ContestPushService.formatTeamLocation(r.getName(), s.getSeatNo(), s.getLabel()));
+                    }
+                }
+            }
+        }
+
         for (ContestAccount account : pushedAccounts) {
             String username2 = account.getUsername();
             List<String> problems = new ArrayList<>();
@@ -195,6 +263,19 @@ public class PushVerifyService {
                 problems.add("team 不存在于 DOMjudge");
             } else {
                 if (!java.util.Objects.equals(account.getDisplayName(), team.get("name"))) problems.add("team 展示名称不一致");
+                // 检查座位位置 location[description] 一致性
+                String expectedLocation = account.getSeatAssignmentId() == null ? ""
+                        : saLocationMap.getOrDefault(account.getSeatAssignmentId(), "");
+                if (!expectedLocation.isEmpty()) {
+                    String actualLocation = "";
+                    if (team.get("location") instanceof Map<?, ?> loc && loc.get("description") != null) {
+                        actualLocation = String.valueOf(loc.get("description"));
+                    }
+                    if (!expectedLocation.equals(actualLocation)) {
+                        problems.add("team 座位位置不一致（期望「" + expectedLocation
+                                + "」，实际「" + (actualLocation.isEmpty() ? "未设置" : actualLocation) + "」）");
+                    }
+                }
                 // 检查 group 和 org 归属
                 if (account.getRegistrationId() != null) {
                     Registration reg = registrationRepository.findById(account.getRegistrationId()).orElse(null);

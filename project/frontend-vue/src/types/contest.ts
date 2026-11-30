@@ -98,10 +98,19 @@ export interface SeatAssignment {
   id: number
   seat_id: number
   seat_label: string
+  seat_no?: number | null
+  seat_coordinate?: string
   room_id: number
   room_name: string
   registration_id: number
   registration_data: Record<string, string>
+}
+
+export interface RoomLayoutSeat {
+  id: number
+  x: number
+  y: number
+  seat_no: number | null
 }
 
 export interface RoomAssignmentGroup {
@@ -110,9 +119,42 @@ export interface RoomAssignmentGroup {
   total_seats: number
   assigned_count: number
   assignments: SeatAssignment[]
+  seats?: RoomLayoutSeat[]
   // 机房可用性元信息（与 RoomResponse.assignable 同源）— SeatAssignmentTab 用此禁用按钮 + 显示琥珀 banner
   assignable?: boolean
   assignable_issue?: 'empty' | 'no_numbers' | 'duplicate_numbers' | null
+}
+
+export interface OjRemoteContestInfo {
+  external_id: string
+  reachable: boolean
+  exists: boolean
+  cid?: number | string
+  remote_name?: string
+  remote_start_time?: string
+  remote_duration?: string
+  remote_freeze_duration?: string
+  remote_penalty_time?: number
+  remote_frozen?: boolean
+  remote_finalized?: boolean
+  state?: Record<string, string | null> | null
+  recommended_status?: ContestStatus | null
+  diffs?: string[]
+  has_drift?: boolean
+  error?: string
+}
+
+export interface OjContestStatusResponse {
+  local_status: ContestStatus
+  oj_config_id: number | null
+  reachable: boolean
+  error?: string | null
+  contest?: OjRemoteContestInfo | null
+  warmup?: OjRemoteContestInfo | null
+  recommended_status?: ContestStatus | null
+  status_mismatch: boolean
+  status_hint?: string | null
+  has_config_drift: boolean
 }
 
 export interface SeatAssignmentsResponse {

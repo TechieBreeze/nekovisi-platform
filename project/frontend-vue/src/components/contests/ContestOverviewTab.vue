@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 比赛详情 · 概览 Tab（05 §8.2）：信息卡 + 时间配置（InlineSaveStatus）+ 同步 DOMjudge + 组别-机房映射
 import { computed, onMounted, ref, watch } from 'vue'
-import { CheckCircle2, Upload, XCircle } from 'lucide-vue-next'
+import { AlertTriangle, CheckCircle2, RefreshCw, Upload, XCircle } from 'lucide-vue-next'
 import { PopoverContent, PopoverPortal, PopoverRoot, PopoverTrigger } from 'reka-ui'
 import { toast } from 'vue-sonner'
 
-import { createOjContests, getContest, updateContest } from '@/api/contests'
+import { createOjContests, getContest, getOjStatus, syncStatusFromOj, updateContest } from '@/api/contests'
 import { getForm } from '@/api/registration'
 import { listOjConfigs } from '@/api/oj'
 import { listRooms } from '@/api/rooms'
@@ -16,7 +16,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { cn } from '@/lib/utils'
-import type { Contest } from '@/types/contest'
+import { CONTEST_STATUS_LABELS, type Contest, type OjContestStatusResponse } from '@/types/contest'
 
 import GroupRoomMappingEditor from './GroupRoomMappingEditor.vue'
 import InlineSaveStatus, { type SaveStatus } from './InlineSaveStatus.vue'
@@ -37,9 +37,52 @@ const contestRooms = ref<Array<{ id: number; name: string; seat_count: number }>
 const syncing = ref(false)
 const syncResult = ref<{ contest: string | null; warmup: string | null; errors: string[] } | null>(null)
 const syncPopoverOpen = ref(false)
+const ojStatus = ref<OjContestStatusResponse | null>(null)
+const checkingOj = ref(false)
+const aligningStatus = ref(false)
 const saveStatus = ref<SaveStatus>('idle')
 let lastPayload: Record<string, unknown> | null = null
 let savedTimer: ReturnType<typeof setTimeout> | undefined
+
+async function loadOjStatus() {
+  if (!props.contest.oj_config_id || (!props.contest.oj_contest_id && !props.contest.oj_warmup_id)) {
+    ojStatus.value = null
+    return
+  }
+  checkingOj.value = true
+  try {
+    ojStatus.value = await getOjStatus(props.contest.id)
+  } catch {
+    ojStatus.value = null
+  } finally {
+    checkingOj.value = false
+  }
+}
+
+async function handleAlignStatusFromOj() {
+  aligningStatus.value = true
+  try {
+    const updated = await syncStatusFromOj(props.contest.id)
+    toast.success(`已按 DOMjudge 实况将比赛状态对齐为「${CONTEST_STATUS_LABELS[updated.status]}」`)
+    emit('updated', updated)
+    await loadOjStatus()
+  } catch (err) {
+    toast.error(`状态对齐失败：${(err as Error).message}`)
+  } finally {
+    aligningStatus.value = false
+  }
+}
+
+const ojDiffList = computed(() => {
+  const out: string[] = []
+  if (ojStatus.value?.contest?.diffs?.length) {
+    for (const d of ojStatus.value.contest.diffs) out.push(`正赛：${d}`)
+  }
+  if (ojStatus.value?.warmup?.diffs?.length) {
+    for (const d of ojStatus.value.warmup.diffs) out.push(`热身赛：${d}`)
+  }
+  return out
+})
 
 const totalSeats = computed(() => contestRooms.value.reduce((sum, r) => sum + r.seat_count, 0))
 const pendingAssign = computed(() => Math.max(0, props.contest.registration_count - props.contest.assigned_count))
@@ -64,6 +107,7 @@ onMounted(async () => {
       .filter((r) => props.contest.room_ids.includes(r.id))
       .map((r) => ({ id: r.id, name: r.name, seat_count: r.numbered_count ?? r.seat_count }))
     ojConfigId.value = props.contest.oj_config_id ? String(props.contest.oj_config_id) : ''
+    void loadOjStatus()
   } catch {
     /* 信息卡字段缺失时显示 - */
   }
@@ -106,6 +150,7 @@ async function save(payload: Record<string, unknown>) {
     const updated = await updateContest(props.contest.id, payload)
     markSaved()
     emit('updated', updated)
+    void loadOjStatus()
   } catch (err) {
     saveStatus.value = 'error'
     toast.error(`保存失败：${(err as Error).message}`)
@@ -164,6 +209,7 @@ async function handleSyncToOj() {
     } catch {
       emit('updated', props.contest)
     }
+    void loadOjStatus()
   } catch (err) {
     toast.error(`同步失败：${(err as Error).message}`)
   } finally {
@@ -233,6 +279,72 @@ const numClass = 'h-8 text-sm'
             创建
           </Button>
         </div>
+      </div>
+    </div>
+
+    <!-- DOMjudge 实时状态与配置一致性检查 -->
+    <div
+      v-if="contest.oj_config_id && (contest.oj_contest_id || contest.oj_warmup_id)"
+      class="space-y-2.5 rounded-lg border bg-card p-4 text-sm"
+    >
+      <div class="flex flex-wrap items-center justify-between gap-2">
+        <div class="flex items-center gap-2">
+          <h3 class="text-sm font-semibold">DOMjudge 同步与状态核对</h3>
+          <Badge v-if="ojStatus && ojStatus.reachable && !ojStatus.has_config_drift && !ojStatus.status_mismatch" variant="success">
+            已一致
+          </Badge>
+          <Badge v-else-if="ojStatus && (!ojStatus.reachable || ojStatus.has_config_drift || ojStatus.status_mismatch)" variant="warning">
+            存在差异
+          </Badge>
+          <Badge v-if="ojStatus?.contest?.remote_frozen" variant="warning">OJ 已封榜</Badge>
+          <Badge v-if="ojStatus?.contest?.remote_finalized" variant="success">OJ 已审定终榜</Badge>
+        </div>
+        <Button variant="ghost" size="sm" class="h-7 gap-1 text-xs" :disabled="checkingOj" @click="loadOjStatus">
+          <RefreshCw :class="cn('size-3.5', checkingOj && 'animate-spin')" />
+          {{ checkingOj ? '核对中...' : '刷新核对' }}
+        </Button>
+      </div>
+
+      <div v-if="ojStatus && !ojStatus.reachable" class="rounded-md border border-destructive/30 bg-destructive/10 px-3 py-2 text-xs text-destructive">
+        {{ ojStatus.error || '无法连接 DOMjudge 检查远端状态' }}
+      </div>
+
+      <div v-if="ojStatus?.status_mismatch" class="flex flex-wrap items-center justify-between gap-2 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+        <span class="flex items-center gap-1.5">
+          <AlertTriangle class="size-3.5 shrink-0" />
+          {{ ojStatus.status_hint }}
+        </span>
+        <Button
+          size="sm"
+          variant="outline"
+          class="h-6 border-amber-500/50 px-2 text-xs"
+          :disabled="aligningStatus"
+          @click="handleAlignStatusFromOj"
+        >
+          {{ aligningStatus ? '对齐中...' : '按 DOMjudge 状态对齐' }}
+        </Button>
+      </div>
+
+      <div v-if="ojDiffList.length > 0" class="space-y-1.5 rounded-md border border-amber-500/40 bg-amber-500/10 px-3 py-2 text-xs text-amber-800 dark:text-amber-300">
+        <div class="flex items-center justify-between gap-2 font-medium">
+          <span class="flex items-center gap-1.5">
+            <AlertTriangle class="size-3.5 shrink-0" />
+            本地比赛设置与 DOMjudge 存在漂移：
+          </span>
+          <Button
+            v-if="canSync"
+            size="sm"
+            variant="outline"
+            class="h-6 border-amber-500/50 px-2 text-xs"
+            :disabled="syncing"
+            @click="handleSyncToOj"
+          >
+            {{ syncing ? '同步中...' : '同步覆盖到 DOMjudge' }}
+          </Button>
+        </div>
+        <ul class="list-disc space-y-0.5 pl-4">
+          <li v-for="(d, idx) in ojDiffList" :key="idx">{{ d }}</li>
+        </ul>
       </div>
     </div>
 

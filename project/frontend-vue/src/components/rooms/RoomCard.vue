@@ -72,6 +72,29 @@ const allSeatsSet = computed(() => {
   return set
 })
 
+/* 重复编号坐标集合（缩略图琥珀色高亮） */
+const dupCoordsSet = computed(() => {
+  const counts = new Map<number, number>()
+  for (const s of props.room.seats) {
+    if (s.seat_no != null) counts.set(s.seat_no, (counts.get(s.seat_no) ?? 0) + 1)
+  }
+  const set = new Set<string>()
+  for (const s of props.room.seats) {
+    if (s.seat_no != null && (counts.get(s.seat_no) ?? 0) > 1) {
+      set.add(`${s.x},${s.y}`)
+    }
+  }
+  return set
+})
+
+function thumbSeatClass(lx: number, ly: number): string {
+  if (!thumb.value) return 'rounded-[2px] bg-primary/60'
+  const key = `${thumb.value.x1 + (lx - 1)},${thumb.value.y1 + (ly - 1)}`
+  if (dupCoordsSet.value.has(key)) return 'rounded-[2px] bg-primary/60 !bg-amber-500'
+  if (numberedSet.value.has(key)) return 'rounded-[2px] bg-primary/60'
+  return 'rounded-[2px] bg-primary/60 opacity-30 border border-dashed border-muted-foreground/70'
+}
+
 const numberedCount = computed(() => numberedSet.value.size)
 
 /* 机房是否可用于比赛座位分配：后端 assignable 优先；老版本 API 无该字段时按本地规则降级计算 */
@@ -98,7 +121,9 @@ const assignableIssue = computed<string | null>(() => {
   return null
 })
 
-const assignableLabel = computed(() => assignableIssueLabel(assignableIssue.value))
+const assignableLabel = computed(() =>
+  assignableIssue.value ? assignableIssueLabel(assignableIssue.value) : null,
+)
 
 /* 真实 (cols × rows) 网格 bbox（用于给不规则布局预留画布） */
 interface BBox { cols: number; rows: number }
@@ -183,7 +208,7 @@ async function handleDelete() {
               <template v-for="lx in bbox.cols" :key="lx">
                 <div
                   v-if="hasSeat(lx, ly)"
-                  class="rounded-[2px] bg-primary/60"
+                  :class="thumbSeatClass(lx, ly)"
                   :style="{ gridColumn: lx, gridRow: ly }"
                 />
               </template>
@@ -193,7 +218,9 @@ async function handleDelete() {
         <!-- 网格规格 -->
         <div class="flex items-center justify-between text-[11px] text-muted-foreground">
           <span class="font-mono">{{ thumb.cols }} × {{ thumb.rows }}</span>
-          <span>{{ numberedCount }} 个已编号</span>
+          <span>
+            {{ numberedCount }} 个已编号<template v-if="room.seat_count > numberedCount"> · {{ room.seat_count - numberedCount }} 占位</template>
+          </span>
         </div>
       </div>
 

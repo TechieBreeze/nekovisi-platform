@@ -13,6 +13,7 @@ import type {
   GenerateAccountsResult,
   GroupRoomMapping,
   MedalConfig,
+  OjContestStatusResponse,
   PushTaskStatus,
   ScoreboardCacheResponse,
   ScoreboardData,
@@ -139,6 +140,16 @@ export function startCleanup(id: number): Promise<{ ok: boolean; message: string
 /** POST /api/contests/{id}/create-oj-contests */
 export function createOjContests(id: number): Promise<CreateOjContestsResult> {
   return request<CreateOjContestsResult>(`/api/contests/${id}/create-oj-contests`, { method: 'POST' })
+}
+
+/** GET /api/contests/{id}/oj-status */
+export function getOjStatus(id: number): Promise<OjContestStatusResponse> {
+  return request<OjContestStatusResponse>(`/api/contests/${id}/oj-status`)
+}
+
+/** POST /api/contests/{id}/sync-status-from-oj */
+export function syncStatusFromOj(id: number): Promise<Contest> {
+  return request<Contest>(`/api/contests/${id}/sync-status-from-oj`, { method: 'POST' })
 }
 
 // ─── 导出 ─────────────────────────────────────────────────────

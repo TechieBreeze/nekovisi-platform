@@ -663,13 +663,27 @@ public class ContestsController {
             if (room == null) continue;
             List<Seat> roomSeats = seats.findByRoomIdOrderBySortOrder(roomId);
             long totalSeats = roomSeats.stream().filter(s -> s.getSeatNo() != null && s.getSeatNo() > 0).count();
-            List<Map<String, Object>> groupAssignments = roomGroups.getOrDefault(roomId, List.of());
+            List<Map<String, Object>> groupAssignments = new ArrayList<>(roomGroups.getOrDefault(roomId, List.of()));
+            // 按座位编号递增排序（未编号的置后，同号按 seat_id 稳定排序），避免随机排座后列表乱序
+            groupAssignments.sort(Comparator
+                    .comparing((Map<String, Object> it) -> (Integer) it.get("seat_no"), Comparator.nullsLast(Integer::compareTo))
+                    .thenComparing(it -> ((Number) it.get("seat_id")).longValue()));
+            List<Map<String, Object>> seatLayout = new ArrayList<>(roomSeats.size());
+            for (Seat s : roomSeats) {
+                Map<String, Object> sm = new LinkedHashMap<>();
+                sm.put("id", s.getId());
+                sm.put("x", s.getX());
+                sm.put("y", s.getY());
+                sm.put("seat_no", s.getSeatNo());
+                seatLayout.add(sm);
+            }
             Map<String, Object> rg = new LinkedHashMap<>();
             rg.put("room_id", roomId);
             rg.put("room_name", room.getName());
             rg.put("total_seats", totalSeats);
             rg.put("assigned_count", groupAssignments.size());
             rg.put("assignments", groupAssignments);
+            rg.put("seats", seatLayout);
             // 机房可用性元信息（与 RoomResponse.assignable 同源）
             // 注意：numbered_count/has_duplicate_numbers 与 seatCount/totalSeats 重复，且前端
             // 当前不消费，故不输出（如果以后 RoomAccordion 需要详细统计可再加回）
@@ -760,6 +774,46 @@ public class ContestsController {
             throw ApiException.badRequest("比赛未关联 OJ 实例");
         }
         return syncContestToOj(contest);
+    }
+
+    /** 检查本平台比赛配置/状态与 DOMjudge 实况（/state + 时间参数）的差异。 */
+    @GetMapping("/{contestId}/oj-status")
+    public Map<String, Object> getOjStatus(@PathVariable Long contestId) {
+        Contest contest = requireContest(contestId);
+        return domjudgeContestService.inspectOjContestStatus(contest);
+    }
+
+    /** 按 DOMjudge 实时比赛状态（未开赛/进行中/封榜/已结束）对齐本地状态（不绕过归档清理）。 */
+    @PostMapping("/{contestId}/sync-status-from-oj")
+    public ContestResponse syncStatusFromOj(@PathVariable Long contestId) {
+        Contest contest = requireContest(contestId);
+        if (List.of("archiving", "archived").contains(contest.getStatus())) {
+            throw ApiException.badRequest("归档中或已归档的比赛不能从 OJ 反向同步状态");
+        }
+        if (pushTaskService.hasRunningPush(contestId)) {
+            throw ApiException.conflict("账号推送尚未结束，请等待完成后再对齐状态");
+        }
+        Map<String, Object> info = domjudgeContestService.inspectOjContestStatus(contest);
+        if (!Boolean.TRUE.equals(info.get("reachable"))) {
+            throw ApiException.badRequest(String.valueOf(info.getOrDefault("error", "无法连接 DOMjudge")));
+        }
+        String recommended = info.get("recommended_status") == null ? null : String.valueOf(info.get("recommended_status"));
+        if (recommended == null || !List.of("preparing", "running", "finished").contains(recommended)) {
+            throw ApiException.badRequest("DOMjudge 尚未创建正赛或无法获取比赛状态");
+        }
+        Contest updated = transactionTemplate.execute(st -> {
+            Contest locked = contests.findLockedById(contestId).orElseThrow(() -> ApiException.notFound("比赛不存在"));
+            if (List.of("archiving", "archived").contains(locked.getStatus())) {
+                throw ApiException.badRequest("归档中或已归档的比赛不能修改状态");
+            }
+            if (!recommended.equals(locked.getStatus())) {
+                locked.setStatus(recommended);
+                locked.setUpdatedAt(LocalDateTime.now());
+                locked = contests.save(locked);
+            }
+            return locked;
+        });
+        return buildContestResponse(updated);
     }
 
     /** 同步比赛到 DOMjudge（创建或更新）— 对应 _sync_contest_to_oj */

@@ -353,6 +353,209 @@ public class DomjudgeContestService {
         }
     }
 
+    /**
+     * 核对本平台比赛配置/状态与 DOMjudge 实况（含 /state）的一致性。
+     * 用于概览页展示「配置漂移」与「状态偏差」并支持一键同步。
+     */
+    public Map<String, Object> inspectOjContestStatus(Contest contest) {
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("local_status", contest.getStatus());
+        out.put("oj_config_id", contest.getOjConfigId());
+        if (contest.getOjConfigId() == null) {
+            out.put("reachable", false);
+            out.put("error", "比赛未关联 OJ 实例");
+            out.put("has_config_drift", false);
+            out.put("status_mismatch", false);
+            return out;
+        }
+        OjConfig ojConfig = ojConfigs.findById(contest.getOjConfigId()).orElse(null);
+        if (ojConfig == null) {
+            out.put("reachable", false);
+            out.put("error", "关联的 OJ 配置不存在");
+            out.put("has_config_drift", false);
+            out.put("status_mismatch", false);
+            return out;
+        }
+        String baseUrl = stripSlash(ojConfig.getBaseUrl());
+        boolean reachable = true;
+        String error = null;
+
+        Map<String, Object> mainInfo = null;
+        Map<String, Object> warmupInfo = null;
+        if (contest.getOjContestId() != null && !contest.getOjContestId().isBlank()) {
+            mainInfo = fetchAndDiffRemoteContest(ojConfig, baseUrl, contest.getOjContestId(), contest, false);
+            if (Boolean.FALSE.equals(mainInfo.get("reachable"))) {
+                reachable = false;
+                error = String.valueOf(mainInfo.get("error"));
+            }
+        }
+        if (contest.getOjWarmupId() != null && !contest.getOjWarmupId().isBlank()) {
+            warmupInfo = fetchAndDiffRemoteContest(ojConfig, baseUrl, contest.getOjWarmupId(), contest, true);
+            if (reachable && Boolean.FALSE.equals(warmupInfo.get("reachable"))) {
+                reachable = false;
+                error = String.valueOf(warmupInfo.get("error"));
+            }
+        }
+
+        boolean configDrift = (mainInfo != null && Boolean.TRUE.equals(mainInfo.get("has_drift")))
+                || (warmupInfo != null && Boolean.TRUE.equals(warmupInfo.get("has_drift")));
+        String recommended = mainInfo != null && mainInfo.get("recommended_status") != null
+                ? String.valueOf(mainInfo.get("recommended_status")) : null;
+        boolean statusMismatch = false;
+        String statusHint = null;
+        if (recommended != null && !List.of("archiving", "archived").contains(contest.getStatus())
+                && !recommended.equals(contest.getStatus())) {
+            statusMismatch = true;
+            statusHint = "DOMjudge 实际处于「" + labelForStatus(recommended) + "」，本平台当前为「"
+                    + labelForStatus(contest.getStatus()) + "」";
+        }
+
+        out.put("reachable", reachable);
+        out.put("error", error);
+        out.put("contest", mainInfo);
+        out.put("warmup", warmupInfo);
+        out.put("recommended_status", recommended);
+        out.put("status_mismatch", statusMismatch);
+        out.put("status_hint", statusHint);
+        out.put("has_config_drift", configDrift);
+        return out;
+    }
+
+    private Map<String, Object> fetchAndDiffRemoteContest(OjConfig ojConfig, String baseUrl, String extId,
+                                                          Contest contest, boolean isWarmup) {
+        Map<String, Object> info = new LinkedHashMap<>();
+        info.put("external_id", extId);
+        try {
+            HttpResponse<String> resp = domjudge.getRaw(baseUrl, ojConfig.getUsername(), ojConfig.getPassword(),
+                    "/api/v4/contests/" + extId, 10);
+            if (resp.statusCode() == 404) {
+                info.put("reachable", true);
+                info.put("exists", false);
+                info.put("has_drift", true);
+                info.put("diffs", List.of("DOMjudge 上不存在该比赛（" + extId + "），需要重新同步创建"));
+                return info;
+            }
+            if (resp.statusCode() != 200) {
+                info.put("reachable", false);
+                info.put("exists", false);
+                info.put("error", "DOMjudge 返回 HTTP " + resp.statusCode());
+                return info;
+            }
+            Map<String, Object> remote = parseJson(resp.body());
+            info.put("reachable", true);
+            info.put("exists", true);
+            info.put("cid", remote.get("cid"));
+            info.put("remote_name", remote.get("name"));
+            info.put("remote_start_time", remote.get("start_time"));
+            info.put("remote_duration", remote.get("duration"));
+            info.put("remote_freeze_duration", remote.get("scoreboard_freeze_duration"));
+            info.put("remote_penalty_time", remote.get("penalty_time"));
+
+            // 读取 /state 获取开赛/封榜/结束/审定状态
+            Map<String, Object> state = null;
+            try {
+                HttpResponse<String> stResp = domjudge.getRaw(baseUrl, ojConfig.getUsername(), ojConfig.getPassword(),
+                        "/api/v4/contests/" + extId + "/state", 10);
+                if (stResp.statusCode() == 200) {
+                    state = parseJson(stResp.body());
+                }
+            } catch (Exception ignored) {
+                // state 查询失败不阻断基本信息展示
+            }
+            info.put("state", state);
+            if (state != null) {
+                info.put("remote_frozen", isNonBlank(state.get("frozen")) && !isNonBlank(state.get("thawed")));
+                info.put("remote_finalized", isNonBlank(state.get("finalized")));
+            }
+            if (!isWarmup && state != null) {
+                info.put("recommended_status", deriveRecommendedStatus(state));
+            }
+
+            // 逐字段比对本地与远端差异
+            List<String> diffs = new ArrayList<>();
+            String expectedName = isWarmup ? contest.getName() + " - 热身赛" : contest.getName();
+            String remoteName = remote.get("name") == null ? "" : String.valueOf(remote.get("name"));
+            if (!Objects.equals(expectedName, remoteName)) {
+                diffs.add("名称不一致（本地「" + expectedName + "」，OJ「" + remoteName + "」）");
+            }
+
+            String localStart = isWarmup ? contest.getWarmupStartTime() : contest.getStartTime();
+            Instant localStartInst = parseToInstant(localStart);
+            Instant remoteStartInst = parseToInstant(remote.get("start_time") == null ? null : String.valueOf(remote.get("start_time")));
+            if (localStartInst != null && remoteStartInst != null
+                    && Math.abs(localStartInst.getEpochSecond() - remoteStartInst.getEpochSecond()) > 2) {
+                diffs.add("开始时间不一致（本地 " + formatTimeForWeb(localStart) + "，OJ " + remote.get("start_time") + "）");
+            } else if ((localStartInst == null) != (remoteStartInst == null)) {
+                diffs.add("开始时间配置不一致");
+            }
+
+            String localDur = isWarmup
+                    ? (contest.getWarmupDuration() == null || contest.getWarmupDuration().isBlank() ? "2:00:00" : contest.getWarmupDuration())
+                    : (contest.getDuration() == null || contest.getDuration().isBlank() ? "5:00:00" : contest.getDuration());
+            long localDurSec = ScoreboardService.parseDurationToSeconds(localDur);
+            long remoteDurSec = ScoreboardService.parseDurationToSeconds(remote.get("duration") == null ? null : String.valueOf(remote.get("duration")));
+            if (localDurSec > 0 && remoteDurSec > 0 && localDurSec != remoteDurSec) {
+                diffs.add("时长不一致（本地 " + localDur + "，OJ " + remote.get("duration") + "）");
+            }
+
+            if (!isWarmup) {
+                long localFreezeSec = ScoreboardService.parseDurationToSeconds(contest.getFreezeDuration());
+                long remoteFreezeSec = ScoreboardService.parseDurationToSeconds(
+                        remote.get("scoreboard_freeze_duration") == null ? null : String.valueOf(remote.get("scoreboard_freeze_duration")));
+                if (localFreezeSec != remoteFreezeSec) {
+                    diffs.add("封榜时长不一致（本地 " + (localFreezeSec > 0 ? contest.getFreezeDuration() : "不封榜")
+                            + "，OJ " + (remoteFreezeSec > 0 ? remote.get("scoreboard_freeze_duration") : "不封榜") + "）");
+                }
+                if (contest.getPenaltyTime() != null && remote.get("penalty_time") instanceof Number n
+                        && n.intValue() != contest.getPenaltyTime()) {
+                    diffs.add("罚时不一致（本地 " + contest.getPenaltyTime() + " 分，OJ " + n.intValue() + " 分）");
+                }
+            }
+            info.put("diffs", diffs);
+            info.put("has_drift", !diffs.isEmpty());
+            return info;
+        } catch (Exception e) {
+            info.put("reachable", false);
+            info.put("exists", false);
+            info.put("error", "连接 DOMjudge 失败：" + truncate(e.getMessage(), 120));
+            return info;
+        }
+    }
+
+    static String deriveRecommendedStatus(Map<String, Object> state) {
+        if (state == null) return null;
+        if (isNonBlank(state.get("ended"))) return "finished";
+        if (isNonBlank(state.get("started"))) return "running";
+        return "preparing";
+    }
+
+    private static boolean isNonBlank(Object v) {
+        return v != null && !String.valueOf(v).isBlank() && !"null".equals(String.valueOf(v));
+    }
+
+    private static String labelForStatus(String s) {
+        return switch (s) {
+            case "preparing" -> "筹备中";
+            case "running" -> "进行中";
+            case "frozen" -> "已封榜";
+            case "finished" -> "已结束";
+            case "archiving" -> "归档中";
+            case "archived" -> "已归档";
+            default -> s;
+        };
+    }
+
+    private Instant parseToInstant(String raw) {
+        if (raw == null || raw.isBlank()) return null;
+        String dj = formatTimeForDj(raw);
+        if (dj == null) return null;
+        try {
+            return OffsetDateTime.parse(dj).toInstant();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
     @SuppressWarnings("unchecked")
     private Map<String, Object> parseJson(String body) throws Exception {
         return mapper.readValue(body, Map.class);

@@ -172,4 +172,23 @@ describe('RoomCard 缩略图布局：cellSize 正方形算法', () => {
     expect(colSize).toBeLessThanOrEqual(3)
     w.unmount()
   })
+
+  it('可分配机房（assignable=true, assignable_issue=null）不显示「不可用于分配」警告徽章', async () => {
+    const room = {
+      id: 9,
+      name: '正常分段机房',
+      seat_count: 2,
+      numbered_count: 2,
+      assignable: true,
+      assignable_issue: null,
+      seats: [
+        { id: 1, room_id: 9, x: 1, y: 1, seat_no: 1 },
+        { id: 2, room_id: 9, x: 3, y: 1, seat_no: 2 },
+      ],
+    } as unknown as Room
+    const w = mount(RoomCard, { props: { room } })
+    await w.vm.$nextTick()
+    expect(w.text()).not.toContain('不可用于分配')
+    w.unmount()
+  })
 })

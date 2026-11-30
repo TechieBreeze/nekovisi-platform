@@ -288,6 +288,77 @@ async function deleteSelected() {
   }
 }
 
+/** 选区中已有座位数量（不规则分段布局可跨过道框选，仅对已有座位生效） */
+const selectedSeatsList = computed(() => {
+  const out: Seat[] = []
+  for (const k of selected.value) {
+    const s = seats.get(k)
+    if (s) out.push(s)
+  }
+  return out
+})
+
+const nextAvailableSeatNo = computed(() => {
+  let maxNo = 0
+  for (const s of seats.values()) {
+    if (s.seat_no != null && s.seat_no > maxNo) maxNo = s.seat_no
+  }
+  return maxNo + 1
+})
+
+const seqStartInput = ref('')
+
+/** 跨过道/分断顺序编号：仅给选中区域内“尚未编号的已有座位”连续编号，自动跳过空白过道/柱子与已编号座 */
+async function numberSelectedSeats(direction: 'row' | 'col') {
+  const targets = selectedSeatsList.value.filter((s) => s.seat_no == null)
+  if (targets.length === 0) {
+    toast.info('选中区域没有待编号的已有座位（空白过道不会自动建座）')
+    return
+  }
+  if (targets.length > 500) {
+    toast.error(`单次最多编号 500 个座位（当前 ${targets.length}）`)
+    return
+  }
+  const parsed = Number(seqStartInput.value.trim())
+  const startNo = Number.isInteger(parsed) && parsed > 0 ? parsed : nextAvailableSeatNo.value
+  targets.sort((a, b) =>
+    direction === 'row' ? (a.y - b.y) || (a.x - b.x) : (a.x - b.x) || (a.y - b.y),
+  )
+  const items = targets.map((s, idx) => ({ x: s.x, y: s.y, seat_no: startNo + idx }))
+  saving.value = true
+  try {
+    const res = await batchUpsertSeats(props.roomId, { items })
+    for (const s of res.updated) seats.set(keyOf(s.x, s.y), s)
+    for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
+    seqStartInput.value = ''
+    toast.success(`已按${direction === 'row' ? '行' : '列'}顺序编号 ${res.updated.length + res.created.length} 个座位（#${startNo}..#${startNo + items.length - 1}）`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '顺序编号失败')
+  } finally {
+    saving.value = false
+  }
+}
+
+/** 清空选中座位编号（保留机位作为故障/备用占位座，排座时自动跳过） */
+async function clearSelectedNumbers() {
+  const targets = selectedSeatsList.value.filter((s) => s.seat_no != null)
+  if (targets.length === 0) {
+    toast.info('选中区域没有已编号的座位')
+    return
+  }
+  saving.value = true
+  try {
+    const items = targets.map((s) => ({ x: s.x, y: s.y, seat_no: null, clear_seat_no: true }))
+    const res = await batchUpsertSeats(props.roomId, { items })
+    for (const s of res.updated) seats.set(keyOf(s.x, s.y), s)
+    toast.success(`已清除 ${res.updated.length} 个座位编号（保留为占位座）`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '清除编号失败')
+  } finally {
+    saving.value = false
+  }
+}
+
 /** 单击座位：弹出编号输入框 */
 function startEditCell(x: number, y: number) {
   const seat = seats.get(keyOf(x, y))
@@ -615,7 +686,7 @@ const fillPreviewRect = computed(() => {
   }
 })
 
-defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, fillPreviewRect, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell })
+defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, numberSelectedSeats, clearSelectedNumbers, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, fillPreviewRect, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell })
 </script>
 
 <template>
@@ -638,7 +709,7 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
   <div class="flex flex-col gap-3">
     <!-- 工具栏 -->
     <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <div class="flex items-center gap-2">
+      <div class="flex flex-wrap items-center gap-2">
         <button
           class="rounded-md border border-[#45b9b9] px-3 py-1.5 text-[12px] font-medium text-[#45b9b9] transition-all hover:bg-[#45b9b9] hover:text-white active:translate-y-px"
           :disabled="saving || selected.size === 0"
@@ -649,8 +720,35 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
           :disabled="saving || selected.size === 0"
           @click="deleteSelected"
         >删除选中</button>
+        <span class="mx-1 h-4 w-px bg-slate-200" />
+        <input
+          v-model="seqStartInput"
+          type="text"
+          inputmode="numeric"
+          class="w-16 rounded-md border border-slate-300 px-2 py-1 font-mono text-[12px] outline-none focus:border-[#45b9b9]"
+          :placeholder="`#${nextAvailableSeatNo}`"
+          title="跨过道顺序编号的起始座号（留空默认接续最大座号）"
+        />
+        <button
+          class="rounded-md border border-sky-400 px-2.5 py-1.5 text-[12px] font-medium text-sky-700 transition-all hover:bg-sky-500 hover:text-white disabled:opacity-40"
+          :disabled="saving || selectedSeatsList.length === 0"
+          title="对选区内的未编号座位按行顺序编号，自动跳过空白过道/柱子"
+          @click="numberSelectedSeats('row')"
+        >按行编号</button>
+        <button
+          class="rounded-md border border-sky-400 px-2.5 py-1.5 text-[12px] font-medium text-sky-700 transition-all hover:bg-sky-500 hover:text-white disabled:opacity-40"
+          :disabled="saving || selectedSeatsList.length === 0"
+          title="对选区内的未编号座位按列顺序编号，自动跳过空白过道/柱子"
+          @click="numberSelectedSeats('col')"
+        >按列编号</button>
+        <button
+          class="rounded-md border border-amber-400 px-2.5 py-1.5 text-[12px] font-medium text-amber-700 transition-all hover:bg-amber-500 hover:text-white disabled:opacity-40"
+          :disabled="saving || selectedSeatsList.length === 0"
+          title="清除所选座位的编号，保留为故障/备用占位座（排座时自动跳过）"
+          @click="clearSelectedNumbers"
+        >清编号/占位</button>
       </div>
-      <span class="text-muted-foreground">左键框选 · 中/右键平移 · 共 {{ seats.size }} 座位 · 琥珀色 = 编号重复</span>
+      <span class="text-muted-foreground">左键框选 · 双击改号 · 中/右键平移 · 共 {{ seats.size }} 座位 · 琥珀色 = 编号重复</span>
     </div>
 
     <!-- 画布 -->
