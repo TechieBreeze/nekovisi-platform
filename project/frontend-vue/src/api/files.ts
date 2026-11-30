@@ -72,12 +72,54 @@ export function uploadFile(opts: {
 
 // ─── 预览 / 下载（浏览器直接导航，带 cookie；非 JSON） ─────────
 
-/** GET /api/files/preview/{path} */
-export function filePreviewUrl(path: string): string {
-  return `/api/files/preview/${path}`
+function encodePathSegments(path: string): string {
+  return path
+    .split('/')
+    .filter((s) => s.length > 0)
+    .map((s) => encodeURIComponent(s))
+    .join('/')
 }
 
-/** GET /api/files/download/{path} */
+/** GET /api/files/preview/{*path} */
+export function filePreviewUrl(path: string): string {
+  return `/api/files/preview/${encodePathSegments(path)}`
+}
+
+/** GET /api/files/download/{*path} */
 export function fileDownloadUrl(path: string): string {
-  return `/api/files/download/${path}`
+  return `/api/files/download/${encodePathSegments(path)}`
+}
+
+/** 从资料管理下载文件并封装为浏览器 File 对象（供报名表导入、表格预览等复用） */
+export async function fetchFileAsFile(path: string, fileName?: string): Promise<File> {
+  const res = await fetch(fileDownloadUrl(path), { credentials: 'same-origin' })
+  if (!res.ok) {
+    let detail = ''
+    try {
+      const json = (await res.json()) as { detail?: string }
+      detail = json.detail || ''
+    } catch {
+      /* 非 JSON 响应 */
+    }
+    throw new Error(detail || `读取文件失败（HTTP ${res.status}）`)
+  }
+  const blob = await res.blob()
+  const name = fileName || path.split('/').pop() || 'file'
+  return new File([blob], name, { type: blob.type })
+}
+
+/** 从目录树递归提取所有可导入的表格文件（.xlsx / .xls / .csv） */
+export function collectSpreadsheetFiles(nodes: FileNode[]): FileNode[] {
+  const out: FileNode[] = []
+  const walk = (list: FileNode[]) => {
+    for (const node of list) {
+      if (node.is_dir) {
+        if (node.children?.length) walk(node.children)
+      } else if (/\.(xlsx|xls|csv)$/i.test(node.name)) {
+        out.push(node)
+      }
+    }
+  }
+  walk(nodes)
+  return out
 }

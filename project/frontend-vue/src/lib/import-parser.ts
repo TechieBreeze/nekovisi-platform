@@ -4,10 +4,26 @@ import * as XLSX from 'xlsx'
 import type { ColumnMatch, ParseResult } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 
-/** 解析 Excel/CSV 文件，返回表头和全部行数据 */
+/** 解析 Excel/CSV 文件，返回表头和全部行数据（CSV 自动兼容 UTF-8 / UTF-8 BOM / GB18030 中文编码） */
 export async function parseFile(file: File): Promise<ParseResult> {
   const buffer = await file.arrayBuffer()
-  const workbook = XLSX.read(buffer, { cellDates: true })
+  let workbook: XLSX.WorkBook
+  if (/\.csv$/i.test(file.name)) {
+    let text: string
+    try {
+      text = new TextDecoder('utf-8', { fatal: true }).decode(buffer)
+    } catch {
+      try {
+        text = new TextDecoder('gb18030').decode(buffer)
+      } catch {
+        text = new TextDecoder('utf-8').decode(buffer)
+      }
+    }
+    if (text.charCodeAt(0) === 0xfeff) text = text.slice(1)
+    workbook = XLSX.read(text, { type: 'string', cellDates: true })
+  } else {
+    workbook = XLSX.read(buffer, { type: 'array', cellDates: true })
+  }
   const sheetName = workbook.SheetNames[0]
   const sheet = workbook.Sheets[sheetName]
 

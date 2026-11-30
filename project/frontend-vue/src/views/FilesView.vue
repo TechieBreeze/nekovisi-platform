@@ -3,10 +3,10 @@
 // 左 = 文件夹树（可折叠 + 新建入口）；右 = 文件列表（面包屑 + 上传/新建 + 行操作）
 // 上传：多文件独立进度（XHR），失败可重试；删除走 ConfirmDialog danger。
 import { computed, onMounted, ref } from 'vue'
-import { ChevronRight, Eye, Folder, FolderPlus, Pencil, Trash2, Upload } from 'lucide-vue-next'
+import { ChevronRight, Download, Eye, FileSpreadsheet, Folder, FolderPlus, Pencil, Search, Trash2, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
-import { createFolder, deleteFile, getFileTree, renameFile, uploadFile } from '@/api/files'
+import { createFolder, deleteFile, fileDownloadUrl, getFileTree, renameFile, uploadFile } from '@/api/files'
 import { ConfirmDialog, EmptyState, ErrorState, SkeletonList } from '@/components/common'
 import FileTree from '@/components/files/FileTree.vue'
 import CreateFolderDialog from '@/components/files/CreateFolderDialog.vue'
@@ -15,6 +15,7 @@ import RenameDialog from '@/components/files/RenameDialog.vue'
 import UploadTaskList from '@/components/files/UploadTaskList.vue'
 import PageHeader from '@/components/layout/PageHeader.vue'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { cn } from '@/lib/utils'
 import type { FileNode, UploadTask } from '@/types/file'
 
@@ -59,6 +60,14 @@ const currentDir = computed<FileNode | null>(() =>
 const currentChildren = computed<FileNode[]>(() => {
   if (currentPath.value === '') return tree.value
   return currentDir.value?.children ?? []
+})
+
+const searchQuery = ref('')
+
+const filteredChildren = computed<FileNode[]>(() => {
+  const q = searchQuery.value.trim().toLowerCase()
+  if (!q) return currentChildren.value
+  return currentChildren.value.filter((n) => n.name.toLowerCase().includes(q))
 })
 
 const breadcrumbs = computed<Array<{ label: string; path: string }>>(() => {
@@ -120,6 +129,12 @@ function onInputChange(e: Event) {
   const input = e.target as HTMLInputElement
   if (input.files && input.files.length > 0) addUploadFiles(Array.from(input.files))
   input.value = ''
+}
+
+function onDragLeave(e: DragEvent) {
+  const target = e.currentTarget as HTMLElement | null
+  if (target && e.relatedTarget && target.contains(e.relatedTarget as Node)) return
+  dragging.value = false
 }
 
 function onDrop(e: DragEvent) {
@@ -221,9 +236,19 @@ function isImageExt(node: FileNode): boolean {
   return ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg'].includes(ext)
 }
 
+function isSpreadsheetExt(node: FileNode): boolean {
+  const ext = node.name.split('.').pop()?.toLowerCase() ?? ''
+  return ['xlsx', 'xls', 'csv'].includes(ext)
+}
+
 function isDocExt(node: FileNode): boolean {
   const ext = node.name.split('.').pop()?.toLowerCase() ?? ''
   return ['pdf', 'doc', 'docx', 'txt', 'md', 'markdown'].includes(ext)
+}
+
+function formatUpdatedAt(iso?: string | null): string {
+  if (!iso) return ''
+  return iso.slice(0, 16).replace('T', ' ')
 }
 
 function formatSize(bytes: number | null): string {
@@ -285,10 +310,10 @@ function formatSize(bytes: number | null): string {
         :class="dragging ? 'border-dashed border-primary bg-primary-muted/40' : ''"
         @dragenter.prevent="dragging = true"
         @dragover.prevent
-        @dragleave.prevent="dragging = false"
+        @dragleave.prevent="onDragLeave"
         @drop.prevent="onDrop"
       >
-        <!-- 面包屑 + 操作 -->
+        <!-- 面包屑 + 搜索 + 操作 -->
         <div class="flex flex-wrap items-center gap-2 border-b px-4 py-2.5">
           <nav class="flex min-w-0 flex-1 items-center gap-1 text-[13px]" aria-label="面包屑">
             <template v-for="(crumb, i) in breadcrumbs" :key="crumb.path">
@@ -306,7 +331,19 @@ function formatSize(bytes: number | null): string {
                 {{ crumb.label }}
               </button>
             </template>
+            <span v-if="currentChildren.length > 0" class="ml-1 shrink-0 text-xs text-muted-foreground">
+              ({{ filteredChildren.length }} 项)
+            </span>
           </nav>
+          <div class="relative w-44">
+            <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+            <Input
+              v-model="searchQuery"
+              placeholder="筛选当前目录..."
+              class="h-8 pl-8 text-xs"
+              aria-label="筛选当前目录文件"
+            />
+          </div>
           <Button variant="outline" size="sm" @click="createOpen = true">
             <FolderPlus class="size-3.5" />
             新建文件夹
@@ -333,19 +370,33 @@ function formatSize(bytes: number | null): string {
           </template>
         </EmptyState>
 
+        <EmptyState
+          v-else-if="filteredChildren.length === 0"
+          title="未找到匹配文件"
+          description="尝试更换筛选关键词或清空搜索框。"
+          class="m-4"
+        />
+
         <!-- 文件行列表 -->
         <div v-else class="divide-y">
           <div
-            v-for="node in currentChildren"
+            v-for="node in filteredChildren"
             :key="node.path"
             class="group flex items-center gap-3 px-4 py-2.5 transition-colors hover:bg-muted/40"
           >
             <!-- 图标 -->
             <span
               class="flex size-8 shrink-0 items-center justify-center rounded-md"
-              :class="node.is_dir ? 'bg-warning-muted text-warning' : 'bg-muted text-muted-foreground'"
+              :class="
+                node.is_dir
+                  ? 'bg-warning-muted text-warning'
+                  : isSpreadsheetExt(node)
+                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
+                    : 'bg-muted text-muted-foreground'
+              "
             >
               <Folder v-if="node.is_dir" class="size-4" />
+              <FileSpreadsheet v-else-if="isSpreadsheetExt(node)" class="size-4" />
               <span v-else-if="isImageExt(node)" class="text-sm">🖼️</span>
               <span v-else-if="isDocExt(node)" class="text-sm">📄</span>
               <span v-else class="text-sm">📎</span>
@@ -360,13 +411,18 @@ function formatSize(bytes: number | null): string {
               {{ node.name }}
             </button>
 
+            <!-- 修改时间 -->
+            <span v-if="node.updated_at" class="hidden shrink-0 text-xs tabular-nums text-muted-foreground/75 sm:inline">
+              {{ formatUpdatedAt(node.updated_at) }}
+            </span>
+
             <!-- 大小 -->
-            <span v-if="!node.is_dir" class="shrink-0 text-xs tabular-nums text-muted-foreground">
+            <span v-if="!node.is_dir" class="w-16 shrink-0 text-right text-xs tabular-nums text-muted-foreground">
               {{ formatSize(node.size) }}
             </span>
 
             <!-- 操作 -->
-            <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity group-hover:opacity-100">
+            <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
               <Button
                 v-if="!node.is_dir"
                 variant="ghost"
@@ -377,6 +433,16 @@ function formatSize(bytes: number | null): string {
               >
                 <Eye class="size-3.5" />
               </Button>
+              <a
+                v-if="!node.is_dir"
+                :href="fileDownloadUrl(node.path)"
+                download
+                class="inline-flex size-7 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-accent hover:text-accent-foreground"
+                :aria-label="`下载 ${node.name}`"
+                title="下载"
+              >
+                <Download class="size-3.5" />
+              </a>
               <Button
                 variant="ghost"
                 size="icon"

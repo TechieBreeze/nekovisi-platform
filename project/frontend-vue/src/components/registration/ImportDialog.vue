@@ -1,13 +1,15 @@
 <script setup lang="ts">
 // 批量导入 Dialog（05 §3.2）：CSV/Excel 解析 + 字段映射预览（移植自 React ImportDialog）
-import { ref, watch } from 'vue'
+import { computed, ref, watch } from 'vue'
 
-import { CheckCircle2, Loader2, Upload, XCircle } from 'lucide-vue-next'
+import { CheckCircle2, FileSpreadsheet, FolderOpen, Loader2, RefreshCw, Search, Upload, XCircle } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
+import { collectSpreadsheetFiles, fetchFileAsFile, getFileTree } from '@/api/files'
 import { importRecords } from '@/api/registration'
 import { buildImportData, parseFile } from '@/lib/import-parser'
 import { toastErrorUnlessFrozen } from '@/lib/frozenError'
+import type { FileNode } from '@/types/file'
 import type { ColumnMatch, ParseResult } from '@/types/registration'
 import type { FieldDef } from '@/types/templates'
 import { Button } from '@/components/ui/button'
@@ -35,8 +37,10 @@ const emit = defineEmits<{
 }>()
 
 type Step = 'upload' | 'preview' | 'importing' | 'result'
+type ImportOrigin = 'local' | 'files'
 
 const step = ref<Step>('upload')
+const origin = ref<ImportOrigin>('local')
 const parseResult = ref<ParseResult | null>(null)
 const matches = ref<ColumnMatch[]>([])
 const errors = ref<Array<{ row: number; message: string }>>([])
@@ -45,14 +49,77 @@ const importing = ref(false)
 const mode = ref<'append' | 'replace'>('append')
 const isDragging = ref(false)
 
+// ─── 从资料管理选择表格 ──────────────────────────────────────
+const repoFiles = ref<FileNode[]>([])
+const repoLoading = ref(false)
+const repoError = ref('')
+const repoSearch = ref('')
+const repoPickingPath = ref<string | null>(null)
+
+const filteredRepoFiles = computed(() => {
+  const q = repoSearch.value.trim().toLowerCase()
+  if (!q) return repoFiles.value
+  return repoFiles.value.filter(
+    (f) => f.name.toLowerCase().includes(q) || f.path.toLowerCase().includes(q),
+  )
+})
+
+async function loadRepoFiles() {
+  repoLoading.value = true
+  repoError.value = ''
+  try {
+    const tree = await getFileTree()
+    repoFiles.value = collectSpreadsheetFiles(tree)
+  } catch (err) {
+    repoError.value = (err as Error).message || '加载资料列表失败'
+  } finally {
+    repoLoading.value = false
+  }
+}
+
+async function selectRepoFile(node: FileNode) {
+  if (repoPickingPath.value) return
+  repoPickingPath.value = node.path
+  try {
+    const file = await fetchFileAsFile(node.path, node.name)
+    await processFile(file)
+  } catch (err) {
+    toast.error(`读取「${node.name}」失败：${(err as Error).message}`)
+  } finally {
+    repoPickingPath.value = null
+  }
+}
+
+function formatFileSize(bytes: number | null): string {
+  if (bytes === null || bytes === undefined) return ''
+  if (bytes < 1024) return `${bytes} B`
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
+}
+
+function parentFolderOf(path: string): string {
+  const idx = path.lastIndexOf('/')
+  return idx > 0 ? path.slice(0, idx) : '根目录'
+}
+
+function switchOrigin(next: ImportOrigin) {
+  origin.value = next
+  if (next === 'files' && repoFiles.value.length === 0 && !repoLoading.value) {
+    void loadRepoFiles()
+  }
+}
+
 function reset() {
   step.value = 'upload'
+  origin.value = 'local'
   mode.value = 'append'
   parseResult.value = null
   matches.value = []
   errors.value = []
   source.value = props.defaultSource ?? ''
   isDragging.value = false
+  repoSearch.value = ''
+  repoPickingPath.value = null
 }
 
 function handleOpenChange(open: boolean) {
@@ -190,23 +257,115 @@ const activeMatches = () => matches.value.filter((m) => m.matchedHeader !== null
         <DialogDescription>上传 Excel 或 CSV 文件，手动指定列与字段的对应关系</DialogDescription>
       </DialogHeader>
 
-      <!-- 上传 -->
-      <label
-        v-if="step === 'upload'"
-        class="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed p-10 text-center transition-colors hover:border-primary/50"
-        :class="isDragging ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-input'"
-        @dragenter="onDragEnter"
-        @dragover="onDragOver"
-        @dragleave="onDragLeave"
-        @drop="onDrop"
-      >
-        <input type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="onFileChange" />
-        <Upload class="size-10" :class="isDragging ? 'text-primary' : 'text-muted-foreground'" />
-        <span class="text-sm font-medium">
-          {{ isDragging ? '松开鼠标以上传文件' : '拖拽文件到此处，或点击选择文件' }}
-        </span>
-        <span class="text-xs text-muted-foreground">支持 .xlsx, .xls, .csv 格式</span>
-      </label>
+      <!-- 选择文件：本地上传 / 从资料管理导入 -->
+      <div v-if="step === 'upload'" class="space-y-4">
+        <div class="grid grid-cols-2 gap-1 rounded-lg bg-muted p-1">
+          <button
+            type="button"
+            class="flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+            :class="
+              origin === 'local'
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            @click="switchOrigin('local')"
+          >
+            <Upload class="size-3.5" />
+            本地上传
+          </button>
+          <button
+            type="button"
+            class="flex items-center justify-center gap-1.5 rounded-md px-3 py-1.5 text-xs font-medium transition-colors"
+            :class="
+              origin === 'files'
+                ? 'bg-background text-foreground shadow-sm'
+                : 'text-muted-foreground hover:text-foreground'
+            "
+            @click="switchOrigin('files')"
+          >
+            <FolderOpen class="size-3.5" />
+            从资料管理导入
+          </button>
+        </div>
+
+        <!-- 本地上传 -->
+        <label
+          v-if="origin === 'local'"
+          class="flex cursor-pointer flex-col items-center gap-2 rounded-lg border-2 border-dashed p-10 text-center transition-colors hover:border-primary/50"
+          :class="isDragging ? 'border-primary bg-primary/10 ring-2 ring-primary/30' : 'border-input'"
+          @dragenter="onDragEnter"
+          @dragover="onDragOver"
+          @dragleave="onDragLeave"
+          @drop="onDrop"
+        >
+          <input type="file" accept=".xlsx,.xls,.csv" class="hidden" @change="onFileChange" />
+          <Upload class="size-10" :class="isDragging ? 'text-primary' : 'text-muted-foreground'" />
+          <span class="text-sm font-medium">
+            {{ isDragging ? '松开鼠标以上传文件' : '拖拽文件到此处，或点击选择文件' }}
+          </span>
+          <span class="text-xs text-muted-foreground">支持 .xlsx, .xls, .csv 格式</span>
+        </label>
+
+        <!-- 从资料管理导入 -->
+        <div v-else class="space-y-3">
+          <div class="flex items-center gap-2">
+            <div class="relative flex-1">
+              <Search class="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+              <Input
+                v-model="repoSearch"
+                placeholder="搜索资料管理中的 Excel / CSV 文件..."
+                class="h-8 pl-8 text-xs"
+              />
+            </div>
+            <Button variant="outline" size="sm" class="h-8" :disabled="repoLoading" @click="loadRepoFiles">
+              <RefreshCw class="size-3.5" :class="repoLoading && 'animate-spin'" />
+              刷新
+            </Button>
+          </div>
+
+          <div v-if="repoLoading" class="flex items-center justify-center gap-2 rounded-lg border py-10 text-xs text-muted-foreground">
+            <Loader2 class="size-4 animate-spin" />
+            正在读取资料管理中的表格文件...
+          </div>
+
+          <div v-else-if="repoError" class="rounded-lg border border-destructive/30 bg-destructive/5 p-4 text-center text-xs text-destructive">
+            {{ repoError }}
+          </div>
+
+          <div v-else-if="repoFiles.length === 0" class="flex flex-col items-center gap-2 rounded-lg border border-dashed py-10 text-center">
+            <FileSpreadsheet class="size-8 text-muted-foreground/40" />
+            <p class="text-sm font-medium text-foreground">资料管理中暂无可导入的表格</p>
+            <p class="text-xs text-muted-foreground">请先在「资料管理」中上传 .xlsx、.xls 或 .csv 文件</p>
+          </div>
+
+          <div v-else-if="filteredRepoFiles.length === 0" class="rounded-lg border py-8 text-center text-xs text-muted-foreground">
+            没有匹配的表格文件
+          </div>
+
+          <div v-else class="max-h-64 divide-y overflow-y-auto rounded-lg border">
+            <button
+              v-for="node in filteredRepoFiles"
+              :key="node.path"
+              type="button"
+              class="flex w-full items-center gap-3 px-3.5 py-2.5 text-left transition-colors hover:bg-muted/50 disabled:opacity-60"
+              :disabled="repoPickingPath !== null"
+              @click="selectRepoFile(node)"
+            >
+              <span class="flex size-8 shrink-0 items-center justify-center rounded-md bg-emerald-500/15 text-emerald-600 dark:text-emerald-400">
+                <Loader2 v-if="repoPickingPath === node.path" class="size-4 animate-spin" />
+                <FileSpreadsheet v-else class="size-4" />
+              </span>
+              <div class="min-w-0 flex-1">
+                <p class="truncate text-sm font-medium text-foreground">{{ node.name }}</p>
+                <p class="truncate text-xs text-muted-foreground">{{ parentFolderOf(node.path) }}</p>
+              </div>
+              <span class="shrink-0 text-xs tabular-nums text-muted-foreground">
+                {{ formatFileSize(node.size) }}
+              </span>
+            </button>
+          </div>
+        </div>
+      </div>
 
       <!-- 映射预览 -->
       <div v-else-if="step === 'preview' && parseResult" class="space-y-4">

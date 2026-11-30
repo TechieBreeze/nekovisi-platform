@@ -8,6 +8,8 @@ export interface FileNode {
   /** 目录为 null（后端目录节点不返回 size） */
   size: number | null
   children: FileNode[] | null
+  /** 最近修改时间 ISO 字符串 */
+  updated_at?: string | null
 }
 
 export type FileTaskStatus = 'uploading' | 'completed' | 'failed'
