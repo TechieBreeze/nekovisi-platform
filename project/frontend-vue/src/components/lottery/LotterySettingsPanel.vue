@@ -1,8 +1,10 @@
 <script setup lang="ts">
-// 抽奖设置面板（05 §12 左栏）：名单来源（报名表/手动）、报名表与字段选择、允许重复
+// 抽奖设置面板（100% 消费主站语义令牌，亮暗主题统一；全部字段经 useLottery 持久化）
 import { computed, ref, watch } from 'vue'
+import { Tag } from 'lucide-vue-next'
 
 import { listForms, listRecords } from '@/api/registration'
+import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Select } from '@/components/ui/select'
 import { Switch } from '@/components/ui/switch'
@@ -13,22 +15,28 @@ import type { RegistrationForm } from '@/types/registration'
 const props = defineProps<{
   source: LotterySource
   contestId: string | null
+  nameField: string
+  manualText: string
+  prizeLabel: string
   allowRepeat: boolean
-  /** 是否加载中（名单来源变化时父级控制） */
   loading?: boolean
 }>()
 
 const emit = defineEmits<{
   'update:source': [value: LotterySource]
   'update:contestId': [value: string | null]
+  'update:nameField': [value: string]
+  'update:manualText': [value: string]
+  'update:prizeLabel': [value: string]
   'update:allowRepeat': [value: boolean]
-  'update:names': [value: string[]]
+  'update:names': [value: string[], opts?: { preserveResults?: boolean }]
 }>()
+
+const PRIZE_PRESETS = ['特等奖', '一等奖', '二等奖', '三等奖', '幸运奖']
 
 // ─── 报名表列表 ────────────────────────────────────────────────
 const forms = ref<RegistrationForm[]>([])
 const formsError = ref('')
-const nameField = ref('')
 
 async function loadForms() {
   formsError.value = ''
@@ -44,22 +52,15 @@ const currentForm = computed(() =>
   props.contestId ? forms.value.find((f) => String(f.id) === props.contestId) : undefined,
 )
 
-// 切换报名表时重置字段选择
-watch(
-  () => props.contestId,
-  () => {
-    nameField.value = ''
-  },
-)
-
 // ─── 报名记录 → 名单 ───────────────────────────────────────────
 const recordsLoading = ref(false)
 const recordsError = ref('')
 
 watch(
-  () => [props.source, props.contestId, nameField.value] as const,
-  async ([source, contestId, field]) => {
+  () => [props.source, props.contestId, props.nameField] as const,
+  async ([source, contestId, field], oldVal) => {
     if (source !== 'contest' || !contestId || !field) return
+    const isInitialHydrate = oldVal === undefined
     recordsLoading.value = true
     recordsError.value = ''
     try {
@@ -68,10 +69,10 @@ watch(
         .map((r) => String(r.data?.[field] ?? ''))
         .map((s) => s.trim())
         .filter(Boolean)
-      emit('update:names', names)
+      emit('update:names', names, { preserveResults: isInitialHydrate })
     } catch (err) {
       recordsError.value = (err as Error).message
-      emit('update:names', [])
+      if (!isInitialHydrate) emit('update:names', [])
     } finally {
       recordsLoading.value = false
     }
@@ -80,36 +81,66 @@ watch(
 )
 
 // ─── 手动名单 ──────────────────────────────────────────────────
-const manualText = ref('')
-
 watch(
   () => props.source,
   (source) => {
-    if (source === 'manual' && manualText.value) {
-      applyManual()
+    if (source === 'manual' && props.manualText.trim()) {
+      applyManual(props.manualText, true)
     }
   },
 )
 
-function applyManual() {
-  const names = manualText.value
+function applyManual(text: string, preserveResults = false) {
+  const names = text
     .split('\n')
     .map((l) => l.trim())
     .filter(Boolean)
-  emit('update:names', names)
+  emit('update:names', names, { preserveResults })
 }
 
 function onManualInput(text: string) {
-  manualText.value = text
-  applyManual()
+  emit('update:manualText', text)
+  applyManual(text, true)
 }
 </script>
 
 <template>
   <div class="space-y-5">
+    <!-- 本轮奖项标签（可选） -->
+    <div class="space-y-2">
+      <Label class="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+        <Tag class="size-3.5" />
+        当前奖项（可选）
+      </Label>
+      <Input
+        :model-value="prizeLabel"
+        placeholder="例如：一等奖、幸运奖..."
+        class="h-8 text-sm"
+        @update:model-value="emit('update:prizeLabel', String($event))"
+      />
+      <div class="flex flex-wrap gap-1.5">
+        <button
+          v-for="p in PRIZE_PRESETS"
+          :key="p"
+          type="button"
+          class="rounded-sm border px-2 py-0.5 text-[11px] font-medium transition-colors"
+          :class="
+            prizeLabel === p
+              ? 'border-primary bg-primary-muted text-primary'
+              : 'border-border bg-muted/40 text-muted-foreground hover:bg-muted hover:text-foreground'
+          "
+          @click="emit('update:prizeLabel', prizeLabel === p ? '' : p)"
+        >
+          {{ p }}
+        </button>
+      </div>
+    </div>
+
+    <div class="h-px bg-border" />
+
     <!-- 名单来源 -->
     <div class="space-y-2">
-      <Label class="text-xs font-medium uppercase tracking-wide text-muted-foreground">名单来源</Label>
+      <Label class="text-xs font-medium text-muted-foreground">名单来源</Label>
       <Select
         :model-value="source"
         :options="[
@@ -139,13 +170,13 @@ function onManualInput(text: string) {
           :model-value="nameField"
           placeholder="选择字段"
           :options="currentForm.fields.map((f) => ({ value: f.key, label: f.label }))"
-          @update:model-value="nameField = $event"
+          @update:model-value="emit('update:nameField', $event)"
         />
       </div>
 
       <p v-if="recordsLoading" class="text-xs text-muted-foreground">加载名单中...</p>
       <p v-else-if="recordsError" class="text-xs text-destructive">{{ recordsError }}</p>
-      <p v-else-if="contestId && nameField && !loading" class="text-xs text-muted-foreground">
+      <p v-else-if="contestId && nameField && !loading" class="text-xs text-success">
         已从报名表加载名单
       </p>
     </div>
@@ -156,16 +187,18 @@ function onManualInput(text: string) {
       <Textarea
         :model-value="manualText"
         placeholder="张三&#10;李四&#10;王五"
-        :rows="10"
+        :rows="8"
         class="resize-none text-sm"
         @update:model-value="onManualInput"
       />
     </div>
 
+    <div class="h-px bg-border" />
+
     <!-- 允许重复 -->
-    <div class="flex items-center justify-between py-2">
+    <div class="flex items-center justify-between py-1">
       <div class="space-y-0.5">
-        <Label class="text-sm">允许重复</Label>
+        <Label class="text-sm text-foreground">允许重复</Label>
         <p class="text-xs text-muted-foreground">关闭时已抽中不再出现</p>
       </div>
       <Switch
