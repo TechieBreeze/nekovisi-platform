@@ -184,7 +184,7 @@ const pages = computed<AwardSlide[]>(() => {
   for (const def of MEDAL_DEFS) {
     for (const group of groups) {
       const matched = rows.value.filter(
-        (r) => r.medal === def.medal && (group === '' ? true : r.group === group),
+        (r) => !r.starred && r.medal === def.medal && (group === '' ? true : r.group === group),
       )
       if (matched.length === 0) continue
 

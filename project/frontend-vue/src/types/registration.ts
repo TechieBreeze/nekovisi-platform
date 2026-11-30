@@ -10,6 +10,8 @@ export interface RegistrationForm {
   fields: FieldDef[]
   /** source -> 组别 */
   source_groups: Record<string, string>
+  /** 标记为打星（不计正式排名与奖牌）的组别名称列表 */
+  starred_groups?: string[]
   /** source -> 记录数 */
   source_counts: Record<string, number>
   created_at: string

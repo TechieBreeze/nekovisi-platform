@@ -242,6 +242,14 @@ public class DomjudgeWebClient {
      * 设置 group 的 external id（通过 Web 编辑页面）— 对应 set_group_external_id
      */
     public synchronized Map<String, Object> setGroupExternalId(int categoryId, String externalId, String name) {
+        return setGroupAttributes(categoryId, externalId, name, null, null);
+    }
+
+    /**
+     * 更新 group 的 external id、名称及可选排序权重/颜色（用于区分正式组 sortorder=0 与打星组 sortorder=1）。
+     */
+    public synchronized Map<String, Object> setGroupAttributes(int categoryId, String externalId, String name,
+                                                               Integer sortorder, String color) {
         try {
             ensureLogin();
             String editUrl = baseUrl + "/jury/categories/" + categoryId + "/edit";
@@ -265,6 +273,12 @@ public class DomjudgeWebClient {
             }
             formData.put("team_category[externalid]", externalId);
             formData.put("team_category[name]", name);
+            if (sortorder != null) {
+                formData.put("team_category[sortorder]", String.valueOf(sortorder));
+            }
+            if (color != null) {
+                formData.put("team_category[color]", color);
+            }
             formData.put("team_category[save]", "");
             HttpResponse<String> r = postForm(editUrl, formData);
             String finalUrl = r.uri().toString();

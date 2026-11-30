@@ -123,28 +123,56 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
                         rgb));
             }
 
-            // scoreboard rows
+            // scoreboard rows（先拉默认最低 sortorder，再补充拉取其他非隐藏 sortorder 如打星组 sortorder=1）
             List<OjScoreboardBase.ScoreboardRow> rows = new ArrayList<>();
-            for (Object rowObj : asList(scoreboard.get("rows"))) {
-                Map<String, Object> row = asMap(rowObj);
-                List<OjScoreboardBase.ProblemResult> probResults = new ArrayList<>();
-                for (Object prObj : asList(row.get("problems"))) {
-                    Map<String, Object> pr = asMap(prObj);
-                    probResults.add(new OjScoreboardBase.ProblemResult(
-                            strOrEmpty(pr.get("problem_id")),
-                            toInt(pr.get("num_judged"), 0),
-                            toInt(pr.get("num_pending"), 0),
-                            boolVal(pr.get("solved")),
-                            toInt(pr.get("time"), 0),
-                            boolVal(pr.get("first_to_solve"))));
+            java.util.Set<String> seenTeamIds = new java.util.HashSet<>();
+            appendScoreboardRows(scoreboard, rows, seenTeamIds);
+
+            // 若比赛存在多个非隐藏 group sortorder（例如正式组=0、打星组=1），DOMjudge CCS API 单次调用只返回单个 sortorder，
+            // 需按其余 sortorder 补充拉取并合并，避免打星队伍在榜单中消失。
+            try {
+                List<Map<String, Object>> rawGroups = asMapList(client.getJson(baseUrl, username, password,
+                        apiUrl(baseUrl, "/contests/" + contestId + "/groups"), TIMEOUT_SECONDS));
+                java.util.Set<String> usedGroupIds = new java.util.HashSet<>();
+                for (OjScoreboardBase.ScoreboardTeam t : teams.values()) {
+                    if (!t.hidden() && t.groupIds() != null) {
+                        usedGroupIds.addAll(t.groupIds());
+                    }
                 }
-                Map<String, Object> score = asMap(row.get("score"));
-                rows.add(new OjScoreboardBase.ScoreboardRow(
-                        toInt(row.get("rank"), 0),
-                        String.valueOf(row.get("team_id")),
-                        toInt(score.get("num_solved"), 0),
-                        toInt(score.get("total_time"), 0),
-                        probResults));
+                java.util.TreeSet<Integer> sortorders = new java.util.TreeSet<>();
+                for (Map<String, Object> g : rawGroups) {
+                    if (boolVal(g.get("hidden"))) continue;
+                    String gid = strOrEmpty(g.get("id"));
+                    String catId = strOrEmpty(g.get("categoryid"));
+                    if (!usedGroupIds.contains(gid) && !usedGroupIds.contains(catId)) continue;
+                    if (g.get("sortorder") != null) {
+                        sortorders.add(toInt(g.get("sortorder"), 0));
+                    }
+                }
+                if (sortorders.size() > 1) {
+                    Integer lowestSort = sortorders.first();
+                    boolean mergedExtra = false;
+                    for (Integer so : sortorders) {
+                        if (so.equals(lowestSort)) continue;
+                        try {
+                            Map<String, Object> extraSb = asMap(client.getJson(baseUrl, username, password,
+                                    apiUrl(baseUrl, "/contests/" + contestId + "/scoreboard?public=" + publicBoard + "&sortorder=" + so),
+                                    TIMEOUT_SECONDS));
+                            if (appendScoreboardRows(extraSb, rows, seenTeamIds) > 0) {
+                                mergedExtra = true;
+                            }
+                        } catch (Exception extraEx) {
+                            log.debug("拉取额外 sortorder={} 榜单失败，已忽略: {}", so, extraEx.getMessage());
+                        }
+                    }
+                    if (mergedExtra) {
+                        rows.sort(Comparator.comparingInt(OjScoreboardBase.ScoreboardRow::numSolved).reversed()
+                                .thenComparingInt(OjScoreboardBase.ScoreboardRow::totalTime)
+                                .thenComparingInt(OjScoreboardBase.ScoreboardRow::rank));
+                    }
+                }
+            } catch (Exception groupEx) {
+                log.debug("读取 DOMjudge groups 以合并多 sortorder 榜单失败，回退默认榜单: {}", groupEx.getMessage());
             }
 
             Map<String, Object> stateRaw = asMap(scoreboard.get("state"));
@@ -290,6 +318,37 @@ public class OjScoreboardDomjudge implements OjScoreboardBase.OjScoreboardAdapte
     }
 
     // ==================== JSON 取值辅助 ====================
+
+    private static int appendScoreboardRows(Map<String, Object> scoreboard,
+                                            List<OjScoreboardBase.ScoreboardRow> rows,
+                                            java.util.Set<String> seenTeamIds) {
+        int added = 0;
+        for (Object rowObj : asList(scoreboard.get("rows"))) {
+            Map<String, Object> row = asMap(rowObj);
+            String teamId = String.valueOf(row.get("team_id"));
+            if (!seenTeamIds.add(teamId)) continue;
+            List<OjScoreboardBase.ProblemResult> probResults = new ArrayList<>();
+            for (Object prObj : asList(row.get("problems"))) {
+                Map<String, Object> pr = asMap(prObj);
+                probResults.add(new OjScoreboardBase.ProblemResult(
+                        strOrEmpty(pr.get("problem_id")),
+                        toInt(pr.get("num_judged"), 0),
+                        toInt(pr.get("num_pending"), 0),
+                        boolVal(pr.get("solved")),
+                        toInt(pr.get("time"), 0),
+                        boolVal(pr.get("first_to_solve"))));
+            }
+            Map<String, Object> score = asMap(row.get("score"));
+            rows.add(new OjScoreboardBase.ScoreboardRow(
+                    toInt(row.get("rank"), 0),
+                    teamId,
+                    toInt(score.get("num_solved"), 0),
+                    toInt(score.get("total_time"), 0),
+                    probResults));
+            added++;
+        }
+        return added;
+    }
 
     @SuppressWarnings("unchecked")
     private static Map<String, Object> asMap(Object o) {

@@ -1453,19 +1453,28 @@ public class ContestsController {
         // 排序：num_solved DESC, total_time ASC
         teamResults.sort(Comparator.comparingInt((Map<String, Object> r) -> (int) r.get("num_solved")).reversed()
                 .thenComparingInt(r -> (int) r.get("total_time")));
-        // rank（同分同名次）
-        for (int i = 0; i < teamResults.size(); i++) {
-            Map<String, Object> row = teamResults.get(i);
-            if (i > 0) {
-                Map<String, Object> prev = teamResults.get(i - 1);
-                if (row.get("num_solved").equals(prev.get("num_solved"))
-                        && row.get("total_time").equals(prev.get("total_time"))) {
-                    row.put("rank", prev.get("rank"));
-                } else {
-                    row.put("rank", i + 1);
-                }
+        Set<String> starredGroups = scoreboardService.getStarredGroups(contest);
+        // rank（打星队不占正式名次，正式队同分同名次）
+        int officialCount = 0;
+        Integer prevSolved = null;
+        Integer prevTime = null;
+        int prevRank = 0;
+        for (Map<String, Object> row : teamResults) {
+            String grp = row.get("group") == null ? "" : String.valueOf(row.get("group")).trim();
+            boolean isStarred = !grp.isEmpty() && starredGroups.contains(grp);
+            row.put("starred", isStarred);
+            if (isStarred) {
+                row.put("rank", null);
             } else {
-                row.put("rank", 1);
+                officialCount++;
+                int solved = ((Number) row.get("num_solved")).intValue();
+                int time = ((Number) row.get("total_time")).intValue();
+                int assignedRank = (prevSolved != null && prevSolved == solved && prevTime != null && prevTime == time)
+                        ? prevRank : officialCount;
+                row.put("rank", assignedRank);
+                prevSolved = solved;
+                prevTime = time;
+                prevRank = assignedRank;
             }
         }
 
@@ -1508,6 +1517,9 @@ public class ContestsController {
                 Map<String, Object> gf = new LinkedHashMap<>();
                 gf.put("id", gid);
                 gf.put("name", g);
+                if (starredGroups.contains(g)) {
+                    gf.put("starred", true);
+                }
                 groupsForFeed.add(gf);
             }
             if (hasGroup) {

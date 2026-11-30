@@ -327,12 +327,19 @@ public class EventFeedService {
             if (raw == null) raw = scoreboardService.fetchScoreboardFromOj(contestId, false);
             Contest contest = contestRepository.findById(contestId).orElseThrow();
             var mapping = scoreboardService.buildTeamGroupMapping(contest, new ArrayList<>(raw.teams().keySet()));
+            Set<String> starredGroups = scoreboardService.getStarredGroups(contest);
             groups = new ArrayList<>();
             teamGroups = new LinkedHashMap<>();
             Map<String, String> groupIds = new LinkedHashMap<>();
             for (String name : mapping.groupNames()) {
                 String id = "g-" + java.util.UUID.nameUUIDFromBytes(name.getBytes(StandardCharsets.UTF_8));
-                groups.add(Map.of("id", id, "name", name));
+                Map<String, Object> gObj = new LinkedHashMap<>();
+                gObj.put("id", id);
+                gObj.put("name", name);
+                if (starredGroups.contains(name)) {
+                    gObj.put("starred", true);
+                }
+                groups.add(gObj);
                 groupIds.put(name, id);
             }
             for (var entry : mapping.teamGroupMap().entrySet()) {
@@ -440,10 +447,21 @@ public class EventFeedService {
         Map<String, String> orgIdMap = buildOrganizations(events, organizations, raw.teams());
 
         // EVENT 5.5: groups（可选，在 organizations 之后、problems 之前）
+        Set<String> starredGroupNames = scoreboardService != null
+                ? scoreboardService.getStarredGroups(contest) : Set.of();
+        Set<String> starredGroupIds = new LinkedHashSet<>();
         if (groups != null) {
             for (Map<String, Object> grp : groups) {
-                events.add(makeEvent("groups", String.valueOf(grp.get("id")),
-                        linkedMap("id", grp.get("id"), "name", grp.get("name"))));
+                String gid = String.valueOf(grp.get("id"));
+                String gname = grp.get("name") == null ? "" : String.valueOf(grp.get("name")).trim();
+                boolean isStarred = Boolean.TRUE.equals(grp.get("starred"))
+                        || (!gname.isEmpty() && starredGroupNames.contains(gname));
+                Map<String, Object> gData = linkedMap("id", grp.get("id"), "name", grp.get("name"));
+                if (isStarred) {
+                    gData.put("starred", true);
+                    starredGroupIds.add(gid);
+                }
+                events.add(makeEvent("groups", gid, gData));
             }
         }
 
@@ -473,7 +491,11 @@ public class EventFeedService {
                 teamData.put("hidden", true);
             }
             if (teamGroups != null && teamGroups.containsKey(tid)) {
-                teamData.put("group_ids", List.of(teamGroups.get(tid)));
+                String gid = teamGroups.get(tid);
+                teamData.put("group_ids", List.of(gid));
+                if (starredGroupIds.contains(gid)) {
+                    teamData.put("starred", true);
+                }
             }
             events.add(makeEvent("teams", tid, teamData));
         }

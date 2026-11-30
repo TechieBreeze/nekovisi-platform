@@ -16,6 +16,7 @@ public class FormResponse {
     private String name;
     private List<Object> fields = new ArrayList<>();
     private Map<String, Object> sourceGroups = new HashMap<>();
+    private List<String> starredGroups = new ArrayList<>();
     private Map<String, Object> sourceCounts = new HashMap<>();
     private LocalDateTime createdAt;
     private LocalDateTime updatedAt;

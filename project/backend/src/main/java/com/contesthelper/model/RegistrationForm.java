@@ -33,6 +33,10 @@ public class RegistrationForm {
     @JdbcTypeCode(SqlTypes.JSON)
     private Map<String, Object> sourceGroups = new HashMap<>();
 
+    @Column(name = "starred_groups", nullable = false)
+    @JdbcTypeCode(SqlTypes.JSON)
+    private List<String> starredGroups = new ArrayList<>();
+
     @Column(name = "created_at", nullable = false)
     private LocalDateTime createdAt;
 

@@ -587,9 +587,20 @@ public class ContestPushService {
         // --- 6. 创建/确认 Group（每个 account_type 独立的 category）---
         // 正赛和热身赛各自有独立的 category，不共用
         // external_id 格式: {prefix}-{account_type}-{group_name}
+        Set<String> starredGroups = new LinkedHashSet<>();
+        if (form != null && form.getStarredGroups() != null) {
+            for (String sg : form.getStarredGroups()) {
+                if (sg != null && !sg.isBlank()) {
+                    starredGroups.add(sg.trim());
+                }
+            }
+        }
         for (Map.Entry<String, String> e : expectedGroups.entrySet()) {
             String groupId = e.getKey();
             String groupName = e.getValue();
+            boolean isStarredGroup = starredGroups.contains(groupName);
+            int expectedSortorder = isStarredGroup ? 1 : 0;
+            String expectedColor = isStarredGroup ? "#f59e0b" : "";
             String trackedKey = accountType + ":" + groupId;
             String groupExtId = contest.getPrefix() + "-" + accountType + "-" + asciiSlugify(groupName);
 
@@ -602,18 +613,27 @@ public class ContestPushService {
                         : (contest.getOjContestId() != null ? contest.getOjContestId() : contest.getPrefix());
 
                 if (!force) {
-                    // 非 force 模式：验证 group 是否仍存在于 DOMjudge
+                    // 非 force 模式：验证 group 是否仍存在于 DOMjudge，并同步打星 sortorder
                     try {
                         HttpResponse<String> resp = domjudgeClient.getRaw(baseUrl, username, password,
                                 "/api/v4/contests/" + verifyCid + "/groups/" + actualGid, 10);
                         if (resp.statusCode() == 200) {
-                            // 存在，补全缺失的 categoryid
-                            if (entityNameRaw != null && !entityNameRaw.isEmpty() && !entityNameRaw.contains("|")) {
-                                Object catId = parseMap(resp.body()).get("categoryid");
-                                if (catId != null) {
-                                    trackedGroups.get(trackedKey).setEntityName(actualGid + "|" + catId);
-                                    contestOjEntityRepository.save(trackedGroups.get(trackedKey));
-                                }
+                            Map<String, Object> existing = parseMap(resp.body());
+                            Object catId = existing.get("categoryid");
+                            if (catId == null && entityNameRaw != null && entityNameRaw.contains("|")) {
+                                String[] parts = entityNameRaw.split("\\|");
+                                catId = parts.length >= 2 ? parts[1] : null;
+                            }
+                            if (entityNameRaw != null && !entityNameRaw.isEmpty() && !entityNameRaw.contains("|") && catId != null) {
+                                trackedGroups.get(trackedKey).setEntityName(actualGid + "|" + catId);
+                                contestOjEntityRepository.save(trackedGroups.get(trackedKey));
+                            }
+                            Integer actualSort = existing.get("sortorder") instanceof Number n ? n.intValue() : null;
+                            if (catId != null && (actualSort == null || actualSort != expectedSortorder)) {
+                                DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(),
+                                        ojConfig.getBaseUrl(), username, password);
+                                wc.setGroupAttributes(Integer.parseInt(String.valueOf(catId)),
+                                        groupExtId, groupName, expectedSortorder, expectedColor);
                             }
                             continue;
                         } else if (resp.statusCode() == 404) {
@@ -653,14 +673,18 @@ public class ContestPushService {
                             }
                             Object extId = existing.get("externalid");
                             Object idVal = existing.get("id");
-                            if (!groupExtId.equals(String.valueOf(extId)) && !groupExtId.equals(String.valueOf(idVal))) {
-                                // external_id 不对，通过 Web 修正
+                            Integer actualSort = existing.get("sortorder") instanceof Number n ? n.intValue() : null;
+                            boolean extMismatch = !groupExtId.equals(String.valueOf(extId)) && !groupExtId.equals(String.valueOf(idVal));
+                            boolean sortMismatch = actualSort == null || actualSort != expectedSortorder;
+                            if (extMismatch || sortMismatch) {
+                                // external_id 或打星 sortorder 不对，通过 Web 修正
                                 if (catId != null) {
                                     DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(),
                                             ojConfig.getBaseUrl(), username, password);
-                                    Map<String, Object> wresult = wc.setGroupExternalId(
-                                            Integer.parseInt(String.valueOf(catId)), groupExtId, groupName);
-                                    if (Boolean.TRUE.equals(wresult.get("ok"))) {
+                                    Map<String, Object> wresult = wc.setGroupAttributes(
+                                            Integer.parseInt(String.valueOf(catId)), groupExtId, groupName,
+                                            expectedSortorder, expectedColor);
+                                    if (Boolean.TRUE.equals(wresult.get("ok")) && extMismatch) {
                                         // 更新 tracked entity_name
                                         trackedGroups.get(trackedKey).setEntityName(groupExtId + "|" + catId);
                                         contestOjEntityRepository.save(trackedGroups.get(trackedKey));
@@ -692,6 +716,13 @@ public class ContestPushService {
                         Map<String, Object> ext = parseMap(existResp.body());
                         String extId = ext.get("id") != null ? String.valueOf(ext.get("id")) : groupExtId;
                         String extCat = ext.get("categoryid") != null ? String.valueOf(ext.get("categoryid")) : null;
+                        Integer actualSort = ext.get("sortorder") instanceof Number n ? n.intValue() : null;
+                        if (extCat != null && (actualSort == null || actualSort != expectedSortorder)) {
+                            DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(),
+                                    ojConfig.getBaseUrl(), username, password);
+                            wc.setGroupAttributes(Integer.parseInt(extCat), groupExtId, groupName,
+                                    expectedSortorder, expectedColor);
+                        }
                         trackEntity(contestId, "group", trackedKey, extCat != null ? extId + "|" + extCat : extId);
                         continue;
                     }
@@ -700,6 +731,10 @@ public class ContestPushService {
                 }
                 Map<String, String> gdata = new LinkedHashMap<>();
                 gdata.put("name", groupName);
+                gdata.put("sortorder", String.valueOf(expectedSortorder));
+                if (isStarredGroup) {
+                    gdata.put("color", expectedColor);
+                }
                 HttpResponse<String> resp = domjudgeClient.postFormRaw(baseUrl, username, password,
                         "/api/v4/contests/" + createCid + "/groups", gdata, 30);
                 if (resp.statusCode() == 200 || resp.statusCode() == 201) {
@@ -723,12 +758,13 @@ public class ContestPushService {
                         }
                     }
 
-                    // 通过 Web 设置 external id（API 创建时无法指定 external_id）
+                    // 通过 Web 设置 external id 与打星 sortorder/color（API 创建时无法指定 external_id）
                     if (categoryId != null) {
                         DomjudgeWebClient wc = webClientFactory.get(ojConfig.getId(),
                                 ojConfig.getBaseUrl(), username, password);
-                        Map<String, Object> result = wc.setGroupExternalId(
-                                Integer.parseInt(categoryId), groupExtId, groupName);
+                        Map<String, Object> result = wc.setGroupAttributes(
+                                Integer.parseInt(categoryId), groupExtId, groupName,
+                                expectedSortorder, expectedColor);
                         if (Boolean.TRUE.equals(result.get("ok"))) {
                             // 验证：通过 API 确认 external_id 确实生效了
                             try {

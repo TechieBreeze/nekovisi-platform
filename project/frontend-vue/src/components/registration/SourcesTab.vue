@@ -1,11 +1,11 @@
 <script setup lang="ts">
 // 数据来源 Tab（05 §3.2）：来源列表 ⇄ 来源明细
-import { ref } from 'vue'
+import { computed, ref } from 'vue'
 
-import { Download, Trash2, Upload } from 'lucide-vue-next'
+import { Download, Star, Trash2, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
-import { deleteBySource, downloadExport, setSourceGroup } from '@/api/registration'
+import { deleteBySource, downloadExport, setGroupStarred, setSourceGroup } from '@/api/registration'
 import { ConfirmDialog, EmptyState } from '@/components/common'
 import { Button } from '@/components/ui/button'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -29,10 +29,32 @@ const selectedSource = ref<string | null>(null)
 // ── 列表视图状态 ──────────────────────────────────────────
 const editingGroup = ref<string | null>(null)
 const groupValue = ref('')
+const togglingGroup = ref<string | null>(null)
 const selectedSources = ref<Set<string>>(new Set())
 const exporting = ref(false)
 const deleteTarget = ref<string | null>(null)
 const deleting = ref(false)
+
+const starredGroupSet = computed(() => new Set(props.form.starred_groups ?? []))
+
+function isGroupStarred(group: string | undefined): boolean {
+  return !!group && starredGroupSet.value.has(group)
+}
+
+async function handleToggleStarred(group: string) {
+  if (!group || props.form.frozen || togglingGroup.value) return
+  const nextStarred = !isGroupStarred(group)
+  togglingGroup.value = group
+  try {
+    const updated = await setGroupStarred(props.formId, { group, starred: nextStarred })
+    toast.success(nextStarred ? `已将「${group}」设为打星组` : `已将「${group}」恢复为正式组`)
+    emit('updated', updated)
+  } catch (err) {
+    toastErrorUnlessFrozen(err, '打星设置更新失败')
+  } finally {
+    togglingGroup.value = null
+  }
+}
 
 function toggleSource(source: string) {
   const next = new Set(selectedSources.value)
@@ -174,6 +196,7 @@ async function confirmDelete() {
             </th>
             <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">来源名称</th>
             <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">组别</th>
+            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">参赛性质</th>
             <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">记录数</th>
             <th class="w-[100px] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">操作</th>
           </tr>
@@ -216,6 +239,33 @@ async function confirmDelete() {
                 {{ form.source_groups[source] || '未设置' }}
               </span>
             </td>
+            <td class="px-3 py-2" @click.stop>
+              <button
+                v-if="form.source_groups[source]"
+                type="button"
+                class="inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-xs font-medium transition-colors"
+                :class="
+                  isGroupStarred(form.source_groups[source])
+                    ? 'border-amber-500/40 bg-amber-500/15 text-amber-700 hover:bg-amber-500/25 dark:text-amber-300'
+                    : 'border-border bg-background text-muted-foreground hover:bg-muted hover:text-foreground'
+                "
+                :disabled="form.frozen || togglingGroup === form.source_groups[source]"
+                :aria-pressed="isGroupStarred(form.source_groups[source])"
+                :title="
+                  form.frozen
+                    ? '该报名表已被归档比赛冻结'
+                    : '按组别生效：打星组在 DOMjudge、榜单排名、奖牌与滚榜中均不占正式名次'
+                "
+                @click="handleToggleStarred(form.source_groups[source]!)"
+              >
+                <Star
+                  class="size-3"
+                  :class="isGroupStarred(form.source_groups[source]) ? 'fill-current' : 'opacity-50'"
+                />
+                {{ isGroupStarred(form.source_groups[source]) ? '打星组' : '正式组' }}
+              </button>
+              <span v-else class="text-xs text-muted-foreground" title="请先为该来源设置组别">—</span>
+            </td>
             <td class="px-3 py-2 text-muted-foreground">{{ form.source_counts[source] ?? 0 }}</td>
             <td class="px-3 py-2">
               <div class="flex justify-end gap-1" @click.stop>
@@ -239,6 +289,9 @@ async function confirmDelete() {
         </tbody>
       </table>
     </div>
+    <p v-if="form.sources.length > 0" class="text-xs text-muted-foreground">
+      打星设置按「组别」生效：点击参赛性质切换为「打星组」后，同组所有队伍在 DOMjudge（独立排序权重）、榜单排名、奖牌计算及滚榜中均按打星处理，不占正式名次与奖牌。
+    </p>
 
     <!-- 删除确认（ConfirmDialog danger 级） -->
     <ConfirmDialog

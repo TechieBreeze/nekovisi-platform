@@ -122,6 +122,7 @@ public class RegistrationController {
         r.setName(form.getName());
         r.setFields(normalizeFieldDefs(form.getFields()));
         r.setSourceGroups(form.getSourceGroups() == null ? new HashMap<>() : new HashMap<>(form.getSourceGroups()));
+        r.setStarredGroups(normalizeStarredGroups(form.getStarredGroups()));
         r.setSourceCounts(sourceCounts == null ? new HashMap<>() : sourceCounts);
         r.setCreatedAt(form.getCreatedAt());
         r.setUpdatedAt(form.getUpdatedAt());
@@ -396,6 +397,7 @@ public class RegistrationController {
             Map<String, Object> newGroups = new HashMap<>(form.getSourceGroups());
             newGroups.remove(source);
             form.setSourceGroups(newGroups);
+            pruneStarredGroups(form);
         }
         cleanupEmptyGroupMappings(formId);
         form = forms.save(form);
@@ -453,6 +455,7 @@ public class RegistrationController {
             }
         }
         form.setSourceGroups(groups);
+        pruneStarredGroups(form);
         form.setUpdatedAt(LocalDateTime.now());
         cleanupEmptyGroupMappings(formId);
         form = forms.save(form);
@@ -460,6 +463,68 @@ public class RegistrationController {
         List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
         Map<String, Object> sourceCounts = records.countBySource(form.getId());
         return formToResponse(form, count, sources, sourceCounts);
+    }
+
+    /** 设置报名表中某个组别是否为打星组（不计正式排名与奖牌，DOMjudge 同步为独立 sortorder） */
+    @PutMapping("/forms/{formId}/group-starred")
+    @Transactional
+    public FormResponse setGroupStarred(@PathVariable Long formId, @RequestBody Map<String, Object> payload) {
+        RegistrationForm form = formGuard.requireWritable(formId);
+        String group = String.valueOf(payload.getOrDefault("group", "")).trim();
+        if (group.isEmpty()) {
+            throw ApiException.badRequest("group 不能为空");
+        }
+        Set<String> existingGroups = form.getSourceGroups() == null ? Set.of()
+                : form.getSourceGroups().values().stream()
+                .filter(Objects::nonNull)
+                .map(v -> String.valueOf(v).trim())
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toSet());
+        if (!existingGroups.contains(group)) {
+            throw ApiException.badRequest("组别「" + group + "」不存在于当前报名表的来源分组中");
+        }
+        boolean starred = Boolean.TRUE.equals(payload.get("starred"))
+                || "true".equalsIgnoreCase(String.valueOf(payload.get("starred")));
+        LinkedHashSet<String> next = new LinkedHashSet<>(normalizeStarredGroups(form.getStarredGroups()));
+        if (starred) {
+            next.add(group);
+        } else {
+            next.remove(group);
+        }
+        form.setStarredGroups(new ArrayList<>(next));
+        form.setUpdatedAt(LocalDateTime.now());
+        form = forms.save(form);
+        long count = records.countByFormId(form.getId());
+        List<String> sources = records.findDistinctNonEmptySourceByFormId(form.getId());
+        Map<String, Object> sourceCounts = records.countBySource(form.getId());
+        return formToResponse(form, count, sources, sourceCounts);
+    }
+
+    private static List<String> normalizeStarredGroups(List<String> raw) {
+        if (raw == null || raw.isEmpty()) return new ArrayList<>();
+        LinkedHashSet<String> dedup = new LinkedHashSet<>();
+        for (String s : raw) {
+            if (s != null && !s.isBlank()) {
+                dedup.add(s.trim());
+            }
+        }
+        return new ArrayList<>(dedup);
+    }
+
+    private static void pruneStarredGroups(RegistrationForm form) {
+        List<String> current = normalizeStarredGroups(form.getStarredGroups());
+        if (current.isEmpty()) {
+            form.setStarredGroups(new ArrayList<>());
+            return;
+        }
+        Set<String> active = form.getSourceGroups() == null ? Set.of()
+                : form.getSourceGroups().values().stream()
+                .filter(Objects::nonNull)
+                .map(v -> String.valueOf(v).trim())
+                .filter(s -> !s.isEmpty())
+                .collect(Collectors.toSet());
+        current.removeIf(g -> !active.contains(g));
+        form.setStarredGroups(current);
     }
 
     @PostMapping("/forms/{formId}/import")

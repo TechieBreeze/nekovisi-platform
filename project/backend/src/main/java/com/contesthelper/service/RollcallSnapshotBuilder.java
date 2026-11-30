@@ -19,20 +19,22 @@ public final class RollcallSnapshotBuilder {
 
         List<Map<String, Object>> rows = new ArrayList<>(ranking.size());
         Set<String> groupNames = new LinkedHashSet<>();
+        int officialRank = 0;
         for (int i = 0; i < ranking.size(); i++) {
             var score = ranking.get(i);
             String group = score.group() == null ? "" : score.group();
             if (!group.isBlank()) {
                 groupNames.add(group);
             }
-            if (grouped && score.solved() > 0 && group.isBlank()) {
+            if (grouped && !score.starred() && score.solved() > 0 && group.isBlank()) {
                 throw ApiException.conflict("分组奖项需要队伍组别；此缓存缺少组别，请重新抓取完整比赛数据");
             }
             Map<String, Object> row = new LinkedHashMap<>();
             row.put("team_id", score.teamId());
-            row.put("rank", i + 1);
+            row.put("rank", score.starred() ? 0 : ++officialRank);
             row.put("num_solved", score.solved());
             row.put("group", group);
+            row.put("starred", score.starred());
             rows.add(row);
         }
 

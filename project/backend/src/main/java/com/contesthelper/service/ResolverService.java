@@ -535,6 +535,7 @@ public class ResolverService {
                         contest, new ArrayList<>(raw.teams().keySet()));
                 List<String> groupNames = tgm.groupNames();
                 Map<String, String> teamGroupMap = tgm.teamGroupMap();
+                Set<String> starredGroups = scoreboardService.getStarredGroups(contest);
                 Map<String, Object> medalConfig = contest.getMedalConfig() != null
                         ? contest.getMedalConfig() : defaultMedalConfig();
 
@@ -546,11 +547,14 @@ public class ResolverService {
                     // 有有效分组
                     List<Map<String, Object>> rowsForMedals = new ArrayList<>();
                     for (OjScoreboardBase.ScoreboardRow r : raw.rows()) {
+                        String grp = teamGroupMap.get(r.teamId());
+                        boolean isStarred = grp != null && starredGroups.contains(grp);
                         rowsForMedals.add(resultMap(
                                 "rank", r.rank(),
                                 "num_solved", r.numSolved(),
                                 "team_id", r.teamId(),
-                                "group", teamGroupMap.get(r.teamId())));
+                                "group", grp,
+                                "starred", isStarred));
                     }
                     // 构建 groups 配置
                     Map<String, Object> medalConfigWithGroups;
@@ -571,9 +575,14 @@ public class ResolverService {
                     groupsForFeed = new ArrayList<>();
                     Map<String, String> nameToGid = new LinkedHashMap<>();
                     for (int i = 0; i < groupNames.size(); i++) {
+                        String gName = groupNames.get(i);
                         String gid = "group-g" + (i + 1);
-                        groupsForFeed.add(resultMap("id", gid, "name", groupNames.get(i)));
-                        nameToGid.put(groupNames.get(i), gid);
+                        Map<String, Object> gf = resultMap("id", gid, "name", gName);
+                        if (starredGroups.contains(gName)) {
+                            gf.put("starred", true);
+                        }
+                        groupsForFeed.add(gf);
+                        nameToGid.put(gName, gid);
                     }
                     teamGroupsForFeed = new LinkedHashMap<>();
                     for (Map.Entry<String, String> e : teamGroupMap.entrySet()) {

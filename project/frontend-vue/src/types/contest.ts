@@ -265,7 +265,7 @@ export interface ProblemResult {
 }
 
 export interface ScoreboardRow {
-  rank: number
+  rank: number | null
   team_id: string
   team_name: string
   organization: string
@@ -275,6 +275,7 @@ export interface ScoreboardRow {
   registration_data: Record<string, string>
   medal: 'gold' | 'silver' | 'bronze' | null
   group?: string | null
+  starred?: boolean
 }
 
 export interface ScoreboardState {

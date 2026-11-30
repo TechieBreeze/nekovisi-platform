@@ -60,18 +60,33 @@ defineExpose({ medalCounts })
         <tr
           v-for="row in scoreboard.rows"
           :key="row.team_id"
-          :class="cn('border-b transition-colors duration-100 last:border-0 hover:bg-muted/30', medalRowClass(row.medal))"
+          :class="
+            cn(
+              'border-b transition-colors duration-100 last:border-0 hover:bg-muted/30',
+              row.starred ? 'opacity-75' : medalRowClass(row.medal),
+            )
+          "
         >
-          <td class="px-3 py-1.5 font-mono">{{ row.rank }}</td>
+          <td class="px-3 py-1.5 font-mono">
+            <span v-if="row.starred" class="font-semibold text-amber-600 dark:text-amber-400" title="打星参赛，不计正式排名">*</span>
+            <span v-else>{{ row.rank ?? '—' }}</span>
+          </td>
           <td class="px-3 py-1.5 font-medium">
             <span>{{ row.team_name }}</span>
+            <span
+              v-if="row.starred"
+              class="ml-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+            >
+              ★ 打星
+            </span>
             <span v-if="row.group" class="ml-1.5 rounded bg-muted px-1.5 py-0.5 text-[11px] font-normal text-muted-foreground">{{ row.group }}</span>
           </td>
           <td class="px-3 py-1.5 text-muted-foreground">{{ row.organization }}</td>
           <td class="px-3 py-1.5 text-center font-semibold">{{ row.num_solved }}</td>
           <td class="px-3 py-1.5 text-center text-muted-foreground">{{ row.total_time }}</td>
           <td class="px-3 py-1.5 text-center text-xs">
-            <span v-if="row.medal" :class="cn('font-medium', row.medal === 'gold' && 'text-medal-gold', row.medal === 'silver' && 'text-medal-silver', row.medal === 'bronze' && 'text-medal-bronze')">
+            <span v-if="row.starred" class="text-muted-foreground">打星</span>
+            <span v-else-if="row.medal" :class="cn('font-medium', row.medal === 'gold' && 'text-medal-gold', row.medal === 'silver' && 'text-medal-silver', row.medal === 'bronze' && 'text-medal-bronze')">
               {{ MEDAL_LABELS[row.medal] }}
             </span>
           </td>

@@ -32,7 +32,10 @@ const emit = defineEmits<{
 
 const rooms = ref<Awaited<ReturnType<typeof listRooms>>>([])
 const sourceGroups = ref<Record<string, string>>({})
+const starredGroups = ref<string[]>([])
 const sourceCounts = ref<Record<string, number>>({})
+
+const starredGroupSet = computed(() => new Set(starredGroups.value))
 
 const editOpen = ref(false)
 const editGroupName = ref('')
@@ -50,6 +53,7 @@ onMounted(async () => {
     const form = forms.find((f) => f.id === props.contest.form_id) ?? (await getForm(props.contest.form_id).catch(() => null))
     if (form) {
       sourceGroups.value = form.source_groups ?? {}
+      starredGroups.value = form.starred_groups ?? []
       sourceCounts.value = form.source_counts ?? {}
     }
   } catch {
@@ -187,7 +191,15 @@ async function confirmDelete() {
         </thead>
         <tbody>
           <tr v-for="mapping in contest.group_mappings" :key="mapping.group_name" class="border-b transition-colors duration-100 last:border-0 hover:bg-muted/40">
-            <td class="px-3 py-2 font-medium">{{ mapping.group_name }}</td>
+            <td class="px-3 py-2 font-medium">
+              <span>{{ mapping.group_name }}</span>
+              <span
+                v-if="starredGroupSet.has(mapping.group_name)"
+                class="ml-1.5 inline-flex items-center rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+              >
+                ★ 打星组
+              </span>
+            </td>
             <td class="px-3 py-2 text-muted-foreground">
               {{ mapping.room_ids.map((id) => roomMap.get(id)?.name ?? `#${id}`).join('、') }}
             </td>

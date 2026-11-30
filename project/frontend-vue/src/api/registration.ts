@@ -178,6 +178,15 @@ export function setSourceGroup(formId: number, data: { source: string; group: st
   })
 }
 
+/** PUT /api/registrations/forms/{formId}/group-starred */
+export function setGroupStarred(formId: number, data: { group: string; starred: boolean }): Promise<RegistrationForm> {
+  if (!assertFormWritable(formId, '修改组别打星设置')) return rejectFrozen('修改组别打星设置')
+  return request<RegistrationForm>(`/api/registrations/forms/${formId}/group-starred`, {
+    method: 'PUT',
+    body: JSON.stringify(data),
+  })
+}
+
 // ── 导入 / 导出 ───────────────────────────────────────────
 
 /** POST /api/registrations/forms/{formId}/import（显式追加或替换来源） */

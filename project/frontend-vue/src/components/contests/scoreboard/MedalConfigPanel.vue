@@ -14,8 +14,11 @@ const props = defineProps<{
   isSaving: boolean
   medalStats: { gold: number; silver: number; bronze: number } | null
   contestGroups?: string[]
+  starredGroups?: string[]
   readonly?: boolean
 }>()
+
+const starredGroupSet = computed(() => new Set(props.starredGroups ?? []))
 
 const emit = defineEmits<{
   change: [config: MedalConfig]
@@ -107,13 +110,28 @@ function groupConfig(groupName: string): GroupMedalConfig {
           </thead>
           <tbody>
             <tr v-for="group in contestGroups" :key="group" class="border-b last:border-0">
-              <td class="whitespace-nowrap py-1.5 pr-3 font-medium">{{ group }}</td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold)" @update:model-value="(v: string) => setGroupField(group, 'gold', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold_max)" @update:model-value="(v: string) => setGroupField(group, 'gold_max', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver)" @update:model-value="(v: string) => setGroupField(group, 'silver', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver_max)" @update:model-value="(v: string) => setGroupField(group, 'silver_max', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze)" @update:model-value="(v: string) => setGroupField(group, 'bronze', Number(v))" /></td>
-              <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze_max)" @update:model-value="(v: string) => setGroupField(group, 'bronze_max', Number(v))" /></td>
+              <td class="whitespace-nowrap py-1.5 pr-3 font-medium">
+                <span>{{ group }}</span>
+                <span
+                  v-if="starredGroupSet.has(group)"
+                  class="ml-1.5 inline-flex items-center rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+                >
+                  ★ 打星组
+                </span>
+              </td>
+              <template v-if="starredGroupSet.has(group)">
+                <td colspan="6" class="px-2 py-1.5 text-center text-muted-foreground">
+                  打星组不计正式排名与奖牌（可在报名表「数据来源」中调整）
+                </td>
+              </template>
+              <template v-else>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold)" @update:model-value="(v: string) => setGroupField(group, 'gold', Number(v))" /></td>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).gold_max)" @update:model-value="(v: string) => setGroupField(group, 'gold_max', Number(v))" /></td>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver)" @update:model-value="(v: string) => setGroupField(group, 'silver', Number(v))" /></td>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).silver_max)" @update:model-value="(v: string) => setGroupField(group, 'silver_max', Number(v))" /></td>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze)" @update:model-value="(v: string) => setGroupField(group, 'bronze', Number(v))" /></td>
+                <td class="px-1 py-1.5"><Input type="number" class="mx-auto h-7 w-16 text-xs" :disabled="readonly" :model-value="String(groupConfig(group).bronze_max)" @update:model-value="(v: string) => setGroupField(group, 'bronze_max', Number(v))" /></td>
+              </template>
             </tr>
           </tbody>
         </table>

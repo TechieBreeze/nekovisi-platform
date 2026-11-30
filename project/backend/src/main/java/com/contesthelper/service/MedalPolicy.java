@@ -17,6 +17,9 @@ public final class MedalPolicy {
             Map<String, Object> row = new LinkedHashMap<>(rows.get(i));
             row.put("medal", null);
             output.add(row);
+            if (Boolean.TRUE.equals(row.get("starred"))) {
+                continue;
+            }
             String group = String.valueOf(row.getOrDefault("group", ""));
             if (number(row.get("rank"), 0) > 0 && number(row.get("num_solved"), 0) > 0
                     && (groups.isEmpty() || groups.containsKey(group))) {

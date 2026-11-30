@@ -244,17 +244,42 @@ function formatTime(iso: string): string {
     </EmptyState>
 
     <div v-else class="grid gap-4 md:grid-cols-2 lg:grid-cols-3">
-      <div v-for="f in list" :key="f.id" class="flex flex-col gap-3 rounded-lg border bg-card p-4 shadow-sm transition-shadow hover:shadow-md">
-        <h3 class="text-[15px] font-semibold">{{ f.name }}</h3>
+      <div
+        v-for="f in list"
+        :key="f.id"
+        class="flex flex-col gap-3 rounded-lg border p-4 transition-shadow"
+        :class="
+          f.frozen
+            ? 'border-dashed border-status-archived/45 bg-muted/45 shadow-none hover:bg-muted/60'
+            : 'bg-card shadow-sm hover:shadow-md'
+        "
+      >
+        <div class="flex items-start justify-between gap-2">
+          <h3 class="min-w-0 truncate text-[15px] font-semibold" :class="f.frozen ? 'text-muted-foreground' : 'text-foreground'">
+            {{ f.name }}
+          </h3>
+          <span
+            v-if="f.frozen"
+            class="inline-flex shrink-0 items-center gap-1 rounded-sm border border-status-archived/35 bg-status-archived/10 px-1.5 py-0.5 text-[11px] font-medium text-status-archived"
+            :title="FREEZE_HINT"
+          >
+            <Lock class="size-3" />
+            已归档
+          </span>
+        </div>
         <div class="flex flex-wrap items-center gap-2 text-[13px] text-muted-foreground">
           <Badge variant="neutral">{{ f.fields.length }} 个字段</Badge>
           <Badge variant="neutral">{{ f.record_count }} 条记录</Badge>
           <span class="whitespace-nowrap">更新于 {{ formatTime(f.updated_at || f.created_at) }}</span>
         </div>
         <div class="mt-auto flex items-center gap-2">
-          <Button size="sm" @click="router.push(`/registration/${f.id}`)">
+          <Button
+            size="sm"
+            :variant="f.frozen ? 'outline' : 'default'"
+            @click="router.push(`/registration/${f.id}`)"
+          >
             <TableIcon class="size-3.5" />
-            管理数据
+            {{ f.frozen ? '查看归档' : '管理数据' }}
           </Button>
           <Button variant="ghost" size="sm" @click="startSaveAsTemplate(f)">
             <Save class="size-3.5" />

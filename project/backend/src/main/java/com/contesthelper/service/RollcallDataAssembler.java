@@ -90,6 +90,7 @@ public class RollcallDataAssembler {
         Map<String, Map<String, Object>> teams = new LinkedHashMap<>();
         Map<String, Map<String, Object>> orgs = new LinkedHashMap<>();
         Map<String, String> groups = new LinkedHashMap<>();
+        Set<String> starredGroupIds = new java.util.LinkedHashSet<>();
         Map<String, List<Map<String, Object>>> judgementsBySubmission = new LinkedHashMap<>();
         Map<String, Map<String, Object>> submissions = new LinkedHashMap<>();
 
@@ -110,7 +111,12 @@ public class RollcallDataAssembler {
                 case "problems" -> problems.put(id, data);
                 case "teams" -> teams.put(id, data);
                 case "organizations" -> orgs.put(id, data);
-                case "groups" -> groups.put(id, firstNonBlank(str(data.get("name")), id));
+                case "groups" -> {
+                    groups.put(id, firstNonBlank(str(data.get("name")), id));
+                    if (Boolean.TRUE.equals(data.get("starred"))) {
+                        starredGroupIds.add(id);
+                    }
+                }
                 case "submissions" -> submissions.put(id, data);
                 case "judgements" -> judgementsBySubmission
                         .computeIfAbsent(str(data.get("submission_id")), k -> new ArrayList<>())
@@ -194,12 +200,19 @@ public class RollcallDataAssembler {
                 }
             }
             String group = "";
+            boolean starredByGroup = false;
             if (t.get("group_ids") instanceof List<?> groupIds && !groupIds.isEmpty()) {
                 String gid = str(groupIds.get(0));
                 group = groups.getOrDefault(gid, gid == null ? "" : gid);
+                for (Object rawGid : groupIds) {
+                    if (starredGroupIds.contains(str(rawGid))) {
+                        starredByGroup = true;
+                        break;
+                    }
+                }
             }
             boolean hidden = Boolean.TRUE.equals(t.get("hidden"));
-            boolean starred = Boolean.TRUE.equals(t.get("starred"));
+            boolean starred = Boolean.TRUE.equals(t.get("starred")) || starredByGroup;
             teamOut.add(linkedMap(
                     "id", tid,
                     "name", firstNonBlank(str(t.get("display_name")), str(t.get("name")), tid),

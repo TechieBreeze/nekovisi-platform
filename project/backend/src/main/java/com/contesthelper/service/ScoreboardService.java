@@ -40,6 +40,7 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * 比赛榜单服务 — 通过 OJ 适配器拉取 scoreboard，奖牌计算，Excel 导出。
@@ -268,6 +269,7 @@ public class ScoreboardService {
             teamIds.add(String.valueOf(row.get("team_id")));
         }
         TeamGroupMapping mapping = buildTeamGroupMapping(contest, teamIds);
+        Set<String> starredGroups = getStarredGroups(contest);
         if (mapping != null && mapping.groupNames() != null && !mapping.groupNames().isEmpty()
                 && mapping.teamGroupMap() != null) {
             boolean anyGroup = mapping.teamGroupMap().values().stream().anyMatch(v -> v != null && !v.isBlank());
@@ -280,8 +282,62 @@ public class ScoreboardService {
                 }
             }
         }
+        boolean anyStarred = false;
+        for (Map<String, Object> row : rows) {
+            String grp = row.get("group") == null ? "" : String.valueOf(row.get("group")).trim();
+            boolean starred = Boolean.TRUE.equals(row.get("starred"))
+                    || (!grp.isEmpty() && starredGroups.contains(grp));
+            row.put("starred", starred);
+            if (starred) {
+                anyStarred = true;
+            }
+        }
+        if (anyStarred) {
+            // 打星队不占正式名次：保留原始顺序，为非打星队重算连续正式名次（同题同罚时同名次），打星队 rank 置 null
+            int officialCount = 0;
+            Integer prevSolved = null;
+            Integer prevTime = null;
+            int prevRank = 0;
+            for (Map<String, Object> row : rows) {
+                if (Boolean.TRUE.equals(row.get("starred"))) {
+                    row.put("rank", null);
+                } else {
+                    officialCount++;
+                    int solved = toInt(row.get("num_solved"), 0);
+                    int totalTime = toInt(row.get("total_time"), 0);
+                    int assignedRank;
+                    if (prevSolved != null && prevSolved == solved && prevTime != null && prevTime == totalTime) {
+                        assignedRank = prevRank;
+                    } else {
+                        assignedRank = officialCount;
+                    }
+                    row.put("rank", assignedRank);
+                    prevSolved = solved;
+                    prevTime = totalTime;
+                    prevRank = assignedRank;
+                }
+            }
+        }
         data.put("rows", calculateMedals(rows, medalConfig));
         data.put("medal_config", medalConfig);
+    }
+
+    /** 读取比赛关联报名表中配置的打星组别集合。 */
+    public Set<String> getStarredGroups(Contest contest) {
+        if (contest == null || contest.getFormId() == null) {
+            return Set.of();
+        }
+        RegistrationForm form = registrationForms.findById(contest.getFormId()).orElse(null);
+        if (form == null || form.getStarredGroups() == null || form.getStarredGroups().isEmpty()) {
+            return Set.of();
+        }
+        LinkedHashSet<String> out = new LinkedHashSet<>();
+        for (String g : form.getStarredGroups()) {
+            if (g != null && !g.isBlank()) {
+                out.add(g.trim());
+            }
+        }
+        return out;
     }
 
     /**
@@ -583,15 +639,18 @@ public class ScoreboardService {
             // 数据行
             for (int rowIdx = 0; rowIdx < rows.size(); rowIdx++) {
                 Map<String, Object> rowData = rows.get(rowIdx);
-                Object medal = rowData.get("medal");
+                boolean starred = Boolean.TRUE.equals(rowData.get("starred"));
+                Object medal = starred ? null : rowData.get("medal");
 
                 List<Object> values = new ArrayList<>();
-                values.add(rowData.get("rank"));
+                values.add(starred ? "*" : rowData.get("rank"));
                 values.add(rowData.get("team_name"));
                 values.add(rowData.get("organization"));
                 values.add(rowData.get("num_solved"));
                 values.add(rowData.get("total_time"));
-                String medalLabel = medal != null ? medalLabels.getOrDefault(String.valueOf(medal), "") : "";
+                String medalLabel = starred
+                        ? "打星"
+                        : (medal != null ? medalLabels.getOrDefault(String.valueOf(medal), "") : "");
                 values.add(medalLabel);
 
                 // 各题状态
@@ -814,14 +873,20 @@ public class ScoreboardService {
         xcpcioConfig.put("status_time_display", statusTimeDisplay);
         xcpcioConfig.put("medal", Map.of());
 
+        TeamGroupMapping tgm = buildTeamGroupMapping(contest, new ArrayList<>(raw.teams().keySet()));
+        Set<String> starredGroups = getStarredGroups(contest);
+        Map<String, String> teamGroupMap = tgm != null && tgm.teamGroupMap() != null ? tgm.teamGroupMap() : Map.of();
+
         // 奖牌配置转换
         if (contest.getMedalConfig() != null) {
             Map<String, Object> mc = contest.getMedalConfig();
             // XCPCIO 用 {"gold": N, "silver": N, "bronze": N} 表示人数
-            // 如果是百分比模式，需要先计算实际人数
+            // 如果是百分比模式，需要先计算实际人数（排除打星队）
             int solvedCount = 0;
             for (OjScoreboardBase.ScoreboardRow row : raw.rows()) {
-                if (row.numSolved() > 0) {
+                String grp = teamGroupMap.get(row.teamId());
+                boolean isStarred = grp != null && starredGroups.contains(grp);
+                if (!isStarred && row.numSolved() > 0) {
                     solvedCount++;
                 }
             }
@@ -848,10 +913,12 @@ public class ScoreboardService {
             String name = (team.name() != null && !team.name().isBlank())
                     ? team.name()
                     : (team.displayName() != null && !team.displayName().isBlank() ? team.displayName() : e.getKey());
+            String grp = teamGroupMap.get(e.getKey());
+            boolean isStarred = grp != null && starredGroups.contains(grp);
             Map<String, Object> tm = new LinkedHashMap<>();
             tm.put("name", name);
             tm.put("organization", team.organization());
-            tm.put("official", 1);
+            tm.put("official", isStarred ? 0 : 1);
             xcpcioTeams.put(e.getKey(), tm);
         }
 

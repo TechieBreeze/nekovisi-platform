@@ -51,6 +51,7 @@ let resolverPollTimer: ReturnType<typeof setInterval> | undefined
 
 const isArchived = computed(() => props.contest.status === 'archived')
 const formSourceGroups = ref<string[]>([])
+const formStarredGroups = ref<string[]>([])
 
 const medalStats = computed(() =>
   scoreboard.value
@@ -86,6 +87,7 @@ onMounted(async () => {
     .then((form) => {
       const vals = Object.values(form.source_groups ?? {}).filter(Boolean)
       formSourceGroups.value = [...new Set(vals)]
+      formStarredGroups.value = form.starred_groups ?? []
     })
     .catch(() => {})
 
@@ -290,6 +292,7 @@ async function handleStopResolver() {
       :is-saving="savingMedal"
       :medal-stats="medalStats"
       :contest-groups="contestGroups.length > 0 ? contestGroups : undefined"
+      :starred-groups="formStarredGroups"
       :readonly="isArchived"
       @change="(c: MedalConfig) => (medalConfig = c)"
       @save="handleSaveMedal"

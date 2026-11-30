@@ -97,6 +97,7 @@ function editCell(record: RegistrationRecord, field: FieldDef) {
 
 const columns = computed<DataColumn<RegistrationRecord>[]>(() => {
   const groups = props.form.source_groups ?? {}
+  const starredSet = new Set(props.form.starred_groups ?? [])
   const cols: DataColumn<RegistrationRecord>[] = [
     {
       key: 'source',
@@ -110,7 +111,24 @@ const columns = computed<DataColumn<RegistrationRecord>[]>(() => {
       header: '组别',
       sortable: true,
       accessor: (r) => groups[r.source] ?? '',
-      cell: (r) => h('span', { class: 'block max-w-[120px] truncate text-xs text-muted-foreground' }, groups[r.source] || '—'),
+      cell: (r) => {
+        const g = groups[r.source]
+        if (!g) return h('span', { class: 'block max-w-[120px] truncate text-xs text-muted-foreground' }, '—')
+        if (!starredSet.has(g)) {
+          return h('span', { class: 'block max-w-[120px] truncate text-xs text-muted-foreground' }, g)
+        }
+        return h('span', { class: 'inline-flex items-center gap-1 text-xs' }, [
+          h('span', { class: 'max-w-[96px] truncate text-muted-foreground' }, g),
+          h(
+            'span',
+            {
+              class:
+                'shrink-0 rounded border border-amber-500/40 bg-amber-500/15 px-1 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300',
+            },
+            '★ 打星',
+          ),
+        ])
+      },
     },
   ]
   for (const f of props.form.fields) {
