@@ -28,6 +28,7 @@ import {
 
 import ContestAccountPanel from '@/components/contests/ContestAccountPanel.vue'
 import ContestOverviewTab from '@/components/contests/ContestOverviewTab.vue'
+import ContestParticipantsTab from '@/components/contests/ContestParticipantsTab.vue'
 import ExportTab from '@/components/contests/ExportTab.vue'
 import ScoreboardTab from '@/components/contests/scoreboard/ScoreboardTab.vue'
 import SeatAssignmentTab from '@/components/contests/SeatAssignmentTab.vue'
@@ -232,10 +233,18 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
       </template>
     </AsyncTaskBar>
 
-    <!-- 5 Tab -->
+    <!-- 6 Tab -->
     <Tabs v-model="activeTab" default-value="overview" class="flex min-h-0 flex-1 flex-col">
       <TabsList class="shrink-0">
         <TabsTrigger value="overview">概览</TabsTrigger>
+        <TabsTrigger value="participants">
+          选手管理
+          <span
+            v-if="contest.registration_count > contest.assigned_count || contest.registration_count > (contest.contest_account_count ?? contest.account_count)"
+            class="ml-1.5 inline-block size-1.5 rounded-full bg-amber-500"
+            title="存在未排座或未生成账号的新增选手"
+          />
+        </TabsTrigger>
         <TabsTrigger value="seats">座位分配</TabsTrigger>
         <TabsTrigger value="accounts">账号</TabsTrigger>
         <TabsTrigger value="export">导出</TabsTrigger>
@@ -245,11 +254,30 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
       <TabsContent value="overview" class="min-h-0 flex-1 overflow-auto">
         <ContestOverviewTab :contest="contest" @updated="refresh" />
       </TabsContent>
+      <TabsContent value="participants" class="flex min-h-0 flex-1 flex-col">
+        <ContestParticipantsTab
+          :contest-id="contest.id"
+          :contest="contest"
+          :active="activeTab === 'participants'"
+          @updated="refresh"
+          @switch-tab="(t: string) => (activeTab = t)"
+        />
+      </TabsContent>
       <TabsContent value="seats" class="min-h-0 flex-1 overflow-auto">
-        <SeatAssignmentTab :contest-id="contest.id" :contest="contest" @updated="refresh" />
+        <SeatAssignmentTab
+          :contest-id="contest.id"
+          :contest="contest"
+          :active="activeTab === 'seats'"
+          @updated="refresh"
+        />
       </TabsContent>
       <TabsContent value="accounts" class="flex min-h-0 flex-1 flex-col">
-        <ContestAccountPanel :contest-id="contest.id" :contest="contest" @updated="refresh" />
+        <ContestAccountPanel
+          :contest-id="contest.id"
+          :contest="contest"
+          :active="activeTab === 'accounts'"
+          @updated="refresh"
+        />
       </TabsContent>
       <TabsContent value="export" class="flex min-h-0 flex-1 flex-col">
         <ExportTab :contest-id="contest.id" :contest="contest" />

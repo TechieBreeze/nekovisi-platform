@@ -121,3 +121,34 @@ export interface SeatBatchUpsertResponse {
   updated: Seat[]
   skipped: SeatBatchUpsertSkipped[]
 }
+
+/** 机房配置导入/导出格式（schema = nekovisi-rooms/1） */
+export interface ExportedRoomSeat {
+  x: number
+  y: number
+  seat_no: number | null
+  label?: string
+}
+
+export interface ExportedRoomConfig {
+  name: string
+  seats: ExportedRoomSeat[]
+}
+
+export interface RoomsExportPackage {
+  schema: 'nekovisi-rooms/1'
+  exported_at?: string
+  rooms: ExportedRoomConfig[]
+}
+
+export type RoomImportConflictStrategy = 'rename' | 'skip' | 'overwrite'
+
+export interface RoomsImportResult {
+  created_count: number
+  overwritten_count: number
+  skipped_count: number
+  created: Room[]
+  overwritten: Room[]
+  skipped: string[]
+  errors: string[]
+}

@@ -10,10 +10,14 @@ import org.springframework.transaction.annotation.Transactional;
 
 import java.util.Collection;
 import java.util.List;
+import java.util.Optional;
 
 @Repository
 public interface SeatAssignmentRepository extends JpaRepository<SeatAssignment, Long> {
     List<SeatAssignment> findByContestId(Long contestId);
+    Optional<SeatAssignment> findByContestIdAndId(Long contestId, Long id);
+    Optional<SeatAssignment> findByContestIdAndRegistrationId(Long contestId, Long registrationId);
+    Optional<SeatAssignment> findByContestIdAndSeatId(Long contestId, Long seatId);
     List<SeatAssignment> findByContestIdAndRegistrationIdIsNotNull(Long contestId);
     List<SeatAssignment> findByContestIdAndRegistrationIdIn(Long contestId, Collection<Long> registrationIds);
     @Transactional

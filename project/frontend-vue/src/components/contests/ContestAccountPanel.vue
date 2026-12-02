@@ -2,7 +2,7 @@
 // 比赛详情 · 账号 Tab（05 §8.4 ContestAccountPanel）
 // 操作区常驻：生成 / 推送到 OJ / 校验推送 按钮始终可见（按真实状态禁用），表格为主内容。
 // 历史：曾用「生成→预览→推送→核验」四步线性流程条，推送按钮被锁在步骤面板内不可发现，已废弃。
-import { computed, h, onBeforeUnmount, onMounted, ref } from 'vue'
+import { computed, h, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { KeyRound, Loader2, ShieldCheck, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
@@ -42,6 +42,7 @@ import type {
 const props = defineProps<{
   contestId: number
   contest: Contest
+  active?: boolean
 }>()
 
 const emit = defineEmits<{
@@ -158,6 +159,9 @@ function stopPushPoll() {
 onMounted(async () => {
   await Promise.all([loadAccounts(), pollPushStatus()])
   if (pushTask.value?.status === 'running') startPushPoll()
+})
+watch(() => props.active, (isActive) => {
+  if (isActive) void loadAccounts()
 })
 
 onBeforeUnmount(stopPushPoll)

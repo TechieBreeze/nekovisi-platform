@@ -1,23 +1,29 @@
 import { request } from './http'
 
 import type {
+  AddContestParticipantPayload,
+  AddContestParticipantResult,
   AssignSeatsResult,
   CleanupStatus,
   Contest,
   ContestCreate,
   ContestListItem,
+  ContestParticipantsResponse,
   ContestStatus,
   CreateOjContestsResult,
   ExportCheckResult,
   FixPushResult,
   GenerateAccountsResult,
   GroupRoomMapping,
+  IncrementalSyncResult,
+  ManualAssignSeatResult,
   MedalConfig,
   OjContestStatusResponse,
   PushTaskStatus,
   ScoreboardCacheResponse,
   ScoreboardData,
   SeatAssignmentsResponse,
+  UnassignSeatResult,
   VerifyPushResult,
 } from '@/types/contest'
 
@@ -82,6 +88,62 @@ export function assignSeats(id: number, opts: { force?: boolean; mode?: string }
 /** DELETE /api/contests/{id}/seat-assignments */
 export function clearSeatAssignments(id: number): Promise<{ ok: boolean; deleted_count: number }> {
   return request<{ ok: boolean; deleted_count: number }>(`/api/contests/${id}/seat-assignments`, { method: 'DELETE' })
+}
+
+/** PUT /api/contests/{id}/seat-assignments/manual（手动指定 / 移座 / 互换） */
+export function manualAssignSeat(
+  id: number,
+  payload: { registration_id: number; seat_id: number; swap_if_occupied?: boolean },
+): Promise<ManualAssignSeatResult> {
+  return request<ManualAssignSeatResult>(`/api/contests/${id}/seat-assignments/manual`, {
+    method: 'PUT',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** DELETE /api/contests/{id}/seat-assignments/{assignmentId}（撤销单个座位） */
+export function unassignSingleSeat(id: number, assignmentId: number): Promise<UnassignSeatResult> {
+  return request<UnassignSeatResult>(`/api/contests/${id}/seat-assignments/${assignmentId}`, {
+    method: 'DELETE',
+  })
+}
+
+// ─── 比赛内统一选手管理 ───────────────────────────────────────
+
+/** GET /api/contests/{id}/participants */
+export function listContestParticipants(id: number): Promise<ContestParticipantsResponse> {
+  return request<ContestParticipantsResponse>(`/api/contests/${id}/participants`)
+}
+
+/** POST /api/contests/{id}/participants（一站式新增选手 + 落座 + 生成账号） */
+export function addContestParticipant(
+  id: number,
+  payload: AddContestParticipantPayload,
+): Promise<AddContestParticipantResult> {
+  return request<AddContestParticipantResult>(`/api/contests/${id}/participants`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** PATCH /api/contests/{id}/participants/{registrationId}（受控修正信息） */
+export function updateContestParticipant(
+  id: number,
+  registrationId: number,
+  data: Record<string, unknown>,
+): Promise<{ ok: boolean; registration_id: number; display_name: string; accounts_marked_pending: number }> {
+  return request(`/api/contests/${id}/participants/${registrationId}`, {
+    method: 'PATCH',
+    body: JSON.stringify({ data }),
+  })
+}
+
+/** POST /api/contests/{id}/incremental-sync?mode=（一键增量补座 + 补账号） */
+export function incrementalSyncContest(id: number, mode = 'sequential'): Promise<IncrementalSyncResult> {
+  const qs = new URLSearchParams({ mode }).toString()
+  return request<IncrementalSyncResult>(`/api/contests/${id}/incremental-sync?${qs}`, {
+    method: 'POST',
+  })
 }
 
 // ─── 账号生成 / 推送 / 核验 ───────────────────────────────────

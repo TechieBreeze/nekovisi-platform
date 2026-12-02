@@ -3,7 +3,11 @@ import { request } from './http'
 import type {
   AssignNumberRangeRequest,
   AssignNumberRangeResponse,
+  ExportedRoomConfig,
   Room,
+  RoomImportConflictStrategy,
+  RoomsExportPackage,
+  RoomsImportResult,
   SeatBatchCreate,
   SeatBatchUpsertRequest,
   SeatBatchUpsertResponse,
@@ -103,4 +107,38 @@ export function batchUpsertSeats(
   return request<SeatBatchUpsertResponse>(`/api/rooms/${roomId}/seats/batch-upsert`, {
     method: 'POST', body: JSON.stringify(data),
   })
+}
+
+/** GET /api/rooms/export?ids= — 导出单个/多个/全部机房配置（JSON） */
+export function exportRoomsConfig(roomIds?: number[]): Promise<RoomsExportPackage> {
+  const qs = roomIds && roomIds.length > 0 ? `?ids=${roomIds.join(',')}` : ''
+  return request<RoomsExportPackage>(`/api/rooms/export${qs}`)
+}
+
+/** POST /api/rooms/import — 导入单个或多个机房配置 */
+export function importRoomsConfig(payload: {
+  rooms: ExportedRoomConfig[]
+  conflict_strategy: RoomImportConflictStrategy
+}): Promise<RoomsImportResult> {
+  return request<RoomsImportResult>('/api/rooms/import', {
+    method: 'POST',
+    body: JSON.stringify({
+      schema: 'nekovisi-rooms/1',
+      conflict_strategy: payload.conflict_strategy,
+      rooms: payload.rooms,
+    }),
+  })
+}
+
+/** 将机房导出包触发为本地 .json 文件下载 */
+export function downloadRoomsJson(pkg: RoomsExportPackage, filename: string) {
+  const blob = new Blob([JSON.stringify(pkg, null, 2)], { type: 'application/json;charset=utf-8' })
+  const url = URL.createObjectURL(blob)
+  const a = document.createElement('a')
+  a.href = url
+  a.download = filename.endsWith('.json') ? filename : `${filename}.json`
+  document.body.appendChild(a)
+  a.click()
+  document.body.removeChild(a)
+  URL.revokeObjectURL(url)
 }

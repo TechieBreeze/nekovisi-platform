@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
 
-import { AlertTriangle, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-vue-next'
+import { AlertTriangle, Download, LayoutGrid, Pencil, Plus, Trash2 } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
-import { deleteRoom } from '@/api/rooms'
+import { deleteRoom, downloadRoomsJson, exportRoomsConfig } from '@/api/rooms'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import { ConfirmDialog } from '@/components/common'
 import { assignableIssueLabel } from '@/constants/roomAssignability'
 import type { Room, Seat } from '@/types/rooms'
@@ -14,12 +15,18 @@ import RoomDialog from './RoomDialog.vue'
 import SeatEditor from './SeatEditor.vue'
 import SeatLayoutEditor from './SeatLayoutEditor.vue'
 
-const props = defineProps<{
-  room: Room
-}>()
+const props = withDefaults(
+  defineProps<{
+    room: Room
+    selectable?: boolean
+    selected?: boolean
+  }>(),
+  { selectable: false, selected: false },
+)
 
 const emit = defineEmits<{
   changed: []
+  'toggle-select': [selected: boolean]
 }>()
 
 const editOpen = ref(false)
@@ -27,6 +34,20 @@ const seatEditorOpen = ref(false)
 const editorOpen = ref(false)
 const deleteOpen = ref(false)
 const deleting = ref(false)
+const exporting = ref(false)
+
+async function handleExportSingle() {
+  exporting.value = true
+  try {
+    const pkg = await exportRoomsConfig([props.room.id])
+    downloadRoomsJson(pkg, `${props.room.name}_机房配置.json`)
+    toast.success(`已导出「${props.room.name}」配置`)
+  } catch (err) {
+    toast.error(err instanceof Error ? err.message : '导出失败')
+  } finally {
+    exporting.value = false
+  }
+}
 
 /* ───────── 缩略图：按真实 (cols × rows) 比例渲染 + cell 正方形 ───────── */
 interface ThumbBox { x1: number; x2: number; y1: number; y2: number; cols: number; rows: number; cellSize: number }
@@ -158,23 +179,32 @@ async function handleDelete() {
 
 <template>
   <div
-    class="group relative flex flex-col overflow-hidden rounded-xl border border-border/60 bg-card p-4 transition-all hover:border-border hover:shadow-md"
+    class="group relative flex flex-col overflow-hidden rounded-xl border bg-card p-4 transition-all hover:shadow-md"
+    :class="selected ? 'border-primary ring-2 ring-primary/30' : 'border-border/60 hover:border-border'"
   >
     <!-- 顶部：标题 + 编号状态 -->
     <div class="mb-3 flex items-start justify-between gap-3">
-      <div class="min-w-0 flex-1">
-        <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
-          {{ room.name }}
-        </h3>
-        <!-- 不可用于比赛分配时的徽章 -->
-        <div v-if="assignableLabel" class="mt-1.5">
-          <span
-            class="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
-            :title="assignableLabel + ' — 该机房不会用于比赛座位分配'"
-          >
-            <AlertTriangle class="size-3" />
-            {{ assignableLabel }}
-          </span>
+      <div class="flex min-w-0 flex-1 items-start gap-2">
+        <Checkbox
+          v-if="selectable"
+          class="mt-0.5 shrink-0"
+          :model-value="selected"
+          @update:model-value="(v: boolean | 'indeterminate') => emit('toggle-select', v === true)"
+        />
+        <div class="min-w-0 flex-1">
+          <h3 class="line-clamp-2 text-[15px] font-semibold leading-snug text-foreground">
+            {{ room.name }}
+          </h3>
+          <!-- 不可用于比赛分配时的徽章 -->
+          <div v-if="assignableLabel" class="mt-1.5">
+            <span
+              class="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+              :title="assignableLabel + ' — 该机房不会用于比赛座位分配'"
+            >
+              <AlertTriangle class="size-3" />
+              {{ assignableLabel }}
+            </span>
+          </div>
         </div>
       </div>
       <div v-if="thumb" class="shrink-0 text-right">
@@ -242,6 +272,17 @@ async function handleDelete() {
       </Button>
 
       <div class="flex shrink-0 items-center gap-0.5">
+        <Button
+          variant="ghost"
+          size="icon"
+          class="size-7 text-muted-foreground hover:text-foreground"
+          aria-label="导出机房配置"
+          title="导出该机房配置（JSON）"
+          :disabled="exporting"
+          @click="handleExportSingle"
+        >
+          <Download class="size-4" />
+        </Button>
         <Button
           variant="ghost"
           size="icon"

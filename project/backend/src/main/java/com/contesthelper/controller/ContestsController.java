@@ -609,17 +609,28 @@ public class ContestsController {
             contestRoomIds.add(cr.getRoomId());
         }
 
+        List<Registration> allRegs = registrations.findByFormIdOrderByIdAsc(contest.getFormId());
+        RegistrationForm form = forms.findById(contest.getFormId()).orElse(null);
+        Map<String, Object> sourceGroups = (form != null && form.getSourceGroups() != null) ? form.getSourceGroups() : Map.of();
+
+        // 正赛账号映射（registration_id → ContestAccount），用于座位明细和未分配池展示账号状态
+        Map<Long, ContestAccount> contestAccByReg = new HashMap<>();
+        for (ContestAccount acc : contestAccounts.findByContestIdAndAccountType(contestId, "contest")) {
+            if (acc.getRegistrationId() != null) {
+                contestAccByReg.putIfAbsent(acc.getRegistrationId(), acc);
+            }
+        }
+
         // N+1 修复：批量查所有 seat/room/registration（避免 N×3 次 findById）
         Set<Long> seatIds = new HashSet<>();
-        Set<Long> regIds = new HashSet<>();
+        Set<Long> assignedRegIds = new HashSet<>();
         for (SeatAssignment a : assignments) {
             if (a.getSeatId() != null) seatIds.add(a.getSeatId());
-            if (a.getRegistrationId() != null) regIds.add(a.getRegistrationId());
+            if (a.getRegistrationId() != null) assignedRegIds.add(a.getRegistrationId());
         }
         Map<Long, Seat> seatMap = seatIds.isEmpty() ? Map.of()
             : seats.findAllById(seatIds).stream().collect(Collectors.toMap(Seat::getId, s -> s));
-        Map<Long, Registration> regMap = regIds.isEmpty() ? Map.of()
-            : registrations.findAllById(regIds).stream().collect(Collectors.toMap(Registration::getId, r -> r));
+        Map<Long, Registration> regMap = allRegs.stream().collect(Collectors.toMap(Registration::getId, r -> r, (a, b) -> a));
         // 补充：contest_rooms 关联的房间也需要单独查（不在 assignment 中）
         Set<Long> allRoomIds = new HashSet<>(contestRoomIds);
         allRoomIds.addAll(
@@ -644,6 +655,7 @@ public class ContestsController {
                     regData.put("__source__", reg.getSource());
                 }
             }
+            ContestAccount acc = a.getRegistrationId() == null ? null : contestAccByReg.get(a.getRegistrationId());
             Map<String, Object> item = new LinkedHashMap<>();
             item.put("id", a.getId());
             item.put("seat_id", seat.getId());
@@ -654,6 +666,8 @@ public class ContestsController {
             item.put("room_name", room.getName());
             item.put("registration_id", a.getRegistrationId() == null ? 0 : a.getRegistrationId());
             item.put("registration_data", regData);
+            item.put("account_username", acc == null ? null : acc.getUsername());
+            item.put("push_status", acc == null ? null : acc.getPushStatus());
             roomGroups.computeIfAbsent(room.getId(), k -> new ArrayList<>()).add(item);
         }
 
@@ -684,21 +698,375 @@ public class ContestsController {
             rg.put("assigned_count", groupAssignments.size());
             rg.put("assignments", groupAssignments);
             rg.put("seats", seatLayout);
-            // 机房可用性元信息（与 RoomResponse.assignable 同源）
-            // 注意：numbered_count/has_duplicate_numbers 与 seatCount/totalSeats 重复，且前端
-            // 当前不消费，故不输出（如果以后 RoomAccordion 需要详细统计可再加回）
             SeatAvailabilityCalculator.AvailabilityResult av = SeatAvailabilityCalculator.compute(roomSeats);
             rg.put("assignable", av.assignable);
             rg.put("assignable_issue", av.assignableIssue);
             roomsResponse.add(rg);
         }
-        long totalRegistrations = registrations.countByFormId(contest.getFormId());
-        long totalAssigned = assignments.size();
-        long unassigned = Math.max(0, totalRegistrations - totalAssigned);
+
+        List<Map<String, Object>> unassignedList = new ArrayList<>();
+        for (Registration reg : allRegs) {
+            if (assignedRegIds.contains(reg.getId())) continue;
+            String src = reg.getSource() == null ? "" : reg.getSource();
+            String grp = sourceGroups.get(src) == null ? "" : String.valueOf(sourceGroups.get(src));
+            Map<String, Object> regData = new LinkedHashMap<>(reg.getData() == null ? Map.of() : reg.getData());
+            regData.put("__source__", src);
+            ContestAccount acc = contestAccByReg.get(reg.getId());
+            Map<String, Object> u = new LinkedHashMap<>();
+            u.put("registration_id", reg.getId());
+            u.put("source", src);
+            u.put("group", grp);
+            u.put("registration_data", regData);
+            u.put("account_username", acc == null ? null : acc.getUsername());
+            u.put("push_status", acc == null ? null : acc.getPushStatus());
+            unassignedList.add(u);
+        }
         Map<String, Object> out = new LinkedHashMap<>();
         out.put("rooms", roomsResponse);
-        out.put("unassigned_count", unassigned);
+        out.put("unassigned_count", unassignedList.size());
+        out.put("unassigned", unassignedList);
         return out;
+    }
+
+    @PutMapping("/{contestId}/seat-assignments/manual")
+    @Transactional
+    public Map<String, Object> manualAssignSeat(@PathVariable Long contestId,
+                                                @RequestBody Map<String, Object> payload) {
+        if (pushTaskService.hasRunningPush(contestId)) {
+            throw ApiException.conflict("账号正在同步，请完成后再调整座位");
+        }
+        Long registrationId = toLong(payload.get("registration_id"));
+        Long seatId = toLong(payload.get("seat_id"));
+        boolean swapIfOccupied = payload.get("swap_if_occupied") == null
+                || Boolean.TRUE.equals(payload.get("swap_if_occupied"))
+                || "true".equalsIgnoreCase(String.valueOf(payload.get("swap_if_occupied")));
+        return seatAssignmentService.manualAssignOrSwap(contestId, registrationId, seatId, swapIfOccupied);
+    }
+
+    @DeleteMapping("/{contestId}/seat-assignments/{assignmentId}")
+    @Transactional
+    public Map<String, Object> unassignSingleSeat(@PathVariable Long contestId,
+                                                  @PathVariable Long assignmentId) {
+        if (pushTaskService.hasRunningPush(contestId)) {
+            throw ApiException.conflict("账号正在同步，请完成后再调整座位");
+        }
+        return seatAssignmentService.unassignSeat(contestId, assignmentId);
+    }
+
+    // ==================== Contest Participants (Unified Incremental Management) ====================
+
+    @GetMapping("/{contestId}/participants")
+    public Map<String, Object> listParticipants(@PathVariable Long contestId) {
+        Contest contest = requireContest(contestId);
+        RegistrationForm form = forms.findById(contest.getFormId())
+                .orElseThrow(() -> ApiException.notFound("关联的报名表不存在"));
+        List<Registration> allRegs = registrations.findByFormIdOrderByIdAsc(contest.getFormId());
+        Map<String, Object> sourceGroups = form.getSourceGroups() == null ? Map.of() : form.getSourceGroups();
+        Set<String> starredGroups = new HashSet<>(form.getStarredGroups() == null ? List.of() : form.getStarredGroups());
+
+        List<SeatAssignment> allSa = seatAssignments.findByContestId(contestId);
+        Map<Long, SeatAssignment> saByReg = new HashMap<>();
+        Set<Long> seatIds = new HashSet<>();
+        for (SeatAssignment sa : allSa) {
+            if (sa.getRegistrationId() != null) saByReg.put(sa.getRegistrationId(), sa);
+            if (sa.getSeatId() != null) seatIds.add(sa.getSeatId());
+        }
+        Map<Long, Seat> seatMap = seatIds.isEmpty() ? Map.of()
+                : seats.findAllById(seatIds).stream().collect(Collectors.toMap(Seat::getId, s -> s));
+        Set<Long> roomIds = seatMap.values().stream().map(Seat::getRoomId).collect(Collectors.toSet());
+        Map<Long, Room> roomMap = roomIds.isEmpty() ? Map.of()
+                : rooms.findAllById(roomIds).stream().collect(Collectors.toMap(Room::getId, r -> r));
+
+        Map<Long, ContestAccount> contestAccByReg = new HashMap<>();
+        Map<Long, ContestAccount> warmupAccByReg = new HashMap<>();
+        for (ContestAccount acc : contestAccounts.findByContestIdOrderByIdAsc(contestId)) {
+            if (acc.getRegistrationId() == null) continue;
+            if ("contest".equals(acc.getAccountType())) {
+                contestAccByReg.putIfAbsent(acc.getRegistrationId(), acc);
+            } else if ("warmup".equals(acc.getAccountType())) {
+                warmupAccByReg.putIfAbsent(acc.getRegistrationId(), acc);
+            }
+        }
+
+        int seatedCount = 0;
+        int accountCount = 0;
+        int pendingPushCount = 0;
+        int pushedCount = 0;
+        int failedCount = 0;
+        LinkedHashSet<String> sources = new LinkedHashSet<>();
+
+        List<Map<String, Object>> items = new ArrayList<>(allRegs.size());
+        for (Registration reg : allRegs) {
+            String src = reg.getSource() == null ? "" : reg.getSource();
+            if (!src.isBlank()) sources.add(src);
+            String grp = sourceGroups.get(src) == null ? "" : String.valueOf(sourceGroups.get(src));
+            boolean starred = !grp.isBlank() && starredGroups.contains(grp);
+            Map<String, Object> data = reg.getData() == null ? Map.of() : reg.getData();
+            String displayName = ContestAccountService.displayName(data, form.getFields() == null ? List.of() : form.getFields());
+
+            SeatAssignment sa = saByReg.get(reg.getId());
+            Seat seat = (sa != null && sa.getSeatId() != null) ? seatMap.get(sa.getSeatId()) : null;
+            Room room = seat != null ? roomMap.get(seat.getRoomId()) : null;
+            if (seat != null) seatedCount++;
+
+            ContestAccount cAcc = contestAccByReg.get(reg.getId());
+            ContestAccount wAcc = warmupAccByReg.get(reg.getId());
+            if (cAcc != null) {
+                accountCount++;
+                switch (cAcc.getPushStatus() == null ? "" : cAcc.getPushStatus()) {
+                    case "pushed" -> pushedCount++;
+                    case "failed" -> failedCount++;
+                    case "pending", "pushing" -> pendingPushCount++;
+                    default -> { }
+                }
+            }
+
+            Map<String, Object> item = new LinkedHashMap<>();
+            item.put("registration_id", reg.getId());
+            item.put("source", src);
+            item.put("group", grp);
+            item.put("starred", starred);
+            item.put("display_name", displayName);
+            item.put("data", data);
+            item.put("seat_assignment_id", sa == null ? null : sa.getId());
+            item.put("room_id", room == null ? null : room.getId());
+            item.put("room_name", room == null ? null : room.getName());
+            item.put("seat_id", seat == null ? null : seat.getId());
+            item.put("seat_label", seat == null ? null : (seat.getSeatNo() == null ? seat.getLabel() : seat.getSeatNo().toString()));
+            item.put("seat_no", seat == null ? null : seat.getSeatNo());
+            item.put("contest_account_id", cAcc == null ? null : cAcc.getId());
+            item.put("username", cAcc == null ? null : cAcc.getUsername());
+            item.put("password", cAcc == null ? null : cAcc.getPassword());
+            item.put("push_status", cAcc == null ? null : cAcc.getPushStatus());
+            item.put("push_error", cAcc == null ? null : cAcc.getPushError());
+            item.put("pushed_at", cAcc == null || cAcc.getPushedAt() == null ? null : cAcc.getPushedAt().toString());
+            item.put("warmup_username", wAcc == null ? null : wAcc.getUsername());
+            item.put("warmup_push_status", wAcc == null ? null : wAcc.getPushStatus());
+            item.put("created_at", reg.getCreatedAt() == null ? null : reg.getCreatedAt().toString());
+            items.add(item);
+        }
+
+        Map<String, Object> summary = new LinkedHashMap<>();
+        summary.put("total", allRegs.size());
+        summary.put("seated_count", seatedCount);
+        summary.put("unseated_count", Math.max(0, allRegs.size() - seatedCount));
+        summary.put("account_count", accountCount);
+        summary.put("missing_account_count", Math.max(0, allRegs.size() - accountCount));
+        summary.put("pending_push_count", pendingPushCount);
+        summary.put("pushed_count", pushedCount);
+        summary.put("failed_count", failedCount);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("form_id", form.getId());
+        out.put("form_name", form.getName());
+        out.put("fields", form.getFields() == null ? List.of() : form.getFields());
+        out.put("sources", new ArrayList<>(sources));
+        out.put("source_groups", sourceGroups);
+        out.put("starred_groups", form.getStarredGroups() == null ? List.of() : form.getStarredGroups());
+        out.put("summary", summary);
+        out.put("participants", items);
+        return out;
+    }
+
+    /**
+     * 比赛内一站式新增增量选手：写入报名表 + 可选自动/手动落座 + 可选立即生成增量账号。
+     */
+    @PostMapping("/{contestId}/participants")
+    @Transactional
+    public Map<String, Object> addContestParticipant(@PathVariable Long contestId,
+                                                     @RequestBody Map<String, Object> payload) {
+        Contest contest = contests.findLockedById(contestId)
+                .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (!List.of("preparing", "running").contains(contest.getStatus())) {
+            throw ApiException.badRequest("比赛已结束或正在归档，无法新增选手");
+        }
+        if (pushTaskService.hasRunningPush(contestId)) {
+            throw ApiException.conflict("账号正在同步，请完成后再新增选手");
+        }
+        RegistrationForm form = registrationFormGuard.requireWritable(contest.getFormId());
+
+        String source = payload.get("source") == null ? "" : String.valueOf(payload.get("source")).trim();
+        @SuppressWarnings("unchecked")
+        Map<String, Object> rawData = payload.get("data") instanceof Map<?, ?> m
+                ? new LinkedHashMap<>((Map<String, Object>) m) : new LinkedHashMap<>();
+        List<String> validationErrors = validateRegistrationData(form.getFields(), rawData);
+        if (!validationErrors.isEmpty()) {
+            throw ApiException.badRequest(String.join("；", validationErrors));
+        }
+
+        Registration rec = new Registration();
+        rec.setFormId(form.getId());
+        rec.setSource(source);
+        rec.setData(rawData);
+        rec.setCreatedAt(LocalDateTime.now());
+        rec.setUpdatedAt(LocalDateTime.now());
+        rec = registrations.saveAndFlush(rec);
+
+        String seatMode = payload.get("seat_mode") == null ? "auto" : String.valueOf(payload.get("seat_mode")).trim();
+        String autoMode = payload.get("auto_mode") == null ? "sequential" : String.valueOf(payload.get("auto_mode")).trim();
+        Long manualSeatId = toLong(payload.get("seat_id"));
+        boolean generateAccount = payload.get("generate_account") == null
+                || Boolean.TRUE.equals(payload.get("generate_account"))
+                || "true".equalsIgnoreCase(String.valueOf(payload.get("generate_account")));
+
+        List<String> warnings = new ArrayList<>();
+        if ("manual".equals(seatMode) && manualSeatId != null) {
+            seatAssignmentService.manualAssignOrSwap(contestId, rec.getId(), manualSeatId, false);
+        } else if ("auto".equals(seatMode)) {
+            Map<String, Object> seatRes = seatAssignmentService.assignSeatsForContest(contestId, false, autoMode);
+            if (seatRes.get("errors") instanceof List<?> errs) {
+                for (Object err : errs) warnings.add(String.valueOf(err));
+            }
+        }
+
+        int generatedCount = 0;
+        if (generateAccount) {
+            Map<String, Object> accRes = contestAccountService.generateContestAccounts(contestId);
+            if (accRes.get("generated_count") instanceof Number n) generatedCount = n.intValue();
+            if (accRes.get("errors") instanceof List<?> errs) {
+                for (Object err : errs) warnings.add(String.valueOf(err));
+            }
+        }
+
+        SeatAssignment sa = seatAssignments.findByContestIdAndRegistrationId(contestId, rec.getId()).orElse(null);
+        Seat seat = (sa != null && sa.getSeatId() != null) ? seats.findById(sa.getSeatId()).orElse(null) : null;
+        Room room = seat != null ? rooms.findById(seat.getRoomId()).orElse(null) : null;
+        ContestAccount acc = contestAccounts.findByContestIdAndRegistrationIdIn(contestId, List.of(rec.getId()))
+                .stream().filter(a -> "contest".equals(a.getAccountType())).findFirst().orElse(null);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("registration_id", rec.getId());
+        out.put("display_name", ContestAccountService.displayName(rawData, form.getFields() == null ? List.of() : form.getFields()));
+        out.put("room_name", room == null ? null : room.getName());
+        out.put("seat_label", seat == null ? null : (seat.getSeatNo() == null ? seat.getLabel() : seat.getSeatNo().toString()));
+        out.put("username", acc == null ? null : acc.getUsername());
+        out.put("password", acc == null ? null : acc.getPassword());
+        out.put("generated_accounts", generatedCount);
+        out.put("warnings", warnings);
+        return out;
+    }
+
+    /**
+     * 比赛内受控编辑选手报名信息：姓名/学校变更时自动同步正赛与热身赛账号的 display_name 并标记待推送。
+     */
+    @PatchMapping("/{contestId}/participants/{registrationId}")
+    @Transactional
+    public Map<String, Object> updateContestParticipant(@PathVariable Long contestId,
+                                                        @PathVariable Long registrationId,
+                                                        @RequestBody Map<String, Object> payload) {
+        Contest contest = contests.findLockedById(contestId)
+                .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (!List.of("preparing", "running").contains(contest.getStatus())) {
+            throw ApiException.badRequest("比赛已结束或正在归档，报名信息只读");
+        }
+        RegistrationForm form = registrationFormGuard.requireWritable(contest.getFormId());
+        Registration rec = registrations.findByFormIdAndId(form.getId(), registrationId)
+                .orElseThrow(() -> ApiException.notFound("选手报名记录不存在"));
+
+        Map<String, Object> merged = new LinkedHashMap<>(rec.getData() == null ? Map.of() : rec.getData());
+        if (payload.get("data") instanceof Map<?, ?> m) {
+            for (Map.Entry<?, ?> e : m.entrySet()) {
+                merged.put(String.valueOf(e.getKey()), e.getValue());
+            }
+        }
+        List<String> validationErrors = validateRegistrationData(form.getFields(), merged);
+        if (!validationErrors.isEmpty()) {
+            throw ApiException.badRequest(String.join("；", validationErrors));
+        }
+
+        List<Object> fieldDefs = form.getFields() == null ? List.of() : form.getFields();
+        String newDisplay = ContestAccountService.displayName(merged, fieldDefs);
+        String oldDisplay = ContestAccountService.displayName(rec.getData() == null ? Map.of() : rec.getData(), fieldDefs);
+        String schoolKey = ContestPushService.findSchoolKey(fieldDefs);
+        boolean remoteChanged = !Objects.equals(newDisplay, oldDisplay)
+                || (schoolKey != null && !Objects.equals(merged.get(schoolKey),
+                        (rec.getData() == null ? Map.of() : rec.getData()).get(schoolKey)));
+
+        int markedPending = 0;
+        if (remoteChanged) {
+            if (pushTaskService.hasRunningPush(contestId)) {
+                throw ApiException.conflict("账号正在同步，请完成后再修改姓名或学校");
+            }
+            for (ContestAccount acc : contestAccounts.findByContestIdAndRegistrationIdIn(contestId, List.of(registrationId))) {
+                acc.setDisplayName(newDisplay);
+                acc.setPushStatus("pending");
+                acc.setPushError(null);
+                contestAccounts.save(acc);
+                markedPending++;
+            }
+        }
+
+        rec.setData(merged);
+        rec.setUpdatedAt(LocalDateTime.now());
+        registrations.save(rec);
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("registration_id", registrationId);
+        out.put("display_name", newDisplay);
+        out.put("accounts_marked_pending", markedPending);
+        return out;
+    }
+
+    /**
+     * 一键增量补齐：自动为尚未排座的新选手分配座位，并为尚未生成账号的选手补齐账号。
+     */
+    @PostMapping("/{contestId}/incremental-sync")
+    @Transactional
+    public Map<String, Object> incrementalSync(@PathVariable Long contestId,
+                                               @RequestParam(defaultValue = "sequential") String mode) {
+        Contest contest = contests.findLockedById(contestId)
+                .orElseThrow(() -> ApiException.notFound("比赛不存在"));
+        if (!List.of("preparing", "running").contains(contest.getStatus())) {
+            throw ApiException.badRequest("比赛已结束或正在归档，无法执行增量补齐");
+        }
+        if (pushTaskService.hasRunningPush(contestId)) {
+            throw ApiException.conflict("账号正在同步，请完成后再执行增量补齐");
+        }
+        Map<String, Object> seatRes = seatAssignmentService.assignSeatsForContest(contestId, false, mode);
+        Map<String, Object> accRes = contestAccountService.generateContestAccounts(contestId);
+
+        List<String> warnings = new ArrayList<>();
+        if (seatRes.get("errors") instanceof List<?> errs) {
+            for (Object e : errs) warnings.add(String.valueOf(e));
+        }
+        if (accRes.get("errors") instanceof List<?> errs) {
+            for (Object e : errs) warnings.add(String.valueOf(e));
+        }
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("assigned_seats", seatRes.getOrDefault("assigned_count", 0));
+        out.put("generated_accounts", accRes.getOrDefault("generated_count", 0));
+        out.put("warnings", warnings);
+        return out;
+    }
+
+    private static Long toLong(Object val) {
+        if (val == null) return null;
+        if (val instanceof Number n) return n.longValue();
+        try {
+            String s = String.valueOf(val).trim();
+            return s.isEmpty() ? null : Long.parseLong(s);
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    @SuppressWarnings("unchecked")
+    private static List<String> validateRegistrationData(List<Object> fields, Map<String, Object> data) {
+        List<String> errors = new ArrayList<>();
+        if (fields == null) return errors;
+        for (Object fObj : fields) {
+            if (!(fObj instanceof Map<?, ?> field)) continue;
+            String key = field.get("key") == null ? "" : String.valueOf(field.get("key"));
+            String label = field.get("label") == null ? key : String.valueOf(field.get("label"));
+            boolean required = Boolean.TRUE.equals(field.get("required"));
+            Object value = data.get(key);
+            if (required && (value == null || String.valueOf(value).isBlank())) {
+                errors.add("字段「" + label + "」为必填项");
+            }
+        }
+        return errors;
     }
 
     @DeleteMapping("/{contestId}/seat-assignments")

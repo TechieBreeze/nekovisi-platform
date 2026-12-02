@@ -44,6 +44,7 @@ const source = ref(props.defaultSource ?? '')
 const newSource = ref('')
 const formData = ref<Record<string, string>>({})
 const csvStep = ref<CsvStep>('upload')
+const importMode = ref<'append' | 'replace'>('append')
 const parseResult = ref<ParseResult | null>(null)
 const matches = ref<ColumnMatch[]>([])
 const submitting = ref(false)
@@ -57,6 +58,7 @@ function reset() {
   sourceMode.value = 'existing'
   mode.value = 'single'
   csvStep.value = 'upload'
+  importMode.value = 'append'
   parseResult.value = null
   matches.value = []
 }
@@ -137,6 +139,7 @@ async function handleCsvImport() {
     const res = await importRecords(props.formId, {
       source: effectiveSource(),
       records: data,
+      mode: importMode.value,
     })
     const msg = res.replaced ? `（已替换 ${res.old_count} 条旧数据）` : ''
     toast.success(`成功导入 ${res.success_count} 条数据${msg}`)
@@ -251,6 +254,17 @@ const matchedCount = () => matches.value.filter((m) => m.matchedHeader !== null)
             </div>
           </div>
           <p class="text-xs text-muted-foreground">已匹配 {{ matchedCount() }}/{{ matches.length }} 个字段</p>
+          <div class="flex items-center gap-3 rounded-md bg-muted/50 px-3 py-2 text-xs">
+            <span class="text-muted-foreground">导入方式：</span>
+            <label class="inline-flex cursor-pointer items-center gap-1.5">
+              <input v-model="importMode" type="radio" value="append" class="accent-primary" />
+              <span>追加到该来源（保留已有选手，推荐）</span>
+            </label>
+            <label class="inline-flex cursor-pointer items-center gap-1.5">
+              <input v-model="importMode" type="radio" value="replace" class="accent-primary" />
+              <span>覆盖该来源旧数据</span>
+            </label>
+          </div>
           <div class="flex justify-between">
             <Button variant="ghost" size="sm" @click="csvStep = 'upload'; parseResult = null">重新选择</Button>
             <Button :disabled="matchedCount() === 0 || !effectiveSource() || submitting" @click="handleCsvImport">

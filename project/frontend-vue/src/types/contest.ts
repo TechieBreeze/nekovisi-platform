@@ -104,6 +104,30 @@ export interface SeatAssignment {
   room_name: string
   registration_id: number
   registration_data: Record<string, string>
+  account_username?: string | null
+  push_status?: AccountPushStatus | null
+}
+
+export interface UnassignedParticipant {
+  registration_id: number
+  source: string
+  group: string
+  registration_data: Record<string, string>
+  account_username?: string | null
+  push_status?: AccountPushStatus | null
+}
+
+export interface ManualAssignSeatResult {
+  ok: boolean
+  action: 'assigned' | 'moved' | 'swapped' | 'unchanged'
+  affected_registration_ids: number[]
+  accounts_marked_pending: number
+}
+
+export interface UnassignSeatResult {
+  ok: boolean
+  registration_id: number | null
+  accounts_marked_pending: number
 }
 
 export interface RoomLayoutSeat {
@@ -160,11 +184,87 @@ export interface OjContestStatusResponse {
 export interface SeatAssignmentsResponse {
   rooms: RoomAssignmentGroup[]
   unassigned_count: number
+  unassigned?: UnassignedParticipant[]
 }
 
 export interface AssignSeatsResult {
   assigned_count: number
   errors: string[]
+}
+
+// ─── 比赛内统一选手管理 ───────────────────────────────────────
+
+export interface ContestParticipant {
+  registration_id: number
+  source: string
+  group: string
+  starred: boolean
+  display_name: string
+  data: Record<string, string>
+  seat_assignment_id: number | null
+  room_id: number | null
+  room_name: string | null
+  seat_id: number | null
+  seat_label: string | null
+  seat_no: number | null
+  contest_account_id: number | null
+  username: string | null
+  password: string | null
+  push_status: AccountPushStatus | null
+  push_error: string | null
+  pushed_at: string | null
+  warmup_username: string | null
+  warmup_push_status: AccountPushStatus | null
+  created_at: string | null
+}
+
+export interface ContestParticipantsSummary {
+  total: number
+  seated_count: number
+  unseated_count: number
+  account_count: number
+  missing_account_count: number
+  pending_push_count: number
+  pushed_count: number
+  failed_count: number
+}
+
+export interface ContestParticipantsResponse {
+  form_id: number
+  form_name: string
+  fields: Array<{ key: string; label: string; required?: boolean; type?: string }>
+  sources: string[]
+  source_groups: Record<string, string>
+  starred_groups: string[]
+  summary: ContestParticipantsSummary
+  participants: ContestParticipant[]
+}
+
+export interface AddContestParticipantPayload {
+  source: string
+  data: Record<string, unknown>
+  seat_mode?: 'auto' | 'manual' | 'none'
+  seat_id?: number | null
+  auto_mode?: string
+  generate_account?: boolean
+}
+
+export interface AddContestParticipantResult {
+  ok: boolean
+  registration_id: number
+  display_name: string
+  room_name: string | null
+  seat_label: string | null
+  username: string | null
+  password: string | null
+  generated_accounts: number
+  warnings: string[]
+}
+
+export interface IncrementalSyncResult {
+  assigned_seats: number
+  generated_accounts: number
+  warnings: string[]
 }
 
 // ─── 账号 ─────────────────────────────────────────────────────

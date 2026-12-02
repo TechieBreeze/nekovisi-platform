@@ -127,6 +127,273 @@ public class RoomsController {
         return out;
     }
 
+    /**
+     * 导出单个/多个/全部机房配置（JSON，schema = nekovisi-rooms/1）。
+     *
+     * @param ids 可选逗号分隔的机房 ID 列表；为空时导出全部机房。
+     */
+    @GetMapping("/export")
+    public java.util.Map<String, Object> exportRooms(@RequestParam(name = "ids", required = false) String ids) {
+        List<Room> targetRooms;
+        if (ids != null && !ids.isBlank()) {
+            List<Long> idList = new ArrayList<>();
+            for (String token : ids.split(",")) {
+                String t = token.trim();
+                if (t.isEmpty()) continue;
+                try {
+                    idList.add(Long.parseLong(t));
+                } catch (NumberFormatException e) {
+                    throw ApiException.badRequest("无效的机房 ID: " + t);
+                }
+            }
+            if (idList.isEmpty()) {
+                throw ApiException.badRequest("请至少选择一个机房导出");
+            }
+            java.util.Map<Long, Room> byId = rooms.findAllById(idList).stream()
+                    .collect(java.util.stream.Collectors.toMap(Room::getId, r -> r));
+            targetRooms = new ArrayList<>();
+            for (Long id : idList) {
+                Room r = byId.get(id);
+                if (r == null) {
+                    throw ApiException.notFound("机房 #" + id + " 不存在");
+                }
+                targetRooms.add(r);
+            }
+        } else {
+            targetRooms = rooms.findAllByOrderByIdAsc();
+        }
+
+        List<java.util.Map<String, Object>> exportedRooms = new ArrayList<>(targetRooms.size());
+        for (Room r : targetRooms) {
+            List<Seat> seatList = new ArrayList<>(seats.findByRoomIdOrderBySortOrder(r.getId()));
+            seatList.sort(java.util.Comparator
+                    .comparing(Seat::getY, java.util.Comparator.nullsLast(Integer::compareTo))
+                    .thenComparing(Seat::getX, java.util.Comparator.nullsLast(Integer::compareTo))
+                    .thenComparing(Seat::getSeatNo, java.util.Comparator.nullsLast(Integer::compareTo))
+                    .thenComparing(Seat::getId));
+            List<java.util.Map<String, Object>> exportedSeats = new ArrayList<>(seatList.size());
+            for (Seat s : seatList) {
+                java.util.Map<String, Object> sm = new java.util.LinkedHashMap<>();
+                sm.put("x", s.getX());
+                sm.put("y", s.getY());
+                sm.put("seat_no", s.getSeatNo());
+                if (s.getLabel() != null && !s.getLabel().isBlank()) {
+                    sm.put("label", s.getLabel());
+                }
+                exportedSeats.add(sm);
+            }
+            java.util.Map<String, Object> rm = new java.util.LinkedHashMap<>();
+            rm.put("name", r.getName());
+            rm.put("seats", exportedSeats);
+            exportedRooms.add(rm);
+        }
+
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("schema", "nekovisi-rooms/1");
+        out.put("exported_at", java.time.OffsetDateTime.now().truncatedTo(java.time.temporal.ChronoUnit.SECONDS).toString());
+        out.put("rooms", exportedRooms);
+        return out;
+    }
+
+    /**
+     * 导入单个或多个机房配置（支持 rename / skip / overwrite 同名冲突策略）。
+     */
+    @PostMapping("/import")
+    @Transactional
+    @SuppressWarnings("unchecked")
+    public java.util.Map<String, Object> importRooms(@RequestBody java.util.Map<String, Object> payload) {
+        if (payload == null) {
+            throw ApiException.badRequest("导入内容不能为空");
+        }
+        String strategy = payload.get("conflict_strategy") == null
+                ? "rename"
+                : String.valueOf(payload.get("conflict_strategy")).trim().toLowerCase(java.util.Locale.ROOT);
+        if (!List.of("rename", "skip", "overwrite").contains(strategy)) {
+            throw ApiException.badRequest("无效的冲突策略: " + strategy + "（仅支持 rename / skip / overwrite）");
+        }
+
+        List<java.util.Map<String, Object>> roomEntries = new ArrayList<>();
+        Object rawRooms = payload.get("rooms");
+        if (rawRooms instanceof List<?> list) {
+            for (Object item : list) {
+                if (item instanceof java.util.Map<?, ?> m) {
+                    roomEntries.add((java.util.Map<String, Object>) m);
+                }
+            }
+        } else if (payload.containsKey("name") && payload.containsKey("seats")) {
+            // 兼容直接传入单个机房对象
+            roomEntries.add(payload);
+        }
+        if (roomEntries.isEmpty()) {
+            throw ApiException.badRequest("导入文件中未包含任何机房配置（缺少 rooms 列表）");
+        }
+        if (roomEntries.size() > 100) {
+            throw ApiException.badRequest("单次最多导入 100 个机房");
+        }
+
+        List<RoomResponse> created = new ArrayList<>();
+        List<RoomResponse> overwritten = new ArrayList<>();
+        List<String> skipped = new ArrayList<>();
+        List<String> errors = new ArrayList<>();
+
+        for (int idx = 0; idx < roomEntries.size(); idx++) {
+            java.util.Map<String, Object> entry = roomEntries.get(idx);
+            String rawName = entry.get("name") == null ? "" : String.valueOf(entry.get("name")).trim();
+            if (rawName.isEmpty()) {
+                errors.add("第 " + (idx + 1) + " 个机房缺少名称，已跳过");
+                continue;
+            }
+            if (rawName.length() > 100) {
+                errors.add("机房「" + rawName.substring(0, 20) + "...」名称超过 100 字符，已跳过");
+                continue;
+            }
+
+            List<java.util.Map<String, Object>> rawSeats = new ArrayList<>();
+            if (entry.get("seats") instanceof List<?> sl) {
+                for (Object so : sl) {
+                    if (so instanceof java.util.Map<?, ?> sm) {
+                        rawSeats.add((java.util.Map<String, Object>) sm);
+                    }
+                }
+            }
+
+            // 预校验当前机房全部座位：坐标合法、无重复坐标、无重复编号
+            List<Seat> validatedSeats = new ArrayList<>(rawSeats.size());
+            Set<String> seenCoords = new HashSet<>();
+            Set<Integer> seenNos = new HashSet<>();
+            String seatErr = null;
+            for (int si = 0; si < rawSeats.size(); si++) {
+                java.util.Map<String, Object> sm = rawSeats.get(si);
+                Integer x = parsePositiveInt(sm.get("x"));
+                Integer y = parsePositiveInt(sm.get("y"));
+                if (x == null || y == null || x > 9999 || y > 9999) {
+                    seatErr = "机房「" + rawName + "」第 " + (si + 1) + " 个座位坐标不合法（需 1..9999 整数）";
+                    break;
+                }
+                String coordKey = x + "," + y;
+                if (!seenCoords.add(coordKey)) {
+                    seatErr = "机房「" + rawName + "」存在重复坐标 (" + x + "," + y + ")";
+                    break;
+                }
+                Integer seatNo = null;
+                if (sm.get("seat_no") != null && !String.valueOf(sm.get("seat_no")).isBlank()) {
+                    seatNo = parsePositiveInt(sm.get("seat_no"));
+                    if (seatNo == null) {
+                        seatErr = "机房「" + rawName + "」坐标 (" + x + "," + y + ") 的座位编号必须为正整数";
+                        break;
+                    }
+                    if (!seenNos.add(seatNo)) {
+                        seatErr = "机房「" + rawName + "」存在重复座位编号 #" + seatNo;
+                        break;
+                    }
+                }
+                String label = sm.get("label") == null ? "" : String.valueOf(sm.get("label")).trim();
+                if (label.isEmpty()) {
+                    label = colLetter(x) + y;
+                }
+                Seat s = new Seat();
+                s.setX(x);
+                s.setY(y);
+                s.setSeatNo(seatNo);
+                s.setLabel(label);
+                s.setSortOrder(si + 1);
+                s.setCreatedAt(LocalDateTime.now());
+                validatedSeats.add(s);
+            }
+            if (seatErr != null) {
+                errors.add(seatErr);
+                continue;
+            }
+
+            Room existing = rooms.findByName(rawName).orElse(null);
+            if (existing != null) {
+                if ("skip".equals(strategy)) {
+                    skipped.add(rawName);
+                    continue;
+                } else if ("overwrite".equals(strategy)) {
+                    List<Long> existingSeatIds = seats.findIdsByRoomId(existing.getId());
+                    if (!existingSeatIds.isEmpty() && seatAssignments.countActiveBySeatIds(existingSeatIds) > 0) {
+                        errors.add("机房「" + rawName + "」已有活跃比赛的座位分配，禁止覆盖，已跳过");
+                        continue;
+                    }
+                    seats.deleteByRoomId(existing.getId());
+                    seats.flush();
+                    for (Seat s : validatedSeats) {
+                        s.setRoomId(existing.getId());
+                    }
+                    if (!validatedSeats.isEmpty()) {
+                        seats.saveAll(validatedSeats);
+                    }
+                    existing.setUpdatedAt(LocalDateTime.now());
+                    rooms.save(existing);
+                    overwritten.add(toResponse(existing));
+                    continue;
+                } else {
+                    // rename：自动生成唯一名称
+                    rawName = uniqueRoomName(rawName);
+                }
+            }
+
+            Room room = new Room();
+            room.setName(rawName);
+            room.setCreatedAt(LocalDateTime.now());
+            room.setUpdatedAt(LocalDateTime.now());
+            room = rooms.saveAndFlush(room);
+            for (Seat s : validatedSeats) {
+                s.setRoomId(room.getId());
+            }
+            if (!validatedSeats.isEmpty()) {
+                seats.saveAll(validatedSeats);
+            }
+            created.add(toResponse(room));
+        }
+
+        java.util.Map<String, Object> out = new java.util.LinkedHashMap<>();
+        out.put("created_count", created.size());
+        out.put("overwritten_count", overwritten.size());
+        out.put("skipped_count", skipped.size());
+        out.put("created", created);
+        out.put("overwritten", overwritten);
+        out.put("skipped", skipped);
+        out.put("errors", errors);
+        return out;
+    }
+
+    private String uniqueRoomName(String base) {
+        int suffix = 2;
+        while (true) {
+            String candidate = base + " (" + suffix + ")";
+            if (candidate.length() > 100) {
+                candidate = base.substring(0, Math.max(1, 95 - String.valueOf(suffix).length())) + " (" + suffix + ")";
+            }
+            if (rooms.findByName(candidate).isEmpty()) {
+                return candidate;
+            }
+            suffix++;
+        }
+    }
+
+    private static Integer parsePositiveInt(Object val) {
+        if (val == null) return null;
+        try {
+            int n = val instanceof Number num ? num.intValue() : Integer.parseInt(String.valueOf(val).trim());
+            return n >= 1 ? n : null;
+        } catch (NumberFormatException e) {
+            return null;
+        }
+    }
+
+    private static String colLetter(int x) {
+        StringBuilder sb = new StringBuilder();
+        int n = x;
+        while (n > 0) {
+            n--;
+            sb.insert(0, (char) ('A' + (n % 26)));
+            n /= 26;
+        }
+        return sb.toString();
+    }
+
     @PostMapping("/")
     @Transactional
     public RoomResponse createRoom(@Valid @RequestBody RoomCreate data) {

@@ -399,6 +399,164 @@ public class SeatAssignmentService {
     }
 
     /**
+     * 手动为选手指定座位、移座或与目标座位上的选手互换座位（支持跨机房）。
+     *
+     * <p>规则：
+     * <ul>
+     *   <li>仅 {@code preparing} / {@code running} 状态允许手动调座；</li>
+     *   <li>目标座位必须属于当前比赛关联的机房，且为有效编号座位（{@code seatNo > 0}）；</li>
+     *   <li>目标为空座：未分配选手直接落座，已落座选手直接移座；</li>
+     *   <li>目标已被另一选手占用：已落座选手且 {@code swapIfOccupied=true} 时原子互换两人物理座位；未分配选手不可直接覆盖已占座位；</li>
+     *   <li>调座后自动同步关联 {@code ContestAccount.seatAssignmentId}，并将已推送（{@code pushed}）的账号标记为 {@code pending} 以便增量同步 DOMjudge location。</li>
+     * </ul>
+     */
+    @Transactional
+    public Map<String, Object> manualAssignOrSwap(Long contestId, Long registrationId, Long seatId, boolean swapIfOccupied) {
+        Contest contest = contests.findLockedById(contestId)
+                .orElseThrow(() -> com.contesthelper.exception.ApiException.notFound("比赛不存在"));
+        if (!List.of("preparing", "running").contains(contest.getStatus())) {
+            throw com.contesthelper.exception.ApiException.conflict("当前比赛状态不允许手动调整座位");
+        }
+        if (registrationId == null || seatId == null) {
+            throw com.contesthelper.exception.ApiException.badRequest("选手 ID 与目标座位 ID 不能为空");
+        }
+
+        Registration reg = registrations.findById(registrationId)
+                .orElseThrow(() -> com.contesthelper.exception.ApiException.notFound("选手报名记录不存在"));
+        if (!Objects.equals(reg.getFormId(), contest.getFormId())) {
+            throw com.contesthelper.exception.ApiException.badRequest("该选手不属于当前比赛的报名表");
+        }
+
+        Seat targetSeat = seats.findById(seatId)
+                .orElseThrow(() -> com.contesthelper.exception.ApiException.notFound("目标座位不存在"));
+        if (targetSeat.getSeatNo() == null || targetSeat.getSeatNo() <= 0) {
+            throw com.contesthelper.exception.ApiException.badRequest("目标座位未编号或为故障占位格，无法落座");
+        }
+        Set<Long> contestRoomIds = contestRooms.findByContestId(contestId).stream()
+                .map(ContestRoom::getRoomId)
+                .collect(Collectors.toSet());
+        if (!contestRoomIds.contains(targetSeat.getRoomId())) {
+            throw com.contesthelper.exception.ApiException.badRequest("目标座位所在机房未关联到当前比赛");
+        }
+
+        SeatAssignment fromSa = seatAssignments.findByContestIdAndRegistrationId(contestId, registrationId).orElse(null);
+        SeatAssignment targetSa = seatAssignments.findByContestIdAndSeatId(contestId, seatId).orElse(null);
+
+        String action;
+        List<Long> affectedRegIds = new ArrayList<>();
+        int markedPending = 0;
+
+        if (fromSa != null && Objects.equals(fromSa.getSeatId(), seatId)) {
+            action = "unchanged";
+        } else if (targetSa == null) {
+            if (fromSa == null) {
+                SeatAssignment created = seatAssignments.saveAndFlush(SeatAssignment.builder()
+                        .contestId(contestId)
+                        .registrationId(registrationId)
+                        .seatId(seatId)
+                        .createdAt(LocalDateTime.now())
+                        .build());
+                action = "assigned";
+                affectedRegIds.add(registrationId);
+                markedPending += syncAccountsForRegistrationSeat(contestId, registrationId, created.getId(), true);
+            } else {
+                fromSa.setSeatId(seatId);
+                seatAssignments.saveAndFlush(fromSa);
+                action = "moved";
+                affectedRegIds.add(registrationId);
+                markedPending += syncAccountsForRegistrationSeat(contestId, registrationId, fromSa.getId(), true);
+            }
+        } else {
+            if (fromSa == null) {
+                throw com.contesthelper.exception.ApiException.conflict("目标座位已被其他选手占用，请选择空座或先将其移出");
+            }
+            if (!swapIfOccupied) {
+                throw com.contesthelper.exception.ApiException.conflict("目标座位已被其他选手占用");
+            }
+            Long oldSeatId = fromSa.getSeatId();
+            Long otherRegId = targetSa.getRegistrationId();
+            // 利用 PostgreSQL 允许多个 NULL 的唯一约束特性，安全原子互换 seat_id 且保留原 assignment id。
+            targetSa.setSeatId(null);
+            seatAssignments.saveAndFlush(targetSa);
+            fromSa.setSeatId(seatId);
+            seatAssignments.saveAndFlush(fromSa);
+            targetSa.setSeatId(oldSeatId);
+            seatAssignments.saveAndFlush(targetSa);
+
+            action = "swapped";
+            affectedRegIds.add(registrationId);
+            markedPending += syncAccountsForRegistrationSeat(contestId, registrationId, fromSa.getId(), true);
+            if (otherRegId != null) {
+                affectedRegIds.add(otherRegId);
+                markedPending += syncAccountsForRegistrationSeat(contestId, otherRegId, targetSa.getId(), true);
+            }
+        }
+
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("action", action);
+        out.put("affected_registration_ids", affectedRegIds);
+        out.put("accounts_marked_pending", markedPending);
+        return out;
+    }
+
+    /**
+     * 撤销单个选手的座位分配，将其退回待分配池。
+     * 赛中（running）已推送到 OJ 的选手禁止直接撤空座位（请直接移座或互换，避免 OJ 位置信息丢失）。
+     */
+    @Transactional
+    public Map<String, Object> unassignSeat(Long contestId, Long assignmentId) {
+        Contest contest = contests.findLockedById(contestId)
+                .orElseThrow(() -> com.contesthelper.exception.ApiException.notFound("比赛不存在"));
+        if (!List.of("preparing", "running").contains(contest.getStatus())) {
+            throw com.contesthelper.exception.ApiException.conflict("当前比赛状态不允许撤销座位");
+        }
+        SeatAssignment sa = seatAssignments.findByContestIdAndId(contestId, assignmentId)
+                .orElseThrow(() -> com.contesthelper.exception.ApiException.notFound("座位分配记录不存在"));
+        Long regId = sa.getRegistrationId();
+        int markedPending = 0;
+        if (regId != null) {
+            List<ContestAccount> accounts = contestAccounts.findByContestIdAndRegistrationIdIn(contestId, List.of(regId));
+            boolean hasPushed = accounts.stream().anyMatch(a -> "pushed".equals(a.getPushStatus()));
+            if ("running".equals(contest.getStatus()) && hasPushed) {
+                throw com.contesthelper.exception.ApiException.conflict("赛中已推送到 OJ 的选手不能直接撤空座位，请直接移座或与其他选手互换");
+            }
+            for (ContestAccount acc : accounts) {
+                acc.setSeatAssignmentId(null);
+                if ("pushed".equals(acc.getPushStatus())) {
+                    acc.setPushStatus("pending");
+                    acc.setPushError(null);
+                    markedPending++;
+                }
+                contestAccounts.save(acc);
+            }
+        }
+        seatAssignments.delete(sa);
+        seatAssignments.flush();
+        Map<String, Object> out = new LinkedHashMap<>();
+        out.put("ok", true);
+        out.put("registration_id", regId);
+        out.put("accounts_marked_pending", markedPending);
+        return out;
+    }
+
+    private int syncAccountsForRegistrationSeat(Long contestId, Long registrationId, Long seatAssignmentId, boolean seatChanged) {
+        if (registrationId == null) return 0;
+        List<ContestAccount> accounts = contestAccounts.findByContestIdAndRegistrationIdIn(contestId, List.of(registrationId));
+        int markedPending = 0;
+        for (ContestAccount acc : accounts) {
+            acc.setSeatAssignmentId(seatAssignmentId);
+            if (seatChanged && "pushed".equals(acc.getPushStatus())) {
+                acc.setPushStatus("pending");
+                acc.setPushError(null);
+                markedPending++;
+            }
+            contestAccounts.save(acc);
+        }
+        return markedPending;
+    }
+
+    /**
      * 在不规则/分段 2D 机房上按间隔规则选出最大可用座位集（已考虑既有占用座位与跨组保留座位）。
      *
      * <ul>
