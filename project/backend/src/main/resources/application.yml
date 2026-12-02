@@ -13,8 +13,8 @@ spring:
     name: contesthelper-backend
   servlet:
     multipart:
-      max-file-size: 50MB
-      max-request-size: 50MB
+      max-file-size: 200MB
+      max-request-size: 200MB
   datasource:
     url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:contesthelper}
     username: ${DB_USER:contesthelper}

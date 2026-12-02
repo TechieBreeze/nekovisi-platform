@@ -172,6 +172,31 @@ public class DomjudgeClient {
         return resp;
     }
 
+    /** 通用 POST multipart/form-data（文件上传 + 可选额外表单字段，如 DOMjudge 题目包上传） */
+    public HttpResponse<String> postMultipartWithFields(String baseUrl, String username, String password, String path,
+                                                        String fieldName, String fileName, byte[] content, String contentType,
+                                                        Map<String, String> extraFields, int timeoutSeconds)
+            throws IOException, InterruptedException {
+        String boundary = "----contesthelper" + System.nanoTime();
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        if (extraFields != null) {
+            for (Map.Entry<String, String> e : extraFields.entrySet()) {
+                if (e.getValue() == null || e.getValue().isBlank()) continue;
+                bos.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));
+                bos.write(("Content-Disposition: form-data; name=\"" + e.getKey() + "\"\r\n\r\n").getBytes(StandardCharsets.UTF_8));
+                bos.write((e.getValue() + "\r\n").getBytes(StandardCharsets.UTF_8));
+            }
+        }
+        writeMultipartPart(bos, boundary, fieldName, fileName, contentType, content);
+        return client.send(
+                builder(baseUrl, username, password).timeout(Duration.ofSeconds(timeoutSeconds))
+                        .uri(URI.create(baseUrl + path))
+                        .header("Content-Type", "multipart/form-data; boundary=" + boundary)
+                        .POST(HttpRequest.BodyPublishers.ofByteArray(bos.toByteArray()))
+                        .build(),
+                HttpResponse.BodyHandlers.ofString());
+    }
+
     private void writeMultipartPart(ByteArrayOutputStream bos, String boundary, String fieldName,
                                     String fileName, String contentType, byte[] content) throws IOException {
         bos.write(("--" + boundary + "\r\n").getBytes(StandardCharsets.UTF_8));

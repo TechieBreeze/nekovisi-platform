@@ -29,6 +29,7 @@ import {
 import ContestAccountPanel from '@/components/contests/ContestAccountPanel.vue'
 import ContestOverviewTab from '@/components/contests/ContestOverviewTab.vue'
 import ContestParticipantsTab from '@/components/contests/ContestParticipantsTab.vue'
+import ContestProblemsTab from '@/components/contests/ContestProblemsTab.vue'
 import ExportTab from '@/components/contests/ExportTab.vue'
 import ScoreboardTab from '@/components/contests/scoreboard/ScoreboardTab.vue'
 import SeatAssignmentTab from '@/components/contests/SeatAssignmentTab.vue'
@@ -233,10 +234,11 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
       </template>
     </AsyncTaskBar>
 
-    <!-- 6 Tab -->
+    <!-- 7 Tab -->
     <Tabs v-model="activeTab" default-value="overview" class="flex min-h-0 flex-1 flex-col">
       <TabsList class="shrink-0">
         <TabsTrigger value="overview">概览</TabsTrigger>
+        <TabsTrigger value="problems">题目管理</TabsTrigger>
         <TabsTrigger value="participants">
           选手管理
           <span
@@ -253,6 +255,14 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
 
       <TabsContent value="overview" class="min-h-0 flex-1 overflow-auto">
         <ContestOverviewTab :contest="contest" @updated="refresh" />
+      </TabsContent>
+      <TabsContent value="problems" class="flex min-h-0 flex-1 flex-col">
+        <ContestProblemsTab
+          :contest-id="contest.id"
+          :contest="contest"
+          :active="activeTab === 'problems'"
+          @updated="refresh"
+        />
       </TabsContent>
       <TabsContent value="participants" class="flex min-h-0 flex-1 flex-col">
         <ContestParticipantsTab

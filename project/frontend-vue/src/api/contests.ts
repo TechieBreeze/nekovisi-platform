@@ -9,6 +9,8 @@ import type {
   ContestCreate,
   ContestListItem,
   ContestParticipantsResponse,
+  ContestProblem,
+  ContestProblemsResponse,
   ContestStatus,
   CreateOjContestsResult,
   ExportCheckResult,
@@ -19,11 +21,15 @@ import type {
   ManualAssignSeatResult,
   MedalConfig,
   OjContestStatusResponse,
+  PolygonContestProblemItem,
+  PolygonImportResult,
+  PushAllProblemsResult,
   PushTaskStatus,
   ScoreboardCacheResponse,
   ScoreboardData,
   SeatAssignmentsResponse,
   UnassignSeatResult,
+  UploadProblemsResult,
   VerifyPushResult,
 } from '@/types/contest'
 
@@ -364,4 +370,121 @@ export function startResolver(id: number, payload: Record<string, unknown>): Pro
 
 export function stopResolver(id: number): Promise<{ ok: boolean }> {
   return request<{ ok: boolean }>(`/api/contests/${id}/resolver/stop`, { method: 'POST' })
+}
+
+// ─── 比赛题目管理 ─────────────────────────────────────────────
+
+/** GET /api/contests/{id}/problems */
+export function listContestProblems(id: number): Promise<ContestProblemsResponse> {
+  return request<ContestProblemsResponse>(`/api/contests/${id}/problems`)
+}
+
+/** POST /api/contests/{id}/problems/upload（支持多选 Polygon / DOMjudge ZIP 题包） */
+export async function uploadContestProblems(
+  id: number,
+  files: File[],
+  autoPush = false,
+): Promise<UploadProblemsResult> {
+  const form = new FormData()
+  for (const file of files) {
+    form.append('files', file)
+  }
+  form.append('auto_push', String(autoPush))
+
+  const res = await fetch(`/api/contests/${id}/problems/upload`, {
+    method: 'POST',
+    credentials: 'same-origin',
+    body: form,
+  })
+  const text = await res.text()
+  let parsed: unknown = null
+  try {
+    parsed = text ? JSON.parse(text) : null
+  } catch {
+    parsed = null
+  }
+  if (!res.ok) {
+    const detail = (parsed as { detail?: string } | null)?.detail || `上传失败（HTTP ${res.status}）`
+    throw new Error(detail)
+  }
+  return parsed as UploadProblemsResult
+}
+
+/** POST /api/contests/{id}/problems/polygon/contest-preview */
+export function previewPolygonContest(
+  id: number,
+  payload: { base_url?: string; api_key: string; api_secret: string; polygon_contest_id: string },
+): Promise<{ problems: PolygonContestProblemItem[] }> {
+  return request<{ problems: PolygonContestProblemItem[] }>(`/api/contests/${id}/problems/polygon/contest-preview`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** POST /api/contests/{id}/problems/polygon/import */
+export function importPolygonProblems(
+  id: number,
+  payload: {
+    base_url?: string
+    api_key: string
+    api_secret: string
+    auto_push?: boolean
+    items?: Array<{ problem_id: string; label?: string }>
+    problem_id?: string
+    label?: string
+  },
+): Promise<PolygonImportResult> {
+  return request<PolygonImportResult>(`/api/contests/${id}/problems/polygon/import`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** PATCH /api/contests/{id}/problems/{problemId}（更新元信息并自动重打包） */
+export function updateContestProblem(
+  id: number,
+  problemId: number,
+  payload: {
+    label?: string
+    title?: string
+    color?: string | null
+    ordinal?: number
+    time_limit_ms?: number
+    memory_limit_mb?: number
+  },
+): Promise<ContestProblem> {
+  return request<ContestProblem>(`/api/contests/${id}/problems/${problemId}`, {
+    method: 'PATCH',
+    body: JSON.stringify(payload),
+  })
+}
+
+/** POST /api/contests/{id}/problems/{problemId}/push */
+export function pushContestProblem(id: number, problemId: number): Promise<ContestProblem> {
+  return request<ContestProblem>(`/api/contests/${id}/problems/${problemId}/push`, {
+    method: 'POST',
+  })
+}
+
+/** POST /api/contests/{id}/problems/push-all */
+export function pushAllContestProblems(id: number, force = false): Promise<PushAllProblemsResult> {
+  const qs = force ? '?force=true' : ''
+  return request<PushAllProblemsResult>(`/api/contests/${id}/problems/push-all${qs}`, {
+    method: 'POST',
+  })
+}
+
+/** DELETE /api/contests/{id}/problems/{problemId} */
+export function deleteContestProblem(id: number, problemId: number): Promise<{ ok: boolean }> {
+  return request<{ ok: boolean }>(`/api/contests/${id}/problems/${problemId}`, {
+    method: 'DELETE',
+  })
+}
+
+export function getProblemPackageDownloadUrl(id: number, problemId: number, kind: 'converted' | 'source' = 'converted'): string {
+  return `/api/contests/${id}/problems/${problemId}/download?kind=${kind}`
+}
+
+export function getProblemStatementUrl(id: number, problemId: number): string {
+  return `/api/contests/${id}/problems/${problemId}/statement`
 }

@@ -429,3 +429,69 @@ export interface CreateOjContestsResult {
   warmup: string | null
   errors: string[]
 }
+
+// ─── 比赛题目管理（压缩包 / Polygon 导入 + 自动转换 OJ 题包） ──
+
+export type ProblemSourceType = 'zip_polygon' | 'zip_domjudge' | 'polygon_api'
+export type ProblemSyncStatus = 'pending' | 'synced' | 'failed'
+
+export interface ContestProblem {
+  id: number
+  contest_id: number
+  label: string
+  ordinal: number
+  short_name: string
+  title: string
+  color: string | null
+  source_type: ProblemSourceType
+  polygon_problem_id: string | null
+  polygon_revision: number | null
+  time_limit_ms: number
+  memory_limit_mb: number
+  sample_count: number
+  secret_count: number
+  checker_type: string
+  interactive: boolean
+  has_statement_pdf: boolean
+  converted_format: string
+  conversion_warnings: string[]
+  oj_problem_id: string | null
+  sync_status: ProblemSyncStatus
+  sync_error: string | null
+  synced_at: string | null
+  created_at: string | null
+  updated_at: string | null
+}
+
+export interface ContestProblemsResponse {
+  target_oj_type: string
+  can_push_to_oj: boolean
+  oj_contest_id: string | null
+  problems: ContestProblem[]
+}
+
+export interface UploadProblemsResult {
+  uploaded_count: number
+  problems: ContestProblem[]
+  errors: string[]
+}
+
+export interface PolygonContestProblemItem {
+  label: string
+  problem_id: string
+  name: string
+  revision: number | null
+  owner: string
+}
+
+export interface PolygonImportResult {
+  imported_count: number
+  problems: ContestProblem[]
+  errors: string[]
+}
+
+export interface PushAllProblemsResult {
+  synced_count: number
+  failed_count: number
+  errors: string[]
+}
