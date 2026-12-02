@@ -17,16 +17,22 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-14 text-center">
-    <div class="mb-1 flex size-12 items-center justify-center rounded-full bg-destructive-muted text-destructive">
-      <CircleAlert class="size-6" />
+  <div
+    role="alert"
+    class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-12 text-center"
+  >
+    <div
+      aria-hidden="true"
+      class="mb-1 flex size-11 items-center justify-center rounded-lg bg-destructive-muted text-destructive"
+    >
+      <CircleAlert class="size-5" />
     </div>
-    <h3 class="text-base font-semibold text-foreground">{{ title }}</h3>
+    <h3 class="text-sm font-semibold text-foreground">{{ title }}</h3>
     <p v-if="message" class="max-w-sm break-all text-[13px] leading-relaxed text-muted-foreground">
       {{ message }}
     </p>
     <Button variant="outline" size="sm" class="mt-3" @click="emit('retry')">
-      <RefreshCw class="size-3.5" />
+      <RefreshCw class="size-3.5" aria-hidden="true" />
       重试
     </Button>
   </div>

@@ -9,6 +9,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -64,6 +65,7 @@ async function handleSubmit() {
     <DialogContent class="max-w-md">
       <DialogHeader>
         <DialogTitle>{{ room ? '编辑机房' : '添加机房' }}</DialogTitle>
+        <DialogDescription>设置机房名称，创建后可在布局编辑器中排布座位。</DialogDescription>
       </DialogHeader>
       <form
         class="space-y-4"

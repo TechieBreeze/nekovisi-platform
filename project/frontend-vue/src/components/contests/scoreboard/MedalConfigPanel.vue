@@ -99,13 +99,13 @@ function groupConfig(groupName: string): GroupMedalConfig {
         <table class="w-full border-collapse text-xs">
           <thead>
             <tr class="border-b">
-              <th class="py-1.5 pr-3 text-left font-medium">组别</th>
-              <th class="px-1 py-1.5 text-center font-medium">金 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
-              <th class="px-1 py-1.5 text-center font-medium">金上限</th>
-              <th class="px-1 py-1.5 text-center font-medium">银 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
-              <th class="px-1 py-1.5 text-center font-medium">银上限</th>
-              <th class="px-1 py-1.5 text-center font-medium">铜 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
-              <th class="px-1 py-1.5 text-center font-medium">铜上限</th>
+              <th scope="col" class="py-1.5 pr-3 text-left font-medium">组别</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">金 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">金上限</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">银 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">银上限</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">铜 {{ medalConfig.mode === 'percent' ? '%' : '人' }}</th>
+              <th scope="col" class="px-1 py-1.5 text-center font-medium">铜上限</th>
             </tr>
           </thead>
           <tbody>

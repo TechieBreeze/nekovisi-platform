@@ -11,6 +11,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -74,6 +75,7 @@ async function handleSubmit() {
     <DialogContent class="max-w-2xl">
       <DialogHeader>
         <DialogTitle>新建报名表</DialogTitle>
+        <DialogDescription>填写报名表名称并选择字段模板。</DialogDescription>
       </DialogHeader>
 
       <div class="max-h-[65vh] space-y-4 overflow-y-auto pr-1">

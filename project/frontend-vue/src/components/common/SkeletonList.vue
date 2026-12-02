@@ -10,7 +10,7 @@ withDefaults(
 </script>
 
 <template>
-  <div class="space-y-3">
+  <div class="space-y-3" role="status" aria-busy="true" aria-label="正在加载列表">
     <div v-for="i in count" :key="i" class="rounded-lg border bg-card p-5">
       <div class="flex items-center justify-between">
         <Skeleton class="h-4 w-32" />

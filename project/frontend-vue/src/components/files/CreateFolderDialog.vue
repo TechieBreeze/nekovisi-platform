@@ -7,6 +7,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -48,6 +49,7 @@ function handleConfirm() {
     <DialogContent class="max-w-md">
       <DialogHeader>
         <DialogTitle>新建文件夹</DialogTitle>
+        <DialogDescription>在当前目录下创建新的文件夹以归类资料。</DialogDescription>
       </DialogHeader>
       <div class="space-y-3 py-2">
         <p v-if="parentPath" class="text-xs text-muted-foreground">位置：{{ parentPath }}/</p>

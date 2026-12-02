@@ -193,16 +193,16 @@ function confirmDelete() {
             <table class="w-full text-[13px]">
               <thead class="sticky top-0 bg-muted/80">
                 <tr>
-                  <th
+                  <th scope="col"
                     v-for="key in dedupeFields"
                     :key="key"
                     class="px-3 py-2 text-left text-xs font-medium text-muted-foreground"
                   >
                     {{ fields.find((f) => f.key === key)?.label ?? key }}
                   </th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">来源</th>
-                  <th class="w-14 px-3 py-2 text-center text-xs font-medium text-muted-foreground">重复</th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">保留</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">来源</th>
+                  <th scope="col" class="w-14 px-3 py-2 text-center text-xs font-medium text-muted-foreground">重复</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">保留</th>
                 </tr>
               </thead>
               <tbody>

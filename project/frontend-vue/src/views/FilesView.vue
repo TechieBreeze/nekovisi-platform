@@ -3,7 +3,7 @@
 // 左 = 文件夹树（可折叠 + 新建入口）；右 = 文件列表（面包屑 + 上传/新建 + 行操作）
 // 上传：多文件独立进度（XHR），失败可重试；删除走 ConfirmDialog danger。
 import { computed, onMounted, ref } from 'vue'
-import { ChevronRight, Download, Eye, FileSpreadsheet, Folder, FolderPlus, Pencil, Search, Trash2, Upload } from 'lucide-vue-next'
+import { ChevronRight, Download, Eye, FileSpreadsheet, FileText, Folder, FolderPlus, Image as ImageIcon, Paperclip, Pencil, Search, Trash2, Upload } from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { createFolder, deleteFile, fileDownloadUrl, getFileTree, renameFile, uploadFile } from '@/api/files'
@@ -321,6 +321,7 @@ function formatSize(bytes: number | null): string {
               <button
                 type="button"
                 class="truncate rounded px-1.5 py-0.5 transition-colors"
+                :aria-current="i === breadcrumbs.length - 1 ? 'location' : undefined"
                 :class="
                   i === breadcrumbs.length - 1
                     ? 'font-medium text-foreground'
@@ -386,20 +387,23 @@ function formatSize(bytes: number | null): string {
           >
             <!-- 图标 -->
             <span
+              aria-hidden="true"
               class="flex size-8 shrink-0 items-center justify-center rounded-md"
               :class="
                 node.is_dir
                   ? 'bg-warning-muted text-warning'
                   : isSpreadsheetExt(node)
-                    ? 'bg-emerald-500/15 text-emerald-600 dark:text-emerald-400'
-                    : 'bg-muted text-muted-foreground'
+                    ? 'bg-success-muted text-success'
+                    : isImageExt(node)
+                      ? 'bg-info-muted text-info'
+                      : 'bg-muted text-muted-foreground'
               "
             >
               <Folder v-if="node.is_dir" class="size-4" />
               <FileSpreadsheet v-else-if="isSpreadsheetExt(node)" class="size-4" />
-              <span v-else-if="isImageExt(node)" class="text-sm">🖼️</span>
-              <span v-else-if="isDocExt(node)" class="text-sm">📄</span>
-              <span v-else class="text-sm">📎</span>
+              <ImageIcon v-else-if="isImageExt(node)" class="size-4" />
+              <FileText v-else-if="isDocExt(node)" class="size-4" />
+              <Paperclip v-else class="size-4" />
             </span>
 
             <!-- 名称 -->
@@ -421,8 +425,8 @@ function formatSize(bytes: number | null): string {
               {{ formatSize(node.size) }}
             </span>
 
-            <!-- 操作 -->
-            <div class="flex shrink-0 items-center gap-0.5 opacity-0 transition-opacity focus-within:opacity-100 group-hover:opacity-100">
+            <!-- 操作（移动端常驻可见，桌面端悬停或键盘聚焦显示） -->
+            <div class="flex shrink-0 items-center gap-0.5 transition-opacity sm:opacity-0 sm:focus-within:opacity-100 sm:group-hover:opacity-100">
               <Button
                 v-if="!node.is_dir"
                 variant="ghost"

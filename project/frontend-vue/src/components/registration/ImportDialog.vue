@@ -416,7 +416,7 @@ const activeMatches = () => matches.value.filter((m) => m.matchedHeader !== null
             <table class="w-full text-xs">
               <thead>
                 <tr class="border-b bg-muted/50">
-                  <th
+                  <th scope="col"
                     v-for="m in activeMatches()"
                     :key="m.field.key"
                     class="px-3 py-2 text-left font-medium"
@@ -464,8 +464,8 @@ const activeMatches = () => matches.value.filter((m) => m.matchedHeader !== null
             <table class="w-full text-xs">
               <thead>
                 <tr class="border-b bg-muted/50">
-                  <th class="w-16 px-3 py-2 text-left font-medium">行号</th>
-                  <th class="px-3 py-2 text-left font-medium">错误原因</th>
+                  <th scope="col" class="w-16 px-3 py-2 text-left font-medium">行号</th>
+                  <th scope="col" class="px-3 py-2 text-left font-medium">错误原因</th>
                 </tr>
               </thead>
               <tbody>

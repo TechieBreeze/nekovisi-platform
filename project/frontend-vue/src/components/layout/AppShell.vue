@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { onMounted, ref, watch } from 'vue'
-
+import { onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import type { Component } from 'vue'
+import { useRoute } from 'vue-router'
 import {
   Award,
   ClipboardList,
@@ -22,21 +22,38 @@ import Topbar from './Topbar.vue'
 
 const STORAGE_KEY = 'nekovisi-sidebar-collapsed'
 
+const route = useRoute()
 const collapsed = ref(false)
+const mobileOpen = ref(false)
+
+function onKeydown(e: KeyboardEvent) {
+  if (e.key === 'Escape' && mobileOpen.value) {
+    mobileOpen.value = false
+  }
+}
 
 onMounted(() => {
   collapsed.value =
     localStorage.getItem(STORAGE_KEY) === '1' || window.innerWidth < 1280
+  window.addEventListener('keydown', onKeydown)
+})
+
+onBeforeUnmount(() => {
+  window.removeEventListener('keydown', onKeydown)
 })
 
 watch(collapsed, (v) => {
   localStorage.setItem(STORAGE_KEY, v ? '1' : '0')
 })
 
-/**
- * 侧边栏信息架构（03 布局 §1.2）：
- * 主菜单 / 工具 / 功能 / 设置 四组；未迁移页面指向「迁移中」占位壳。
- */
+// 路由切换时自动收起移动端抽屉导航
+watch(
+  () => route.fullPath,
+  () => {
+    mobileOpen.value = false
+  },
+)
+
 const navGroups: NavGroup[] = [
   {
     label: '主菜单',
@@ -72,12 +89,44 @@ const navGroups: NavGroup[] = [
 </script>
 
 <template>
-  <div class="flex h-full overflow-hidden bg-background">
-    <SidebarNav :collapsed="collapsed" :groups="navGroups" />
+  <div class="relative flex h-full overflow-hidden bg-background">
+    <!-- 键盘跳过导航链接（WCAG 2.2 AA） -->
+    <a
+      href="#main-content"
+      class="sr-only focus:not-sr-only focus:fixed focus:left-3 focus:top-3 focus:z-50 focus:rounded-md focus:bg-primary focus:px-3 focus:py-2 focus:text-xs focus:font-medium focus:text-primary-foreground focus:shadow-md"
+    >
+      跳到主内容
+    </a>
+
+    <!-- 移动端抽屉遮罩 -->
+    <div
+      v-if="mobileOpen"
+      class="fixed inset-0 z-30 bg-foreground/30 backdrop-blur-[1px] md:hidden"
+      aria-hidden="true"
+      @click="mobileOpen = false"
+    />
+
+    <SidebarNav
+      :collapsed="collapsed"
+      :mobile-open="mobileOpen"
+      :groups="navGroups"
+      @close-mobile="mobileOpen = false"
+    />
+
     <div class="flex min-w-0 flex-1 flex-col">
-      <Topbar :collapsed="collapsed" @toggle-collapsed="collapsed = !collapsed" />
-      <main data-scroll-main class="flex-1 min-h-0 overflow-auto">
-        <div class="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-6 p-6">
+      <Topbar
+        :collapsed="collapsed"
+        :mobile-open="mobileOpen"
+        @toggle-collapsed="collapsed = !collapsed"
+        @toggle-mobile="mobileOpen = !mobileOpen"
+      />
+      <main
+        id="main-content"
+        tabindex="-1"
+        data-scroll-main
+        class="min-h-0 flex-1 overflow-auto focus:outline-none"
+      >
+        <div class="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-6 p-4 sm:p-6">
           <slot />
         </div>
       </main>

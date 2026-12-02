@@ -446,12 +446,12 @@ async function submitQuickSeat() {
       <table class="w-full text-[13px]">
         <thead class="sticky top-0 z-10 bg-muted/85 backdrop-blur-xs">
           <tr class="border-b">
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">选手</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">组别 / 来源</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">机房 / 座位</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">正赛账号</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">OJ 状态</th>
-            <th v-if="isEditable" class="w-36 px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">操作</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">选手</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">组别 / 来源</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">机房 / 座位</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">正赛账号</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">OJ 状态</th>
+            <th scope="col" v-if="isEditable" class="w-36 px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">操作</th>
           </tr>
         </thead>
         <tbody>

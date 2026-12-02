@@ -58,7 +58,7 @@ async function copyCsv() {
       <table class="w-full border-collapse text-[13px]" data-testid="tool-table-output">
         <thead class="sticky top-0 bg-muted/80">
           <tr>
-            <th v-for="(col, i) in columns" :key="i" class="border-b px-3 py-2 text-left font-medium whitespace-nowrap">
+            <th scope="col" v-for="(col, i) in columns" :key="i" class="border-b px-3 py-2 text-left font-medium whitespace-nowrap">
               {{ col }}
             </th>
           </tr>

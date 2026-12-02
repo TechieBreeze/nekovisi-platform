@@ -40,13 +40,13 @@ defineExpose({ medalCounts })
     <table class="w-full text-[13px]">
       <thead class="sticky top-0 z-10 bg-muted/80 backdrop-blur-sm">
         <tr class="border-b">
-          <th class="w-12 px-3 py-2 text-left text-xs font-medium text-muted-foreground">#</th>
-          <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">队伍</th>
-          <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
-          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">解题</th>
-          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">罚时</th>
-          <th class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">奖项</th>
-          <th
+          <th scope="col" class="w-12 px-3 py-2 text-left text-xs font-medium text-muted-foreground">#</th>
+          <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">队伍</th>
+          <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">解题</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">罚时</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">奖项</th>
+          <th scope="col"
             v-for="p in scoreboard.problems"
             :key="p.id"
             class="w-14 px-2 py-2 text-center text-xs font-medium text-muted-foreground"

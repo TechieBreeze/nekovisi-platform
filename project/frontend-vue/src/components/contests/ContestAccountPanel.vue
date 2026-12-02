@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -373,6 +374,7 @@ const accountColumns: DataColumn<ContestAccount>[] = [
       <DialogContent class="max-w-sm">
         <DialogHeader>
           <DialogTitle>生成账号</DialogTitle>
+          <DialogDescription>为已分配座位的选手批量生成竞赛登录账号与随机密码。</DialogDescription>
         </DialogHeader>
         <div class="space-y-4 py-2">
           <div class="space-y-2">
@@ -397,6 +399,7 @@ const accountColumns: DataColumn<ContestAccount>[] = [
       <DialogContent class="max-w-lg max-h-[80vh] overflow-y-auto">
         <DialogHeader>
           <DialogTitle>推送校验结果</DialogTitle>
+          <DialogDescription>对比本地竞赛账号与远端 OJ 实例中的队伍及用户一致性。</DialogDescription>
         </DialogHeader>
         <div v-if="verifyResult" class="space-y-4 py-2">
           <div class="flex flex-wrap items-center gap-4 text-sm">

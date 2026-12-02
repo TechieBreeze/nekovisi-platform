@@ -49,6 +49,7 @@ function factory(seats = initialSeats) {
         DialogContent: { template: '<div><slot /></div>' },
         DialogHeader: { template: '<div><slot /></div>' },
         DialogTitle: { template: '<h1><slot /></h1>' },
+        DialogDescription: { template: '<p><slot /></p>' },
       },
     },
     attachTo: document.body,

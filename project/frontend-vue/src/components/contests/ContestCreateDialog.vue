@@ -14,6 +14,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -140,6 +141,7 @@ async function handleSubmit() {
     <DialogContent class="max-w-lg max-h-[85vh] overflow-y-auto">
       <DialogHeader>
         <DialogTitle>创建比赛</DialogTitle>
+        <DialogDescription>填写比赛基本信息并关联报名表、机房与可选 OJ 实例。</DialogDescription>
       </DialogHeader>
 
       <div class="space-y-5 py-4">

@@ -84,7 +84,9 @@ function onOpenChange(open: boolean) {
     <DialogContent class="max-w-md">
       <DialogHeader>
         <DialogTitle>{{ title }}</DialogTitle>
-        <DialogDescription v-if="description">{{ description }}</DialogDescription>
+        <DialogDescription :class="!description && 'sr-only'">
+          {{ description || '请确认是否执行此操作' }}
+        </DialogDescription>
       </DialogHeader>
 
       <div v-if="dangerLevel !== 'default' && warning" class="space-y-2">

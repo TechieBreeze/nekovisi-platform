@@ -9,6 +9,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -121,6 +122,7 @@ async function handleSubmit() {
     <DialogContent class="max-w-lg">
       <DialogHeader>
         <DialogTitle>{{ replace ? '替换座位' : '生成座位' }} — {{ room.name }}</DialogTitle>
+        <DialogDescription>按行列参数批量生成机房座位编号。</DialogDescription>
       </DialogHeader>
 
       <Tabs v-model="mode" class="w-full" default-value="rule">

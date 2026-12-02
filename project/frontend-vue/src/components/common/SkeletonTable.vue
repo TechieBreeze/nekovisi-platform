@@ -13,7 +13,7 @@ withDefaults(
 </script>
 
 <template>
-  <div class="w-full">
+  <div class="w-full" role="status" aria-busy="true" aria-label="正在加载数据">
     <!-- 表头骨架 -->
     <div
       :class="

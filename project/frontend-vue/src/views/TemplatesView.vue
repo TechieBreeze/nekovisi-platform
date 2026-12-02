@@ -10,6 +10,7 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -249,6 +250,7 @@ const columns = computed<DataColumn<FieldTemplate>[]>(() => [
     <DialogContent class="max-w-2xl">
       <DialogHeader>
         <DialogTitle>{{ creating ? '新建模板' : `编辑模板 — ${editing?.name ?? ''}` }}</DialogTitle>
+        <DialogDescription>配置报名表字段名称、类型与必填规则，可拖拽调整展示顺序。</DialogDescription>
       </DialogHeader>
 
       <div class="max-h-[65vh] space-y-4 overflow-y-auto pr-1">

@@ -539,13 +539,13 @@ function skipIntroPan(autoStart = true): boolean {
 function buildSkeleton() {
   if (!boardData || !headRowEl.value || !tbodyEl.value || !tableEl.value) return
   headRowEl.value.innerHTML =
-    '<th class="rank-col">RANK</th>'
-    + '<th class="team-col">NAME</th>'
+    '<th scope="col" class="rank-col">RANK</th>'
+    + '<th scope="col" class="team-col">NAME</th>'
     + boardData.problems
-      .map((p) => `<th class="prob-col" style="--pc:${esc(p.color || 'var(--rb-prob-border)')}" title="${esc(p.name)}">${esc(p.label)}</th>`)
+      .map((p) => `<th scope="col" class="prob-col" style="--pc:${esc(p.color || 'var(--rb-prob-border)')}" title="${esc(p.name)}">${esc(p.label)}</th>`)
       .join('')
-    + '<th class="score-col">SOLVED</th>'
-    + '<th class="time-col">TIME</th>'
+    + '<th scope="col" class="score-col">SOLVED</th>'
+    + '<th scope="col" class="time-col">TIME</th>'
 
   tableEl.value.style.minWidth = Math.max(980, 460 + boardData.problems.length * 62) + 'px'
 

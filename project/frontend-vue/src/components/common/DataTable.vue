@@ -263,6 +263,16 @@ function onPageSizeChange(value: string) {
                 <th
                   v-for="header in table.getHeaderGroups()[0].headers"
                   :key="header.id"
+                  scope="col"
+                  :aria-sort="
+                    header.column.getCanSort()
+                      ? header.column.getIsSorted() === 'asc'
+                        ? 'ascending'
+                        : header.column.getIsSorted() === 'desc'
+                          ? 'descending'
+                          : 'none'
+                      : undefined
+                  "
                   :style="(header.column.columnDef.meta as ColMeta | undefined)?.width ? { width: (header.column.columnDef.meta as ColMeta | undefined)?.width } : undefined"
                   :class="
                     cn(
@@ -277,13 +287,13 @@ function onPageSizeChange(value: string) {
                   <button
                     v-if="header.column.getCanSort()"
                     type="button"
-                    class="inline-flex items-center gap-1 whitespace-nowrap transition-colors hover:text-foreground focus-visible:outline-none"
+                    class="inline-flex items-center gap-1 whitespace-nowrap rounded-sm transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring focus-visible:ring-offset-1"
                     @click="header.column.toggleSorting()"
                   >
                     <FlexRender :render="header.column.columnDef.header" :props="header.getContext()" />
-                    <ArrowUpDown v-if="!header.column.getIsSorted()" class="size-3 opacity-40" />
-                    <ArrowUp v-else-if="header.column.getIsSorted() === 'asc'" class="size-3 text-primary" />
-                    <ArrowDown v-else class="size-3 text-primary" />
+                    <ArrowUpDown v-if="!header.column.getIsSorted()" class="size-3 opacity-40" aria-hidden="true" />
+                    <ArrowUp v-else-if="header.column.getIsSorted() === 'asc'" class="size-3 text-primary" aria-hidden="true" />
+                    <ArrowDown v-else class="size-3 text-primary" aria-hidden="true" />
                   </button>
                   <FlexRender
                     v-else
@@ -298,17 +308,19 @@ function onPageSizeChange(value: string) {
                 v-for="row in rows"
                 :key="row.id"
                 :data-state="row.getIsSelected() ? 'selected' : undefined"
+                :tabindex="props.onRowClick ? 0 : undefined"
                 :class="
                   cn(
                     'group border-b border-border/40 transition-colors duration-100 last:border-0',
                     'hover:bg-accent/40',
                     row.getIsSelected() && 'bg-primary-muted/60 hover:bg-primary-muted',
                     row.getIsSelected() && 'border-l-2 border-l-primary',
-                    props.onRowClick && 'cursor-pointer',
+                    props.onRowClick && 'cursor-pointer focus-visible:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
                     props.rowClassName(row.original),
                   )
                 "
                 @click="props.onRowClick?.(row.original)"
+                @keydown.enter.self="props.onRowClick?.(row.original)"
               >
                 <td
                   v-for="cell in row.getVisibleCells()"

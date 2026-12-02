@@ -1,26 +1,39 @@
 <script setup lang="ts">
 /**
- * SeatLayoutEditor.vue — 最小可用版
+ * SeatLayoutEditor.vue — 机房 2D 座位布局编辑器
  *
- * 核心功能（只保留用户要求的）：
- * 1. 无限画布：拖动平移，随时框选任意位置的空白格创建座位
- * 2. 框选：左键拖动框选矩形 → 松手即创建座位（batch-upsert）
- * 3. 显示已有座位（已编号/未编号）
+ * 核心功能：
+ * 1. 无限画布：中/右键拖动平移，左键框选任意区域，视口裁剪仅渲染可视区格子
+ * 2. 座位管理：框选后批量创建座位 / 删除座位，双击单点改号
+ * 3. 智能编号：按行/按列跨过道顺序编号，清除编号保留占位座，Excel 风格右下角拖拽把手连续填号
  *
- * 坐标模型（最简）：
- * - 格子坐标 (gx, gy)：整数，可为负（后端已支持 -9999..9999）
+ * 坐标模型：
+ * - 格子坐标 (gx, gy)：整数，可为负（后端支持 -9999..9999）
  * - viewX/viewY：画布内容相对容器左上角的像素偏移
  * - 格子屏幕位置 = gx * CELL - viewX
- * - 只渲染视口内的格子（视口 = 容器尺寸 / CELL + margin）
  */
-import { computed, onMounted, onUnmounted, reactive, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, reactive, ref, watch } from 'vue'
+import {
+  AlertTriangle,
+  ArrowDown,
+  ArrowRight,
+  Crosshair,
+  Eraser,
+  LayoutGrid,
+  Loader2,
+  Plus,
+  Trash2,
+  X,
+} from 'lucide-vue-next'
 import { toast } from 'vue-sonner'
 
 import { batchUpsertSeats, deleteSeat } from '@/api/rooms'
+import { Button } from '@/components/ui/button'
 import type { Seat } from '@/types/rooms'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -28,6 +41,7 @@ import {
 const props = defineProps<{
   open: boolean
   roomId: number
+  roomName?: string
   initialSeats: Seat[]
 }>()
 
@@ -51,8 +65,11 @@ const CELL = 32
 /** 单点编辑：正在编辑的座位 */
 const editingCell = ref<{ x: number; y: number; seatNo: number | null } | null>(null)
 const editInput = ref('')
+const editInputEl = ref<HTMLInputElement | null>(null)
 /** 按下位置（区分单击/拖拽） */
 const mouseDownPos = ref<{ px: number; py: number } | null>(null)
+/** 鼠标悬停的网格坐标（状态提示用） */
+const hoverCell = ref<{ x: number; y: number } | null>(null)
 
 const saving = ref(false)
 const canvasEl = ref<HTMLElement | null>(null)
@@ -63,44 +80,64 @@ const boxStart = ref<{ x: number; y: number } | null>(null)
 const boxEnd = ref<{ x: number; y: number } | null>(null)
 const panning = ref<{ sx: number; sy: number; vx: number; vy: number } | null>(null)
 
-// ───────── 初始化 ─────────
+// ───────── 初始化与视图控制 ─────────
 
-onMounted(() => {
-  for (const s of props.initialSeats) seats.set(keyOf(s.x, s.y), s)
-  // 有座位时初始偏移，让所有座位 bbox 居中在画布
-  if (seats.size > 0) {
-    let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
-    for (const s of seats.values()) {
-      if (s.x < minX) minX = s.x
-      if (s.y < minY) minY = s.y
-      if (s.x > maxX) maxX = s.x
-      if (s.y > maxY) maxY = s.y
-    }
-    const cx = (minX + maxX) / 2
-    const cy = (minY + maxY) / 2
-    viewX.value = cx * CELL - canvasSize.value.width / 2
-    viewY.value = cy * CELL - canvasSize.value.height / 2
+/** 将所有座位居中显示；无座位时回到原点 (0,0) */
+function centerView() {
+  if (seats.size === 0) {
+    viewX.value = 0
+    viewY.value = 0
+    return
   }
-})
+  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
+  for (const s of seats.values()) {
+    if (s.x < minX) minX = s.x
+    if (s.y < minY) minY = s.y
+    if (s.x > maxX) maxX = s.x
+    if (s.y > maxY) maxY = s.y
+  }
+  const cx = (minX + maxX + 1) / 2
+  const cy = (minY + maxY + 1) / 2
+  viewX.value = cx * CELL - canvasSize.value.width / 2
+  viewY.value = cy * CELL - canvasSize.value.height / 2
+}
 
-// 画布尺寸观察（只在 mounted 时挂载一次，避免 :ref 回调反复触发）
+// 同步初始化座位集合，避免 Teleport 挂载画布触发 watch(canvasEl) 时 seats 尚未就绪
+for (const s of props.initialSeats) seats.set(`${s.x},${s.y}`, s)
+
+// 画布尺寸观察：Dialog 内容经 Teleport 挂载，canvasEl 在 onMounted 后才就绪，需用 watch 监听
 let ro: ResizeObserver | null = null
-function setupCanvasObserver(el: HTMLElement | null) {
-  canvasEl.value = el
-  if (ro) ro.disconnect()
-  ro = null
-  if (el) {
+let centeredAfterMeasure = false
+
+watch(
+  canvasEl,
+  (el) => {
+    if (ro) {
+      ro.disconnect()
+      ro = null
+    }
+    if (!el) return
     const update = () => {
       const r = el.getBoundingClientRect()
-      canvasSize.value = { width: r.width, height: r.height }
+      if (r.width > 0 && r.height > 0) {
+        canvasSize.value = { width: r.width, height: r.height }
+        if (!centeredAfterMeasure) {
+          centeredAfterMeasure = true
+          if (seats.size > 0) centerView()
+        }
+      }
     }
     update()
     ro = new ResizeObserver(update)
     ro.observe(el)
-  }
-}
+  },
+  { immediate: true },
+)
+
 onMounted(() => {
-  setupCanvasObserver(canvasEl.value)
+  if (seats.size > 0 && !centeredAfterMeasure) {
+    centerView()
+  }
 })
 onUnmounted(() => { if (ro) ro.disconnect() })
 
@@ -122,7 +159,7 @@ const viewportCells = computed(() => {
   return { x1, y1, x2, y2 }
 })
 
-/** 渲染所有格子（视口内 + 有座位的） */
+/** 渲染所有格子（视口内） */
 const cellsToRender = computed(() => {
   const out: Array<{ x: number; y: number; key: string; seat: Seat | null }> = []
   const { x1, y1, x2, y2 } = viewportCells.value
@@ -146,6 +183,23 @@ const gridToScreen = (gx: number, gy: number) => ({
 const screenToGrid = (px: number, py: number) => ({
   x: Math.floor((px + viewX.value) / CELL),
   y: Math.floor((py + viewY.value) / CELL),
+})
+
+// ───────── 统计指标 ─────────
+
+const numberedCount = computed(() => {
+  let n = 0
+  for (const s of seats.values()) {
+    if (s.seat_no != null) n++
+  }
+  return n
+})
+
+const placeholderCount = computed(() => seats.size - numberedCount.value)
+
+const hoverSeat = computed(() => {
+  if (!hoverCell.value) return null
+  return seats.get(keyOf(hoverCell.value.x, hoverCell.value.y)) ?? null
 })
 
 // ───────── 交互 ─────────
@@ -174,16 +228,23 @@ function onMouseDown(e: MouseEvent) {
 }
 
 function onMouseMove(e: MouseEvent) {
+  const rect = (canvasEl.value as HTMLElement | null)?.getBoundingClientRect()
+  if (rect) {
+    const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
+    hoverCell.value = g
+    if (boxStart.value) {
+      boxEnd.value = g
+    }
+  }
   if (panning.value) {
     viewX.value = panning.value.vx - (e.clientX - panning.value.sx)
     viewY.value = panning.value.vy - (e.clientY - panning.value.sy)
-    return
   }
-  if (boxStart.value) {
-    const rect = (canvasEl.value as HTMLElement).getBoundingClientRect()
-    const g = screenToGrid(e.clientX - rect.left, e.clientY - rect.top)
-    boxEnd.value = g
-  }
+}
+
+function onMouseLeave(e: MouseEvent) {
+  hoverCell.value = null
+  onMouseUp(e)
 }
 
 function onMouseUp(e: MouseEvent) {
@@ -212,6 +273,10 @@ function onMouseUp(e: MouseEvent) {
   }
   boxStart.value = null
   boxEnd.value = null
+}
+
+function clearSelection() {
+  selected.value = new Set()
 }
 
 // ───────── 工具栏操作 ─────────
@@ -288,7 +353,7 @@ async function deleteSelected() {
   }
 }
 
-/** 选区中已有座位数量（不规则分段布局可跨过道框选，仅对已有座位生效） */
+/** 选区中已有座位列表（不规则分段布局可跨过道框选，仅对已有座位生效） */
 const selectedSeatsList = computed(() => {
   const out: Seat[] = []
   for (const k of selected.value) {
@@ -297,6 +362,10 @@ const selectedSeatsList = computed(() => {
   }
   return out
 })
+
+const selectedEmptyCount = computed(() => selected.value.size - selectedSeatsList.value.length)
+const selectedUnnumberedCount = computed(() => selectedSeatsList.value.filter((s) => s.seat_no == null).length)
+const selectedNumberedCount = computed(() => selectedSeatsList.value.filter((s) => s.seat_no != null).length)
 
 const nextAvailableSeatNo = computed(() => {
   let maxNo = 0
@@ -359,12 +428,16 @@ async function clearSelectedNumbers() {
   }
 }
 
-/** 单击座位：弹出编号输入框 */
+/** 双击座位：弹出编号输入框 */
 function startEditCell(x: number, y: number) {
   const seat = seats.get(keyOf(x, y))
   if (!seat) return
   editingCell.value = { x, y, seatNo: seat.seat_no }
   editInput.value = seat.seat_no == null ? '' : String(seat.seat_no)
+  void nextTick(() => {
+    editInputEl.value?.focus()
+    editInputEl.value?.select()
+  })
 }
 
 /** 保存单点编号（回车 / 确认按钮） */
@@ -402,6 +475,18 @@ function cancelEditCell() {
   editingCell.value = null
 }
 
+/** 单点编辑弹框位置（基于真实画布尺寸夹紧，防止右侧/顶部溢出） */
+const editPopoverStyle = computed(() => {
+  if (!editingCell.value) return {}
+  const p = gridToScreen(editingCell.value.x, editingCell.value.y)
+  const popW = 264
+  const popH = 128
+  const maxLeft = Math.max(8, canvasSize.value.width - popW - 8)
+  const left = Math.min(Math.max(p.px, 8), maxLeft)
+  const top = p.py - popH - 8 >= 8 ? p.py - popH - 8 : Math.min(p.py + CELL + 8, Math.max(8, canvasSize.value.height - popH - 8))
+  return { left: `${left}px`, top: `${top}px` }
+})
+
 /** 当前选中矩形（用于把手判断） */
 const selectionRect = computed(() => {
   if (selected.value.size === 0) return null
@@ -435,6 +520,17 @@ const selectionIsRect = computed(() => {
   if (!r) return false
   const total = (r.x2 - r.x1 + 1) * (r.y2 - r.y1 + 1)
   return total === selected.value.size
+})
+
+const selectionDimLabel = computed(() => {
+  if (selected.value.size === 0) return ''
+  const r = selectionRect.value
+  if (r && selectionIsRect.value) {
+    const cols = r.x2 - r.x1 + 1
+    const rows = r.y2 - r.y1 + 1
+    return `${cols}×${rows} (${selected.value.size} 格)`
+  }
+  return `${selected.value.size} 格`
 })
 
 // ───────── Excel 编号填充（右下角把手）─────────
@@ -503,7 +599,7 @@ const handlePos = computed(() => {
   if (!selectionRect.value || !allSelectedAreSeats.value || !selectionIsRect.value || !selectionHasNumber.value) return null
   const r = selectionRect.value
   const p = gridToScreen(r.x2 + 1, r.y2 + 1)  // 右下角外侧
-  return { px: p.px - 4, py: p.py - 4 }
+  return { px: p.px - 5, py: p.py - 5 }
 })
 
 /** 拖把手 → 给拖拽范围填充编号（Excel 语义：每行/列用各自源序列续号，重号允许由前端高亮提醒） */
@@ -592,6 +688,7 @@ async function fillNumbers() {
     toast.warning('该方向续号会变成 0 或负数（座位编号必须为正整数），请先增大源区编号或缩小范围')
     return
   }
+  saving.value = true
   try {
     const res = await batchUpsertSeats(props.roomId, { items: numItems })
     for (const s of res.created) seats.set(keyOf(s.x, s.y), s)
@@ -608,6 +705,8 @@ async function fillNumbers() {
     if (tooLow > 0) toast.info(`另有 ${tooLow} 个因续号 <1 未填充`)
   } catch (err) {
     toast.error(`填充失败：${(err as Error).message}`)
+  } finally {
+    saving.value = false
   }
 }
 
@@ -669,10 +768,12 @@ const boxRect = computed(() => {
     top: p.py,
     width: (xb - xa + 1) * CELL,
     height: (yb - ya + 1) * CELL,
+    cols: xb - xa + 1,
+    rows: yb - ya + 1,
   }
 })
 
-/** 填充目标范围预览（拖把手时实时显示，与 fillNumbers 共用 computeFillRange，保证所见即所得） */
+/** 填充目标范围预览（拖把手时实时显示目标范围） */
 const fillPreviewRect = computed(() => {
   if (!fillDragging.value || !selectionRect.value) return null
   const range = computeFillRange()
@@ -686,7 +787,7 @@ const fillPreviewRect = computed(() => {
   }
 })
 
-defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, numberSelectedSeats, clearSelectedNumbers, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, fillPreviewRect, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell })
+defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStart, boxEnd, createSelected, deleteSelected, numberSelectedSeats, clearSelectedNumbers, selectionRect, allSelectedAreSeats, selectionIsRect, handlePos, fillNumbers, fillDragging, fillStart, fillEnd, fillPreviewRect, onHandleMouseDown, editingCell, editInput, startEditCell, saveEditCell, cancelEditCell, centerView })
 </script>
 
 <template>
@@ -699,199 +800,405 @@ defineExpose({ seats, selected, viewX, viewY, canvasSize, cellsToRender, boxStar
     }"
   >
     <DialogContent
-      class="max-w-5xl"
+      class="flex max-h-[92vh] max-w-6xl flex-col gap-0 overflow-hidden p-0 sm:p-0"
       @pointer-down-outside.prevent
       @interact-outside.prevent
     >
-      <DialogHeader>
-        <DialogTitle>座位布局编辑器</DialogTitle>
+      <!-- 顶部标题栏 + 实时座位统计 -->
+      <DialogHeader class="border-b bg-card px-5 py-4 pr-12 text-left">
+        <div class="flex flex-wrap items-center justify-between gap-3">
+          <div class="flex min-w-0 items-center gap-3">
+            <div class="flex size-9 shrink-0 items-center justify-center rounded-lg bg-primary/10 text-primary">
+              <LayoutGrid class="size-4.5" aria-hidden="true" />
+            </div>
+            <div class="min-w-0">
+              <DialogTitle class="flex flex-wrap items-baseline gap-2 text-base font-semibold tracking-tight text-foreground">
+                <span>座位布局编辑器</span>
+                <span v-if="roomName" class="truncate text-sm font-normal text-muted-foreground">
+                  {{ roomName }}
+                </span>
+              </DialogTitle>
+              <DialogDescription class="mt-0.5 text-xs text-muted-foreground">
+                在 2D 无限网格中框选建座、顺序编号或拖拽右下角把手连续填号
+              </DialogDescription>
+            </div>
+          </div>
+
+          <!-- 实时统计芯片 -->
+          <div class="flex flex-wrap items-center gap-1.5 text-xs tabular-nums">
+            <span
+              v-if="saving"
+              class="inline-flex items-center gap-1.5 rounded-full bg-primary/10 px-2.5 py-1 font-medium text-primary"
+              role="status"
+            >
+              <Loader2 class="size-3 animate-spin" aria-hidden="true" />
+              保存中
+            </span>
+            <span class="inline-flex items-center rounded-full border bg-background px-2.5 py-1 font-medium text-foreground">
+              共 {{ seats.size }} 座位
+            </span>
+            <span
+              v-if="seats.size > 0"
+              class="inline-flex items-center gap-1 rounded-full bg-primary/10 px-2.5 py-1 font-medium text-primary"
+            >
+              已编号 {{ numberedCount }}
+            </span>
+            <span
+              v-if="placeholderCount > 0"
+              class="inline-flex items-center gap-1 rounded-full bg-muted px-2.5 py-1 font-medium text-muted-foreground"
+            >
+              占位 {{ placeholderCount }}
+            </span>
+            <span
+              v-if="dupSeatNos.size > 0"
+              class="inline-flex items-center gap-1 rounded-full border border-amber-500/40 bg-amber-500/15 px-2.5 py-1 font-medium text-amber-700 dark:text-amber-300"
+              role="alert"
+            >
+              <AlertTriangle class="size-3.5" aria-hidden="true" />
+              {{ dupSeatNos.size }} 个重号
+            </span>
+          </div>
+        </div>
       </DialogHeader>
-  <div class="flex flex-col gap-3">
-    <!-- 工具栏 -->
-    <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-      <div class="flex flex-wrap items-center gap-2">
-        <button
-          class="rounded-md border border-[#45b9b9] px-3 py-1.5 text-[12px] font-medium text-[#45b9b9] transition-all hover:bg-[#45b9b9] hover:text-white active:translate-y-px"
-          :disabled="saving || selected.size === 0"
-          @click="createSelected"
-        >创建选中 ({{ selected.size }})</button>
-        <button
-          class="rounded-md border border-slate-300 px-3 py-1.5 text-[12px] font-medium text-slate-600 transition-all hover:bg-slate-100 active:translate-y-px"
-          :disabled="saving || selected.size === 0"
-          @click="deleteSelected"
-        >删除选中</button>
-        <span class="mx-1 h-4 w-px bg-slate-200" />
-        <input
-          v-model="seqStartInput"
-          type="text"
-          inputmode="numeric"
-          class="w-16 rounded-md border border-slate-300 px-2 py-1 font-mono text-[12px] outline-none focus:border-[#45b9b9]"
-          :placeholder="`#${nextAvailableSeatNo}`"
-          title="跨过道顺序编号的起始座号（留空默认接续最大座号）"
-        />
-        <button
-          class="rounded-md border border-sky-400 px-2.5 py-1.5 text-[12px] font-medium text-sky-700 transition-all hover:bg-sky-500 hover:text-white disabled:opacity-40"
-          :disabled="saving || selectedSeatsList.length === 0"
-          title="对选区内的未编号座位按行顺序编号，自动跳过空白过道/柱子"
-          @click="numberSelectedSeats('row')"
-        >按行编号</button>
-        <button
-          class="rounded-md border border-sky-400 px-2.5 py-1.5 text-[12px] font-medium text-sky-700 transition-all hover:bg-sky-500 hover:text-white disabled:opacity-40"
-          :disabled="saving || selectedSeatsList.length === 0"
-          title="对选区内的未编号座位按列顺序编号，自动跳过空白过道/柱子"
-          @click="numberSelectedSeats('col')"
-        >按列编号</button>
-        <button
-          class="rounded-md border border-amber-400 px-2.5 py-1.5 text-[12px] font-medium text-amber-700 transition-all hover:bg-amber-500 hover:text-white disabled:opacity-40"
-          :disabled="saving || selectedSeatsList.length === 0"
-          title="清除所选座位的编号，保留为故障/备用占位座（排座时自动跳过）"
-          @click="clearSelectedNumbers"
-        >清编号/占位</button>
-      </div>
-      <span class="text-muted-foreground">左键框选 · 双击改号 · 中/右键平移 · 共 {{ seats.size }} 座位 · 琥珀色 = 编号重复</span>
-    </div>
 
-    <!-- 画布 -->
-    <div
-      ref="canvasEl"
-      class="relative h-[520px] overflow-hidden rounded-xl border border-line/60 bg-white"
-      @mousedown="onMouseDown"
-      @mousemove="onMouseMove"
-      @mouseup="onMouseUp"
-      @mouseleave="onMouseUp"
-      @contextmenu.prevent
-    >
-      <!-- 格子 -->
+      <!-- 分组工具栏 -->
       <div
-        v-for="cell in cellsToRender"
-        :key="cell.key"
-        class="absolute select-none"
-        :class="{ 'cursor-pointer': cell.seat }"
-        @dblclick.stop="cell.seat && startEditCell(cell.x, cell.y)"
-        :style="cell.seat && cell.seat.seat_no != null
-          ? {
-              left: gridToScreen(cell.x, cell.y).px + 'px',
-              top: gridToScreen(cell.x, cell.y).py + 'px',
-              width: CELL + 'px', height: CELL + 'px',
-              background: dupSeatNos.has(cell.seat.seat_no)
-                ? 'linear-gradient(135deg, #f59e0b, #d97706)'
-                : 'linear-gradient(135deg, #45b9b9, #3a9d9d)',
-              boxShadow: selected.has(cell.key)
-                ? '0 0 0 2px #0b5d5d inset, 0 2px 8px rgba(69,185,185,0.5)'
-                : '0 2px 6px rgba(69,185,185,0.3)',
-              borderRadius: '6px',
-            }
-          : cell.seat
-          ? {
-              left: gridToScreen(cell.x, cell.y).px + 'px',
-              top: gridToScreen(cell.x, cell.y).py + 'px',
-              width: CELL + 'px', height: CELL + 'px',
-              background: selected.has(cell.key) ? 'rgba(69,185,185,0.10)' : 'rgba(148,163,184,0.08)',
-              border: selected.has(cell.key) ? '2px dashed #45b9b9' : '1px solid rgba(148,163,184,0.3)',
-              borderRadius: '4px',
-            }
-          : {
-              left: gridToScreen(cell.x, cell.y).px + 'px',
-              top: gridToScreen(cell.x, cell.y).py + 'px',
-              width: CELL + 'px', height: CELL + 'px',
-              border: selected.has(cell.key) ? '2px dashed #45b9b9' : '0.5px solid rgba(148,163,184,0.2)',
-              borderRadius: selected.has(cell.key) ? '4px' : '2px',
-            }"
+        class="flex flex-wrap items-center justify-between gap-2 border-b bg-muted/35 px-5 py-2.5"
+        role="toolbar"
+        aria-label="布局编辑工具栏"
       >
-        <span
-          v-if="cell.seat && cell.seat.seat_no != null"
-          class="flex h-full w-full items-center justify-center font-mono text-[10px] font-bold text-white"
-        >{{ cell.seat.seat_no }}</span>
-        <span
-          v-else-if="cell.seat"
-          class="flex h-full w-full items-center justify-center font-mono text-[9px] text-slate-400"
-        >{{ cell.x }},{{ cell.y }}</span>
-      </div>
+        <div class="flex flex-wrap items-center gap-2">
+          <!-- 分组 1：座位创建 / 删除 -->
+          <div class="flex items-center gap-1.5">
+            <Button
+              size="sm"
+              class="h-8 gap-1.5 px-3 text-xs"
+              :disabled="saving || selectedEmptyCount === 0"
+              title="将选中区域中的空白格创建为座位"
+              @click="createSelected"
+            >
+              <Plus class="size-3.5" aria-hidden="true" />
+              <span>创建选中</span>
+              <span
+                v-if="selectedEmptyCount > 0"
+                class="rounded bg-primary-foreground/20 px-1 py-0.5 font-mono text-[10px] leading-none tabular-nums"
+              >{{ selectedEmptyCount }}</span>
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-8 gap-1.5 border border-border bg-background px-2.5 text-xs text-destructive hover:border-destructive/40 hover:bg-destructive/10 hover:text-destructive disabled:text-muted-foreground"
+              :disabled="saving || selectedSeatsList.length === 0"
+              title="删除选中区域内的已有座位"
+              @click="deleteSelected"
+            >
+              <Trash2 class="size-3.5" aria-hidden="true" />
+              <span>删除选中</span>
+              <span
+                v-if="selectedSeatsList.length > 0"
+                class="font-mono text-[11px] tabular-nums opacity-80"
+              >({{ selectedSeatsList.length }})</span>
+            </Button>
+          </div>
 
-      <!-- 框选预览 -->
-      <div
-        v-if="boxRect"
-        class="pointer-events-none absolute rounded-md"
-        :style="{
-          left: boxRect.left + 'px',
-          top: boxRect.top + 'px',
-          width: boxRect.width + 'px',
-          height: boxRect.height + 'px',
-          background: 'rgba(69,185,185,0.12)',
-          border: '2px solid rgba(69,185,185,0.7)',
-        }"
-      />
+          <span class="hidden h-5 w-px bg-border sm:inline-block" aria-hidden="true" />
 
-      <!-- 填充范围预览（拖把手时实时显示目标范围） -->
-      <div
-        v-if="fillPreviewRect"
-        class="pointer-events-none absolute z-40"
-        :style="{
-          left: fillPreviewRect.left + 'px',
-          top: fillPreviewRect.top + 'px',
-          width: fillPreviewRect.width + 'px',
-          height: fillPreviewRect.height + 'px',
-          border: '2px dashed #45b9b9',
-          background: 'rgba(69,185,185,0.07)',
-          borderRadius: '4px',
-        }"
-      />
+          <!-- 分组 2：批量编号 -->
+          <div class="flex flex-wrap items-center gap-1.5">
+            <div
+              class="flex h-8 items-center overflow-hidden rounded-md border border-input bg-background focus-within:ring-2 focus-within:ring-ring"
+            >
+              <label
+                for="seat-seq-start"
+                class="flex h-full select-none items-center border-r bg-muted/50 px-2 text-[11px] font-medium text-muted-foreground"
+              >
+                起始号
+              </label>
+              <input
+                id="seat-seq-start"
+                v-model="seqStartInput"
+                type="text"
+                inputmode="numeric"
+                class="h-full w-14 bg-transparent px-2 font-mono text-xs text-foreground outline-none tabular-nums placeholder:text-muted-foreground/70"
+                :placeholder="`#${nextAvailableSeatNo}`"
+                title="跨过道顺序编号的起始座号（留空默认接续最大座号）"
+              />
+            </div>
 
-      <!-- Excel 编号把手（选中矩形全为座位时显示） -->
-      <div
-        v-if="handlePos"
-        class="absolute z-50 cursor-crosshair"
-        :style="{
-          left: handlePos.px + 'px',
-          top: handlePos.py + 'px',
-          width: '10px',
-          height: '10px',
-          background: '#45b9b9',
-          border: '1px solid white',
-          borderRadius: '2px',
-          boxShadow: '0 0 4px rgba(69,185,185,0.6)',
-        }"
-        @mousedown="onHandleMouseDown"
-      />
-
-      <!-- 单点编号编辑弹框 -->
-      <div
-        v-if="editingCell"
-        class="absolute z-30 rounded-lg border border-slate-300 bg-white p-3 shadow-xl"
-        :style="(() => {
-          const p = gridToScreen(editingCell.x, editingCell.y)
-          return { left: Math.min(Math.max(p.px, 8), 700) + 'px', top: Math.max(p.py - 70, 8) + 'px' }
-        })()"
-        @mousedown.stop
-        @click.stop
-      >
-        <div class="mb-1.5 text-[11px] font-medium text-slate-600">
-          座位 ({{ editingCell.x }}, {{ editingCell.y }}) 编号
+            <Button
+              size="sm"
+              variant="secondary"
+              class="h-8 gap-1 px-2.5 text-xs"
+              :disabled="saving || selectedUnnumberedCount === 0"
+              title="对选区内的未编号座位按行顺序编号，自动跳过空白过道/柱子"
+              @click="numberSelectedSeats('row')"
+            >
+              <ArrowRight class="size-3.5" aria-hidden="true" />
+              按行编号
+            </Button>
+            <Button
+              size="sm"
+              variant="secondary"
+              class="h-8 gap-1 px-2.5 text-xs"
+              :disabled="saving || selectedUnnumberedCount === 0"
+              title="对选区内的未编号座位按列顺序编号，自动跳过空白过道/柱子"
+              @click="numberSelectedSeats('col')"
+            >
+              <ArrowDown class="size-3.5" aria-hidden="true" />
+              按列编号
+            </Button>
+            <Button
+              size="sm"
+              variant="ghost"
+              class="h-8 gap-1 border border-border bg-background px-2.5 text-xs text-foreground hover:bg-amber-500/10 hover:text-amber-700 hover:border-amber-500/40 dark:hover:text-amber-300"
+              :disabled="saving || selectedNumberedCount === 0"
+              title="清除所选座位的编号，保留为故障/备用占位座（排座时自动跳过）"
+              @click="clearSelectedNumbers"
+            >
+              <Eraser class="size-3.5" aria-hidden="true" />
+              清编号/占位
+            </Button>
+          </div>
         </div>
+
+        <!-- 分组 3：选区信息与视图重置 -->
         <div class="flex items-center gap-1.5">
-          <input
-            v-model="editInput"
-            type="text"
-            inputmode="numeric"
-            class="w-20 rounded border border-slate-300 px-2 py-1 text-[13px] font-mono outline-none focus:border-[#45b9b9]"
-            placeholder="输入编号"
-            autofocus
-            @keydown.enter="saveEditCell"
-            @keydown.esc="cancelEditCell"
-          />
-          <button
-            class="rounded bg-[#45b9b9] px-2.5 py-1 text-[11px] font-medium text-white hover:opacity-90"
-            @click="saveEditCell"
-          >保存</button>
-          <button
-            class="rounded border border-slate-300 px-2.5 py-1 text-[11px] text-slate-600 hover:bg-slate-50"
-            @click="cancelEditCell"
-          >取消</button>
+          <div
+            v-if="selected.size > 0"
+            class="inline-flex h-8 items-center gap-1.5 rounded-md border border-primary/30 bg-primary/10 pl-2.5 pr-1 text-xs font-medium text-primary tabular-nums"
+          >
+            <span>已选 {{ selectionDimLabel }}</span>
+            <button
+              type="button"
+              class="rounded p-0.5 transition-colors hover:bg-primary/20 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              aria-label="取消选区"
+              title="取消选区"
+              @click="clearSelection"
+            >
+              <X class="size-3.5" aria-hidden="true" />
+            </button>
+          </div>
+          <Button
+            size="sm"
+            variant="ghost"
+            class="h-8 gap-1.5 px-2.5 text-xs text-muted-foreground hover:text-foreground"
+            title="将所有座位居中显示（空画布时回到原点）"
+            @click="centerView"
+          >
+            <Crosshair class="size-3.5" aria-hidden="true" />
+            居中视图
+          </Button>
         </div>
-        <div class="mt-1 text-[10px] text-slate-400">留空 = 清除编号 · Enter 保存 · Esc 取消</div>
       </div>
-    </div>
-  </div>
+
+      <!-- 2D 网格画布舞台 -->
+      <div
+        ref="canvasEl"
+        class="relative h-[520px] min-h-[420px] flex-1 overflow-hidden bg-background select-none"
+        :class="panning ? 'cursor-grabbing' : 'cursor-crosshair'"
+        @mousedown="onMouseDown"
+        @mousemove="onMouseMove"
+        @mouseup="onMouseUp"
+        @mouseleave="onMouseLeave"
+        @contextmenu.prevent
+      >
+        <!-- 网格与座位渲染 -->
+        <div
+          v-for="cell in cellsToRender"
+          :key="cell.key"
+          class="absolute box-border select-none"
+          :class="[
+            cell.seat ? 'cursor-pointer' : '',
+            !cell.seat && selected.has(cell.key)
+              ? 'border border-primary/50 bg-primary/10'
+              : 'border-[0.5px] border-border/55 dark:border-border/45',
+          ]"
+          :style="{
+            left: gridToScreen(cell.x, cell.y).px + 'px',
+            top: gridToScreen(cell.x, cell.y).py + 'px',
+            width: CELL + 'px',
+            height: CELL + 'px',
+          }"
+          @dblclick.stop="cell.seat && startEditCell(cell.x, cell.y)"
+        >
+          <!-- 已编号座位（正常 / 重号） -->
+          <div
+            v-if="cell.seat && cell.seat.seat_no != null"
+            class="absolute inset-[2px] flex items-center justify-center rounded-md font-mono text-[11px] font-semibold tracking-tight tabular-nums transition-shadow"
+            :class="[
+              dupSeatNos.has(cell.seat.seat_no)
+                ? 'bg-amber-500 text-white shadow-xs dark:bg-amber-400 dark:text-amber-950'
+                : 'bg-primary text-primary-foreground shadow-xs hover:brightness-105',
+              selected.has(cell.key)
+                ? 'ring-2 ring-foreground/85 ring-offset-1 ring-offset-background dark:ring-white'
+                : '',
+            ]"
+            :title="
+              dupSeatNos.has(cell.seat.seat_no)
+                ? `座位 #${cell.seat.seat_no}（编号重复）· 坐标 (${cell.x}, ${cell.y}) · 双击修改`
+                : `座位 #${cell.seat.seat_no} · 坐标 (${cell.x}, ${cell.y}) · 双击修改`
+            "
+          >
+            {{ cell.seat.seat_no }}
+          </div>
+
+          <!-- 未编号占位座 -->
+          <div
+            v-else-if="cell.seat"
+            class="absolute inset-[2px] flex items-center justify-center rounded-md border font-mono text-[9px] tabular-nums transition-colors"
+            :class="
+              selected.has(cell.key)
+                ? 'border-solid border-primary bg-primary/15 text-primary ring-1 ring-primary/40'
+                : 'border-dashed border-muted-foreground/45 bg-muted/75 text-muted-foreground hover:border-primary/60 dark:bg-muted/50'
+            "
+            :title="`占位座（未编号）· 坐标 (${cell.x}, ${cell.y}) · 双击输入编号`"
+          >
+            {{ cell.x }},{{ cell.y }}
+          </div>
+        </div>
+
+        <!-- 空画布引导提示（非阻塞，一旦有座位或选中即自动隐藏） -->
+        <div
+          v-if="seats.size === 0 && selected.size === 0 && !boxRect"
+          class="pointer-events-none absolute inset-0 flex items-center justify-center p-6"
+        >
+          <div class="rounded-xl border bg-card/95 px-5 py-3.5 text-center shadow-sm backdrop-blur-xs">
+            <p class="text-sm font-medium text-foreground">在网格中按住鼠标左键拖拽框选区域</p>
+            <p class="mt-1 text-xs text-muted-foreground">
+              松开后点击上方「创建选中」即可批量生成座位，再用「按行/按列编号」快速分配座号
+            </p>
+          </div>
+        </div>
+
+        <!-- 框选预览 + 实时维度浮标 -->
+        <div
+          v-if="boxRect"
+          class="pointer-events-none absolute z-20 rounded-md border-2 border-primary/80 bg-primary/12"
+          :style="{
+            left: boxRect.left + 'px',
+            top: boxRect.top + 'px',
+            width: boxRect.width + 'px',
+            height: boxRect.height + 'px',
+          }"
+        >
+          <span
+            class="absolute -top-6 left-0 whitespace-nowrap rounded bg-primary px-1.5 py-0.5 font-mono text-[10px] font-medium text-primary-foreground shadow-sm tabular-nums"
+          >
+            {{ boxRect.cols }} × {{ boxRect.rows }} ({{ boxRect.cols * boxRect.rows }})
+          </span>
+        </div>
+
+        <!-- 填充范围预览（拖把手时实时显示目标范围） -->
+        <div
+          v-if="fillPreviewRect"
+          class="pointer-events-none absolute z-40 rounded-md border-2 border-dashed border-primary bg-primary/10"
+          :style="{
+            left: fillPreviewRect.left + 'px',
+            top: fillPreviewRect.top + 'px',
+            width: fillPreviewRect.width + 'px',
+            height: fillPreviewRect.height + 'px',
+          }"
+        />
+
+        <!-- Excel 编号把手（选中矩形全为座位且含编号时显示） -->
+        <div
+          v-if="handlePos"
+          class="absolute z-50 size-2.5 cursor-crosshair rounded-[3px] border-2 border-background bg-primary shadow-sm transition-transform hover:scale-125"
+          :style="{
+            left: handlePos.px + 'px',
+            top: handlePos.py + 'px',
+          }"
+          title="拖拽以按序列连续填充座位编号"
+          @mousedown="onHandleMouseDown"
+        />
+
+        <!-- 右下角坐标指示浮标 -->
+        <div
+          v-if="hoverCell || panning"
+          class="pointer-events-none absolute right-3 bottom-3 z-20 rounded-md border bg-popover/90 px-2.5 py-1 font-mono text-[11px] text-muted-foreground shadow-xs backdrop-blur-xs tabular-nums"
+        >
+          <template v-if="panning">平移画布中…</template>
+          <template v-else-if="hoverCell">
+            ({{ hoverCell.x }}, {{ hoverCell.y }})
+            <span v-if="hoverSeat && hoverSeat.seat_no != null" class="ml-1.5 font-semibold text-primary">
+              #{{ hoverSeat.seat_no }}
+            </span>
+            <span v-else-if="hoverSeat" class="ml-1.5 text-muted-foreground">占位座</span>
+          </template>
+        </div>
+
+        <!-- 单点编号编辑弹框 -->
+        <div
+          v-if="editingCell"
+          class="absolute z-30 w-66 rounded-xl border bg-popover p-3 text-popover-foreground shadow-lg"
+          :style="editPopoverStyle"
+          @mousedown.stop
+          @click.stop
+        >
+          <div class="mb-2 flex items-center justify-between gap-2">
+            <span class="text-xs font-medium text-foreground">编辑座位编号</span>
+            <span class="rounded bg-muted px-1.5 py-0.5 font-mono text-[11px] text-muted-foreground tabular-nums">
+              ({{ editingCell.x }}, {{ editingCell.y }})
+            </span>
+          </div>
+          <div class="flex items-center gap-1.5">
+            <input
+              ref="editInputEl"
+              v-model="editInput"
+              type="text"
+              inputmode="numeric"
+              aria-label="座位编号"
+              class="h-8 w-full min-w-0 flex-1 rounded-md border border-input bg-background px-2.5 font-mono text-sm text-foreground tabular-nums focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+              placeholder="输入正整数"
+              @keydown.enter="saveEditCell"
+              @keydown.esc.stop="cancelEditCell"
+            />
+            <Button size="sm" class="h-8 shrink-0 px-2.5 text-xs" @click="saveEditCell">
+              保存
+            </Button>
+            <Button size="sm" variant="secondary" class="h-8 shrink-0 px-2.5 text-xs" @click="cancelEditCell">
+              取消
+            </Button>
+          </div>
+          <p class="mt-1.5 text-[11px] text-muted-foreground">
+            留空清除编号 · Enter 保存 · Esc 取消
+          </p>
+        </div>
+      </div>
+
+      <!-- 底部图例与快捷提示栏 -->
+      <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-2 border-t bg-card px-5 py-2.5 text-xs text-muted-foreground">
+        <!-- 图例 -->
+        <div class="flex flex-wrap items-center gap-3.5">
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-3 rounded-[3px] bg-primary" aria-hidden="true" />
+            已编号
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-3 rounded-[3px] border border-dashed border-muted-foreground/60 bg-muted" aria-hidden="true" />
+            占位座（排座跳过）
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-3 rounded-[3px] bg-amber-500" aria-hidden="true" />
+            编号重复
+          </span>
+          <span class="inline-flex items-center gap-1.5">
+            <span class="size-3 rounded-[3px] border border-primary bg-primary/15" aria-hidden="true" />
+            当前选区
+          </span>
+        </div>
+
+        <!-- 快捷操作提示 -->
+        <div class="flex flex-wrap items-center gap-2 text-[11px]">
+          <span>左键拖拽框选</span>
+          <span aria-hidden="true" class="text-border">·</span>
+          <span>双击座位改号</span>
+          <span aria-hidden="true" class="text-border">·</span>
+          <span>拖右下角把手续号</span>
+          <span aria-hidden="true" class="text-border">·</span>
+          <span>中/右键平移画布</span>
+        </div>
+      </div>
     </DialogContent>
   </Dialog>
 </template>

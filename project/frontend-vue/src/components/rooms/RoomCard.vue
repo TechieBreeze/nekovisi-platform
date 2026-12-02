@@ -325,6 +325,7 @@ async function handleDelete() {
     v-if="editorOpen"
     :open="editorOpen"
     :room-id="room.id"
+    :room-name="room.name"
     :initial-seats="room.seats"
     @update:open="editorOpen = $event"
     @changed="emit('changed')"

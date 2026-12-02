@@ -13,15 +13,17 @@ withDefaults(
 
 <template>
   <div
-    class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-14 text-center"
+    role="status"
+    class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-12 text-center"
   >
     <div
       v-if="icon"
-      class="mb-1 flex size-12 items-center justify-center rounded-full bg-muted text-muted-foreground"
+      aria-hidden="true"
+      class="mb-1 flex size-11 items-center justify-center rounded-lg bg-muted text-muted-foreground"
     >
-      <component :is="icon" class="size-6" />
+      <component :is="icon" class="size-5" />
     </div>
-    <h3 class="text-base font-semibold text-foreground">{{ title }}</h3>
+    <h3 class="text-sm font-semibold text-foreground">{{ title }}</h3>
     <p v-if="description" class="max-w-sm text-[13px] leading-relaxed text-muted-foreground">
       {{ description }}
     </p>

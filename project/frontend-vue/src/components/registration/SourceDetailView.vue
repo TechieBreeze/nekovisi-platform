@@ -179,14 +179,14 @@ async function handleExport() {
       <table class="w-full text-[13px]">
         <thead class="sticky top-0 bg-muted/80">
           <tr>
-            <th class="w-10 px-3 py-2.5">
+            <th scope="col" class="w-10 px-3 py-2.5">
               <Checkbox
                 aria-label="全选"
                 :model-value="records.length > 0 && selectedIds.size === records.length"
                 @update:model-value="toggleAll(!!$event)"
               />
             </th>
-            <th v-for="field in form.fields" :key="field.key" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">
+            <th scope="col" v-for="field in form.fields" :key="field.key" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">
               {{ field.label }}
             </th>
           </tr>

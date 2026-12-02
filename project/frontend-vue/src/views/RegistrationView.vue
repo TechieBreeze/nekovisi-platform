@@ -24,6 +24,7 @@ import { Button } from '@/components/ui/button'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogFooter,
   DialogHeader,
   DialogTitle,
@@ -319,6 +320,7 @@ function formatTime(iso: string): string {
       <DialogContent class="max-w-sm">
         <DialogHeader>
           <DialogTitle>保存为模板</DialogTitle>
+          <DialogDescription>将当前报名表的字段结构保存为可复用的自定义模板。</DialogDescription>
         </DialogHeader>
         <div class="space-y-1.5">
           <Label for="tpl-name">模板名称</Label>

@@ -7,6 +7,7 @@ import {
   Dialog,
   DialogContent,
   DialogFooter,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -48,6 +49,7 @@ function handleConfirm() {
     <DialogContent class="max-w-md">
       <DialogHeader>
         <DialogTitle>重命名</DialogTitle>
+        <DialogDescription>输入新的文件或文件夹名称。</DialogDescription>
       </DialogHeader>
       <div class="py-2">
         <Input

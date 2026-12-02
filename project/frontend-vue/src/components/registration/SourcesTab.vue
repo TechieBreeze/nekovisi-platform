@@ -187,18 +187,18 @@ async function confirmDelete() {
       <table class="w-full text-[13px]">
         <thead class="bg-muted/80">
           <tr>
-            <th class="w-10 px-3 py-2.5">
+            <th scope="col" class="w-10 px-3 py-2.5">
               <Checkbox
                 aria-label="全选来源"
                 :model-value="selectedSources.size === form.sources.length"
                 @update:model-value="toggleAll(!!$event)"
               />
             </th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">来源名称</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">组别</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">参赛性质</th>
-            <th class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">记录数</th>
-            <th class="w-[100px] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">操作</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">来源名称</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">组别</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">参赛性质</th>
+            <th scope="col" class="px-3 py-2.5 text-left text-xs font-medium text-muted-foreground">记录数</th>
+            <th scope="col" class="w-[100px] px-3 py-2.5 text-right text-xs font-medium text-muted-foreground">操作</th>
           </tr>
         </thead>
         <tbody>
@@ -229,15 +229,17 @@ async function confirmDelete() {
                   ✓
                 </Button>
               </div>
-              <span
+              <button
                 v-else
-                class="inline-block min-w-[60px] rounded px-2 py-0.5 text-[13px]"
+                type="button"
+                class="inline-block min-w-[60px] rounded px-2 py-0.5 text-left text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
                 :class="form.frozen ? 'cursor-not-allowed opacity-60' : 'cursor-pointer hover:bg-muted'"
+                :disabled="form.frozen"
                 :title="form.frozen ? '该报名表已被归档比赛冻结' : '点击修改组别'"
-                @click="form.frozen ? undefined : startGroupEdit(source)"
+                @click="startGroupEdit(source)"
               >
                 {{ form.source_groups[source] || '未设置' }}
-              </span>
+              </button>
             </td>
             <td class="px-3 py-2" @click.stop>
               <button

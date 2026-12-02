@@ -8,6 +8,7 @@ import { fileDownloadUrl, filePreviewUrl } from '@/api/files'
 import {
   Dialog,
   DialogContent,
+  DialogDescription,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
@@ -170,6 +171,7 @@ function formatSize(bytes: number | null): string {
     <DialogContent class="max-w-4xl">
       <DialogHeader>
         <DialogTitle class="truncate pr-8">{{ file?.name }}</DialogTitle>
+        <DialogDescription class="sr-only">文件内容在线预览</DialogDescription>
       </DialogHeader>
 
       <div class="min-h-[120px]">
@@ -225,7 +227,7 @@ function formatSize(bytes: number | null): string {
             <table class="w-full border-collapse text-[13px]">
               <thead class="sticky top-0 bg-muted/90 backdrop-blur-sm">
                 <tr>
-                  <th v-for="(c, i) in currentTable.columns" :key="i" class="border-b px-3 py-2 text-left font-medium whitespace-nowrap">
+                  <th scope="col" v-for="(c, i) in currentTable.columns" :key="i" class="border-b px-3 py-2 text-left font-medium whitespace-nowrap">
                     {{ c || `列 ${i + 1}` }}
                   </th>
                 </tr>

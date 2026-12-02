@@ -191,7 +191,7 @@ function doExport(roomIds: number[] | null) {
         <table class="w-full text-xs">
           <thead>
             <tr class="border-b bg-muted/30">
-              <th v-for="label in activeFields" :key="label" class="whitespace-nowrap px-3 py-1.5 text-left font-medium text-muted-foreground">
+              <th scope="col" v-for="label in activeFields" :key="label" class="whitespace-nowrap px-3 py-1.5 text-left font-medium text-muted-foreground">
                 {{ label }}
               </th>
             </tr>

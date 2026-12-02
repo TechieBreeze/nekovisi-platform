@@ -367,12 +367,12 @@ function onCellClick(room: RoomAssignmentGroup, seat: RoomLayoutSeat, assignment
             <table class="w-full text-[13px]">
               <thead class="sticky top-0 z-10 bg-muted/80 backdrop-blur-xs">
                 <tr class="border-b">
-                  <th class="w-20 px-3 py-2 text-left text-xs font-medium text-muted-foreground">座位号</th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">姓名</th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">组别</th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
-                  <th class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">账号</th>
-                  <th v-if="editable" class="w-36 px-3 py-2 text-right text-xs font-medium text-muted-foreground">调座</th>
+                  <th scope="col" class="w-20 px-3 py-2 text-left text-xs font-medium text-muted-foreground">座位号</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">姓名</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">组别</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
+                  <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">账号</th>
+                  <th scope="col" v-if="editable" class="w-36 px-3 py-2 text-right text-xs font-medium text-muted-foreground">调座</th>
                 </tr>
               </thead>
               <tbody>
