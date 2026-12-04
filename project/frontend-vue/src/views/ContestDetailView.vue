@@ -178,10 +178,10 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
     <!-- 页头状态区 -->
     <div class="flex shrink-0 flex-wrap items-center justify-between gap-3">
       <div class="flex min-w-0 items-center gap-3">
-        <Button variant="ghost" size="sm" class="shrink-0" aria-label="返回比赛列表" @click="router.push('/contests')">
+        <Button variant="ghost" size="icon" class="size-8 shrink-0" aria-label="返回比赛列表" @click="router.push('/contests')">
           <ArrowLeft class="size-4" />
         </Button>
-        <h1 class="truncate text-xl font-semibold">{{ contest.name }}</h1>
+        <h1 class="truncate text-[22px] font-semibold leading-tight tracking-tight sm:text-2xl">{{ contest.name }}</h1>
         <StatusBadge :status="contest.status" />
       </div>
 
@@ -190,14 +190,14 @@ const transitionLabel = (s: ContestStatus) => CONTEST_STATUS_LABELS[s]
           <!-- 用原生 button（reka as-child 对组件子节点的 pointerdown 合并在该版本不可靠） -->
           <button
             type="button"
-            class="inline-flex h-8 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-input bg-background px-3 text-xs font-medium shadow-sm transition-colors hover:bg-accent hover:text-accent-foreground focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+            class="inline-flex h-8 items-center justify-center gap-2 whitespace-nowrap rounded-md border border-border bg-card px-3 text-xs font-medium shadow-xs transition-[color,background-color,border-color,box-shadow] hover:border-primary/40 hover:bg-primary-soft hover:text-primary focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
           >
             切换状态
             <ChevronDown class="size-4" />
           </button>
         </DropdownMenuTrigger>
         <DropdownMenuPortal>
-          <DropdownMenuContent class="z-50 min-w-56 rounded-lg border bg-popover p-1 shadow-lg" side="bottom" align="end">
+          <DropdownMenuContent class="z-50 min-w-56 rounded-xl border border-border/80 bg-popover p-1.5 shadow-lg data-[state=open]:animate-overlay-in" side="bottom" align="end">
             <template v-for="s in allowedTransitions" :key="s">
               <DropdownMenuItem
                 class="cursor-pointer rounded-md px-2 py-1.5 text-[13px] outline-none transition-colors hover:bg-accent hover:text-accent-foreground data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground"

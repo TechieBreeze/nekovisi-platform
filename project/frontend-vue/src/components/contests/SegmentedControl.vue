@@ -24,7 +24,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div role="tablist" aria-label="状态筛选" class="inline-flex flex-wrap items-center gap-1 rounded-lg border bg-card p-1">
+  <div role="tablist" aria-label="状态筛选" class="inline-flex flex-wrap items-center gap-1 rounded-xl border border-border/80 bg-card p-1 shadow-xs">
     <button
       v-for="opt in options"
       :key="opt.value"
@@ -33,10 +33,10 @@ const emit = defineEmits<{
       :aria-selected="modelValue === opt.value"
       :class="
         cn(
-          'inline-flex h-7 items-center gap-1.5 rounded-md px-3 text-xs font-medium transition-colors',
+          'inline-flex h-7 items-center gap-1.5 rounded-lg px-3 text-xs font-medium transition-[color,background-color,box-shadow] focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
           modelValue === opt.value
             ? 'bg-primary text-primary-foreground shadow-sm'
-            : 'text-muted-foreground hover:bg-muted hover:text-foreground',
+            : 'text-muted-foreground hover:bg-accent hover:text-foreground',
         )
       "
       @click="emit('update:modelValue', opt.value)"

@@ -23,6 +23,7 @@ function toggle() {
     size="icon"
     class="size-8"
     :aria-label="mode === 'dark' ? '切换到亮色模式' : '切换到暗色模式'"
+    :title="mode === 'dark' ? '切换到亮色模式' : '切换到暗色模式'"
     @click="toggle"
   >
     <Sun v-if="mode === 'dark'" class="size-4" />

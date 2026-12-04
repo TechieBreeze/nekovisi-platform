@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
+import { TriangleAlert } from 'lucide-vue-next'
 
 import { Button } from '@/components/ui/button'
 import {
@@ -90,12 +91,13 @@ function onOpenChange(open: boolean) {
       </DialogHeader>
 
       <div v-if="dangerLevel !== 'default' && warning" class="space-y-2">
-        <div class="rounded-md bg-destructive-muted px-3 py-2 text-[13px] leading-relaxed text-destructive">
-          {{ warning }}
+        <div class="flex items-start gap-2 rounded-lg border border-destructive/20 bg-destructive-muted px-3 py-2.5 text-[13px] leading-relaxed text-destructive">
+          <TriangleAlert class="mt-0.5 size-4 shrink-0" aria-hidden="true" />
+          <span>{{ warning }}</span>
         </div>
         <div
           v-if="dangerLevel === 'irreversible'"
-          class="space-y-1.5 rounded-md border border-destructive/30 px-3 py-2.5"
+          class="space-y-1.5 rounded-lg border border-destructive/30 bg-card px-3 py-2.5"
         >
           <p class="text-[13px] text-muted-foreground">
             此操作不可逆，请输入

@@ -14,12 +14,12 @@ withDefaults(
 <template>
   <div
     role="status"
-    class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-12 text-center"
+    class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-border-strong bg-card/40 px-6 py-12 text-center"
   >
     <div
       v-if="icon"
       aria-hidden="true"
-      class="mb-1 flex size-11 items-center justify-center rounded-lg bg-muted text-muted-foreground"
+      class="mb-1 flex size-12 items-center justify-center rounded-xl bg-primary-soft text-primary ring-1 ring-primary/10"
     >
       <component :is="icon" class="size-5" />
     </div>

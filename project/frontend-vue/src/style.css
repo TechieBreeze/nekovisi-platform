@@ -5,63 +5,80 @@
 /*
  * 设计令牌（docs/设计/2026-09-23-Vue前端UI重设计/02-设计令牌.md）
  * 亮/暗两套一次性写全；组件与页面只消费语义令牌，禁止硬编码色值。
+ *
+ * 2026-12-04 UI 精修（feature/ui-polish）：
+ * - 中性色略偏冷、弱化文字对比度补到 WCAG AA（4.5:1）以上；
+ * - 新增 primary-soft / border-strong 两枚语义令牌，供导航激活态与悬浮态使用；
+ * - 阴影改为多层叠加（xs/sm/md/lg），暗色下额外给表面加顶部高光；
+ * - 圆角基座 0.625rem → 0.75rem（按钮 10px / 卡片 12px / 弹窗 16px）；
+ * - 原生控件、滚动条随主题走 color-scheme，避免暗色下出现浅色滚动条与自动填充底色。
  */
 
 :root {
+  /* 告诉浏览器按亮色渲染原生控件 / 滚动条（暗色在 .dark 覆盖） */
+  color-scheme: light;
+
+  /* 渐变插值色彩空间：旧浏览器留空即退化为默认 sRGB 插值（见下方 @supports） */
+
   /* ── 品牌与中性色板（亮色） ───────────────────────────── */
-  --color-background: oklch(0.977 0.004 264); /* 页面画布 */
-  --color-foreground: oklch(0.21 0.018 264); /* 主文字 */
+  --color-background: oklch(0.972 0.006 265); /* 页面画布 */
+  --color-foreground: oklch(0.21 0.02 265); /* 主文字 */
   --color-card: oklch(1 0 0);
-  --color-card-foreground: oklch(0.21 0.018 264);
+  --color-card-foreground: oklch(0.21 0.02 265);
   --color-popover: oklch(1 0 0);
-  --color-popover-foreground: oklch(0.21 0.018 264);
+  --color-popover-foreground: oklch(0.21 0.02 265);
 
-  --color-primary: oklch(0.55 0.22 275); /* 靛蓝 */
-  --color-primary-hover: oklch(0.47 0.2 275);
-  --color-primary-active: oklch(0.43 0.19 275);
+  --color-primary: oklch(0.53 0.225 273); /* 靛蓝 */
+  --color-primary-hover: oklch(0.46 0.21 273);
+  --color-primary-active: oklch(0.41 0.19 273);
   --color-primary-foreground: oklch(0.99 0 0);
-  --color-primary-muted: oklch(0.94 0.015 275); /* 选中行、浅靛强调 */
+  --color-primary-muted: oklch(0.94 0.018 273); /* 选中行、浅靛强调 */
+  /* 轻强调底：导航激活项、图标底色（与卡片同色相混合，暗色自动跟随） */
+  --color-primary-soft: color-mix(in oklab, var(--color-primary) 10%, var(--color-card));
 
-  --color-secondary: oklch(0.96 0.005 264);
-  --color-secondary-foreground: oklch(0.32 0.02 264);
-  --color-muted: oklch(0.965 0.004 264);
-  --color-muted-foreground: oklch(0.55 0.02 260);
-  --color-accent: oklch(0.95 0.012 275);
-  --color-accent-foreground: oklch(0.35 0.14 275);
+  --color-secondary: oklch(0.958 0.006 265);
+  --color-secondary-foreground: oklch(0.3 0.02 265);
+  --color-muted: oklch(0.962 0.006 265);
+  --color-muted-foreground: oklch(0.5 0.022 262);
+  --color-accent: oklch(0.952 0.014 273);
+  --color-accent-foreground: oklch(0.34 0.14 273);
 
-  --color-destructive: oklch(0.58 0.24 27);
+  --color-destructive: oklch(0.55 0.235 27);
   --color-destructive-foreground: oklch(0.985 0 0);
-  --color-destructive-muted: oklch(0.955 0.02 20);
+  --color-destructive-muted: oklch(0.962 0.018 20);
 
-  --color-border: oklch(0.92 0.005 264);
-  --color-input: oklch(0.92 0.005 264);
-  --color-ring: oklch(0.55 0.22 275);
+  --color-border: oklch(0.915 0.008 265);
+  --color-border-strong: oklch(0.86 0.012 265); /* 悬浮/强调边框 */
+  --color-input: oklch(0.9 0.008 265);
+  --color-ring: oklch(0.53 0.225 273);
 
-  /* 语义色（状态/反馈） */
-  --color-success: oklch(0.62 0.16 155);
-  --color-success-muted: oklch(0.95 0.03 155);
-  --color-warning: oklch(0.72 0.15 75);
-  --color-warning-muted: oklch(0.96 0.03 90);
-  --color-info: oklch(0.6 0.14 240);
-  --color-info-muted: oklch(0.95 0.02 240);
+  /* 语义色（状态/反馈）：前景在各自浅底上 ≥ 4.5:1（徽标文字），浅底尽量贴近画布 */
+  --color-success: oklch(0.48 0.14 155);
+  --color-success-muted: oklch(0.955 0.03 155);
+  --color-warning: oklch(0.5 0.14 65);
+  --color-warning-muted: oklch(0.965 0.035 90);
+  /* 警告色块（机房缩略图重复编号等「填充」场景）：比文字用的 warning 更亮 */
+  --color-warning-fill: oklch(0.77 0.16 75);
+  --color-info: oklch(0.5 0.16 250);
+  --color-info-muted: oklch(0.955 0.025 245);
 
   /* 侧边栏 */
-  --color-sidebar: oklch(0.99 0.002 264);
-  --color-sidebar-foreground: oklch(0.21 0.018 264);
-  --color-sidebar-accent: oklch(0.93 0.012 275);
-  --color-sidebar-accent-foreground: oklch(0.3 0.12 275);
+  --color-sidebar: oklch(0.992 0.002 265);
+  --color-sidebar-foreground: oklch(0.21 0.02 265);
+  --color-sidebar-accent: oklch(0.945 0.016 273);
+  --color-sidebar-accent-foreground: oklch(0.34 0.14 273);
 
-  /* 比赛状态机专用语义色 */
-  --color-status-running: oklch(0.62 0.16 155);
-  --color-status-archiving: oklch(0.72 0.15 75);
-  --color-status-archived: oklch(0.55 0.16 295);
+  /* 比赛状态机专用语义色（与 success / warning / archived 同源） */
+  --color-status-running: oklch(0.48 0.14 155);
+  --color-status-archiving: oklch(0.5 0.14 65);
+  --color-status-archived: oklch(0.52 0.17 295);
 
   /* 图表色板 */
-  --color-chart-1: oklch(0.55 0.22 275);
-  --color-chart-2: oklch(0.62 0.16 155);
-  --color-chart-3: oklch(0.72 0.15 75);
-  --color-chart-4: oklch(0.6 0.14 240);
-  --color-chart-5: oklch(0.55 0.16 295);
+  --color-chart-1: oklch(0.53 0.225 273);
+  --color-chart-2: oklch(0.55 0.15 155);
+  --color-chart-3: oklch(0.62 0.15 70);
+  --color-chart-4: oklch(0.55 0.15 245);
+  --color-chart-5: oklch(0.52 0.17 295);
 
   /* 奖牌主题色（02 §1.6 数据可视化专用：榜单/颁奖；暗色降饱和） */
   --color-medal-gold: oklch(0.79 0.16 85);
@@ -71,58 +88,85 @@
   --color-medal-bronze: oklch(0.65 0.13 55);
   --color-medal-bronze-muted: oklch(0.955 0.04 75);
 
-  /* 圆角 / 阴影 */
-  --radius: 0.625rem;
-  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.05);
-  --shadow-md: 0 4px 14px rgb(15 23 42 / 0.08);
-  --shadow-lg: 0 12px 32px rgb(15 23 42 / 0.14);
+  /* 品牌渐变端点（logo / 登录页品牌面板）：白字在三个色标上均 ≥ 4.5:1 */
+  --brand-from: oklch(0.57 0.215 270);
+  --brand-via: oklch(0.49 0.225 278);
+  --brand-to: oklch(0.4 0.2 296);
+
+  /* 圆角 / 阴影（多层叠加：近处一层定形，远处一层托起） */
+  --radius: 0.75rem;
+  --shadow-xs: 0 1px 1px rgb(15 23 42 / 0.04), 0 1px 2px rgb(15 23 42 / 0.05);
+  --shadow-sm: 0 1px 2px rgb(15 23 42 / 0.05), 0 3px 8px -2px rgb(15 23 42 / 0.06);
+  --shadow-md: 0 2px 4px -1px rgb(15 23 42 / 0.05), 0 10px 24px -6px rgb(15 23 42 / 0.1);
+  --shadow-lg: 0 4px 10px -2px rgb(15 23 42 / 0.07), 0 24px 48px -12px rgb(15 23 42 / 0.18);
+  --shadow-primary: 0 1px 2px rgb(79 70 229 / 0.3), 0 6px 16px -4px rgb(79 70 229 / 0.4);
+
+  /* 滚动条（滑块与轨道/页面底色对比度 ≥ 3:1） */
+  --scrollbar-thumb: oklch(0.62 0.02 265);
+  --scrollbar-thumb-hover: oklch(0.52 0.03 265);
+}
+
+/* 渐变插值色彩空间：支持 in oklab 的浏览器启用，否则留空退化为默认 sRGB 插值 */
+:root {
+  --in-oklab: ;
+}
+@supports (background: linear-gradient(in oklab, white, black)) {
+  :root {
+    --in-oklab: in oklab;
+  }
 }
 
 .dark {
+  /* 告诉浏览器按暗色渲染原生控件 / 滚动条 */
+  color-scheme: dark;
+
   /* ── 暗色（背景压低、表面抬升、主色提亮） ──────────────── */
-  --color-background: oklch(0.16 0.012 265);
+  --color-background: oklch(0.165 0.014 266);
   --color-foreground: oklch(0.93 0.006 260);
-  --color-card: oklch(0.205 0.014 265);
+  --color-card: oklch(0.212 0.016 266);
   --color-card-foreground: oklch(0.93 0.006 260);
-  --color-popover: oklch(0.205 0.014 265);
+  --color-popover: oklch(0.225 0.016 266);
   --color-popover-foreground: oklch(0.93 0.006 260);
 
-  --color-primary: oklch(0.68 0.18 275);
-  --color-primary-hover: oklch(0.76 0.15 275);
-  --color-primary-active: oklch(0.82 0.12 275);
-  --color-primary-foreground: oklch(0.18 0.03 275);
-  --color-primary-muted: oklch(0.28 0.05 275);
+  --color-primary: oklch(0.7 0.17 274);
+  --color-primary-hover: oklch(0.76 0.15 274);
+  --color-primary-active: oklch(0.82 0.12 274);
+  --color-primary-foreground: oklch(0.17 0.04 274);
+  --color-primary-muted: oklch(0.29 0.055 274);
+  --color-primary-soft: color-mix(in oklab, var(--color-primary) 14%, var(--color-card));
 
-  --color-secondary: oklch(0.27 0.014 265);
+  --color-secondary: oklch(0.275 0.016 266);
   --color-secondary-foreground: oklch(0.92 0.006 260);
-  --color-muted: oklch(0.27 0.014 265);
-  --color-muted-foreground: oklch(0.68 0.02 260);
-  --color-accent: oklch(0.29 0.05 275);
-  --color-accent-foreground: oklch(0.92 0.01 275);
+  --color-muted: oklch(0.27 0.016 266);
+  --color-muted-foreground: oklch(0.72 0.02 260);
+  --color-accent: oklch(0.29 0.05 274);
+  --color-accent-foreground: oklch(0.92 0.01 274);
 
-  --color-destructive: oklch(0.66 0.2 25);
+  --color-destructive: oklch(0.68 0.19 25);
   --color-destructive-foreground: oklch(0.985 0 0);
-  --color-destructive-muted: oklch(0.27 0.05 25);
+  --color-destructive-muted: oklch(0.28 0.05 25);
 
-  --color-border: oklch(0.29 0.016 265);
-  --color-input: oklch(0.29 0.016 265);
-  --color-ring: oklch(0.68 0.18 275);
+  --color-border: oklch(0.3 0.018 266);
+  --color-border-strong: oklch(0.38 0.024 266);
+  --color-input: oklch(0.33 0.02 266);
+  --color-ring: oklch(0.7 0.17 274);
 
-  --color-success: oklch(0.72 0.15 155);
-  --color-success-muted: oklch(0.24 0.03 155);
-  --color-warning: oklch(0.78 0.14 80);
-  --color-warning-muted: oklch(0.26 0.03 80);
-  --color-info: oklch(0.72 0.13 240);
-  --color-info-muted: oklch(0.25 0.03 240);
+  --color-success: oklch(0.74 0.15 155);
+  --color-success-muted: oklch(0.26 0.04 155);
+  --color-warning: oklch(0.8 0.14 80);
+  --color-warning-muted: oklch(0.28 0.04 80);
+  --color-warning-fill: oklch(0.8 0.15 78);
+  --color-info: oklch(0.74 0.13 245);
+  --color-info-muted: oklch(0.27 0.04 245);
 
-  --color-sidebar: oklch(0.185 0.013 265);
+  --color-sidebar: oklch(0.19 0.014 266);
   --color-sidebar-foreground: oklch(0.93 0.006 260);
-  --color-sidebar-accent: oklch(0.29 0.05 275);
-  --color-sidebar-accent-foreground: oklch(0.92 0.01 275);
+  --color-sidebar-accent: oklch(0.29 0.05 274);
+  --color-sidebar-accent-foreground: oklch(0.92 0.01 274);
 
-  --color-status-running: oklch(0.72 0.15 155);
-  --color-status-archiving: oklch(0.78 0.14 80);
-  --color-status-archived: oklch(0.7 0.14 295);
+  --color-status-running: oklch(0.74 0.15 155);
+  --color-status-archiving: oklch(0.8 0.14 80);
+  --color-status-archived: oklch(0.72 0.14 295);
 
   /* 奖牌主题色（暗色降饱和） */
   --color-medal-gold: oklch(0.72 0.13 85);
@@ -132,9 +176,20 @@
   --color-medal-bronze: oklch(0.63 0.11 55);
   --color-medal-bronze-muted: oklch(0.27 0.04 75);
 
-  --shadow-sm: 0 1px 2px rgb(0 0 0 / 0.4);
-  --shadow-md: 0 4px 14px rgb(0 0 0 / 0.5);
-  --shadow-lg: 0 12px 32px rgb(0 0 0 / 0.6);
+  /* 品牌渐变端点沿用亮色取值（暗色下白字对比度同样达标，见 :root 注释） */
+  --brand-from: oklch(0.5 0.2 270);
+  --brand-via: oklch(0.42 0.2 278);
+  --brand-to: oklch(0.33 0.17 296);
+
+  /* 暗色阴影更深更散，并给表面一条顶部高光把层级拉开 */
+  --shadow-xs: inset 0 1px 0 0 rgb(255 255 255 / 0.03), 0 1px 2px rgb(0 0 0 / 0.35);
+  --shadow-sm: inset 0 1px 0 0 rgb(255 255 255 / 0.04), 0 2px 8px -2px rgb(0 0 0 / 0.5);
+  --shadow-md: inset 0 1px 0 0 rgb(255 255 255 / 0.04), 0 12px 28px -8px rgb(0 0 0 / 0.6);
+  --shadow-lg: inset 0 1px 0 0 rgb(255 255 255 / 0.05), 0 28px 56px -14px rgb(0 0 0 / 0.75);
+  --shadow-primary: 0 1px 2px rgb(0 0 0 / 0.4), 0 6px 18px -4px rgb(99 102 241 / 0.45);
+
+  --scrollbar-thumb: oklch(0.55 0.02 266);
+  --scrollbar-thumb-hover: oklch(0.66 0.03 266);
 }
 
 /* 映射进 Tailwind 色板（@theme inline：引用 CSS 变量，.dark 覆盖即生效） */
@@ -150,6 +205,7 @@
   --color-primary-active: var(--color-primary-active);
   --color-primary-foreground: var(--color-primary-foreground);
   --color-primary-muted: var(--color-primary-muted);
+  --color-primary-soft: var(--color-primary-soft);
   --color-secondary: var(--color-secondary);
   --color-secondary-foreground: var(--color-secondary-foreground);
   --color-muted: var(--color-muted);
@@ -160,12 +216,14 @@
   --color-destructive-foreground: var(--color-destructive-foreground);
   --color-destructive-muted: var(--color-destructive-muted);
   --color-border: var(--color-border);
+  --color-border-strong: var(--color-border-strong);
   --color-input: var(--color-input);
   --color-ring: var(--color-ring);
   --color-success: var(--color-success);
   --color-success-muted: var(--color-success-muted);
   --color-warning: var(--color-warning);
   --color-warning-muted: var(--color-warning-muted);
+  --color-warning-fill: var(--color-warning-fill);
   --color-info: var(--color-info);
   --color-info-muted: var(--color-info-muted);
   --color-sidebar: var(--color-sidebar);
@@ -191,14 +249,77 @@
   --radius-md: calc(var(--radius) - 2px);
   --radius-lg: var(--radius);
   --radius-xl: calc(var(--radius) + 4px);
+  --radius-2xl: calc(var(--radius) + 8px);
 
+  --shadow-xs: var(--shadow-xs);
   --shadow-sm: var(--shadow-sm);
   --shadow-md: var(--shadow-md);
   --shadow-lg: var(--shadow-lg);
+  --shadow-primary: var(--shadow-primary);
 
   --font-sans:
-    system-ui, -apple-system, "PingFang SC", "Microsoft YaHei", sans-serif;
-  --font-mono: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+    system-ui, -apple-system, "Segoe UI", "PingFang SC", "Hiragino Sans GB",
+    "Microsoft YaHei", sans-serif;
+  --font-mono:
+    ui-monospace, SFMono-Regular, "SF Mono", Menlo, Consolas, "Liberation Mono",
+    monospace;
+}
+
+/* ── 品牌视觉工具类 ─────────────────────────────────────── */
+
+/* 品牌渐变底（logo 方块 / 登录页品牌面板） */
+@utility bg-brand-gradient {
+  background-image: linear-gradient(
+    135deg var(--in-oklab),
+    var(--brand-from),
+    var(--brand-via) 55%,
+    var(--brand-to)
+  );
+}
+
+/* 点阵底纹（登录页品牌面板） */
+@utility bg-dot-grid {
+  background-image: radial-gradient(
+    circle at center,
+    color-mix(in oklab, white 22%, transparent) 1px,
+    transparent 1.5px
+  );
+  background-size: 22px 22px;
+}
+
+/* 页面顶部柔光：给画布一点纵深（背景固定在容器上，不随内容滚动） */
+@utility bg-page-glow {
+  background-image: radial-gradient(
+    ellipse 70% 320px at 50% 0%,
+    var(--color-primary-soft),
+    transparent 70%
+  );
+}
+
+/* 弹层入场：只动 opacity / scale（合成层），减少动效时退化为纯淡入 */
+@utility animate-overlay-in {
+  animation: fade-in 160ms ease-out both;
+  @media (prefers-reduced-motion: reduce) {
+    animation-duration: 80ms;
+  }
+}
+
+@utility animate-dialog-in {
+  animation: dialog-in 220ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  @media (prefers-reduced-motion: reduce) {
+    animation: fade-in 100ms ease-out both;
+  }
+}
+
+@keyframes dialog-in {
+  from {
+    opacity: 0;
+    scale: 0.96;
+  }
+  to {
+    opacity: 1;
+    scale: 1;
+  }
 }
 
 @layer base {
@@ -210,6 +331,11 @@
   #app {
     @apply h-full;
   }
+  html {
+    /* 滚动条跟随主题：标准属性优先，旧 WebKit 内核走下方回退 */
+    scrollbar-width: thin;
+    scrollbar-color: var(--scrollbar-thumb) transparent;
+  }
   body {
     @apply bg-background text-foreground antialiased;
     font-family: var(--font-sans);
@@ -219,28 +345,47 @@
     outline: 2px solid var(--color-ring);
     outline-offset: 2px;
   }
-  ::-webkit-scrollbar {
-    width: 8px;
-    height: 8px;
+  ::selection {
+    background-color: color-mix(in oklab, var(--color-primary) 22%, transparent);
   }
-  ::-webkit-scrollbar-track {
-    background: transparent;
+
+  /* 浏览器自动填充：浏览器会用 !important 强刷底色（暗色下会变成浅底白字），
+     这里用内阴影盖回页面底色，并加一圈内描边作为「非颜色」标识；不改边框宽度，不抢焦点环。 */
+  input:is(:autofill, :-webkit-autofill),
+  textarea:is(:autofill, :-webkit-autofill) {
+    box-shadow:
+      inset 0 0 0 2px color-mix(in oklab, var(--color-primary) 35%, transparent),
+      inset 0 0 0 100vmax var(--color-card);
+    -webkit-text-fill-color: var(--color-foreground);
+    caret-color: var(--color-foreground);
   }
-  ::-webkit-scrollbar-thumb {
-    @apply rounded-full bg-muted-foreground/25;
-  }
-  ::-webkit-scrollbar-thumb:hover {
-    @apply bg-muted-foreground/40;
+
+  /* 回退：不支持 scrollbar-color 的内核用伪元素定制（放在 @supports not 里避免与标准属性冲突） */
+  @supports not (scrollbar-color: auto) {
+    * {
+      scrollbar-width: auto;
+    }
+    *::-webkit-scrollbar {
+      width: 8px;
+      height: 8px;
+    }
+    *::-webkit-scrollbar-track {
+      background: transparent;
+    }
+    *::-webkit-scrollbar-thumb {
+      background: var(--scrollbar-thumb);
+      border-radius: 9999px;
+    }
+    *::-webkit-scrollbar-thumb:hover {
+      background: var(--scrollbar-thumb-hover);
+    }
   }
 }
 
+/* 减少动效：只关掉平滑滚动；位移动效（悬浮上浮/按压缩放）在各组件里用 motion-safe: 声明，
+   颜色/阴影等非位移过渡保持可用（见各组件）。 */
 @media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.01ms !important;
-    animation-iteration-count: 1 !important;
-    transition-duration: 0.01ms !important;
+  html {
     scroll-behavior: auto !important;
   }
 }

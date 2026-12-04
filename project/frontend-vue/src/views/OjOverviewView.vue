@@ -385,7 +385,7 @@ const activeData = computed(() => views[activeView.value].data as Record<string,
       </span>
       <Select
         v-else
-        class="w-48"
+        trigger-class="w-full sm:w-48"
         :model-value="effectiveConfigId"
         :placeholder="'选择 OJ 实例...'"
         :options="configs.map((c) => ({ value: String(c.id), label: c.name }))"
@@ -395,7 +395,7 @@ const activeData = computed(() => views[activeView.value].data as Record<string,
       <template v-if="configIdNum != null && contestsList.length > 0 && contestScopedView">
         <span class="text-sm text-muted-foreground">/</span>
         <Select
-          class="w-56"
+          trigger-class="w-full sm:w-56"
           :model-value="activeView === 'teams' ? (selectedContest || '__all__') : effectiveContest"
           :placeholder="activeView === 'teams' ? '全部比赛（全局团队）' : '选择比赛...'"
           :options="

@@ -2,12 +2,26 @@
 <html lang="zh-CN">
   <head>
     <meta charset="UTF-8" />
+    <!-- 声明支持亮/暗两套配色：浏览器据此渲染初始画布、原生控件与滚动条 -->
+    <meta name="color-scheme" content="light dark" />
     <link
       rel="icon"
-      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 100 100'><text y='.9em' font-size='90'>🐾</text></svg>"
+      href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'><defs><linearGradient id='g' x1='0' y1='0' x2='1' y2='1'><stop offset='0' stop-color='%237c74f2'/><stop offset='1' stop-color='%23543fd0'/></linearGradient></defs><rect width='64' height='64' rx='16' fill='url(%23g)'/><text x='32' y='44' font-family='system-ui,Segoe UI,sans-serif' font-size='36' font-weight='700' text-anchor='middle' fill='white'>N</text></svg>"
     />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
     <title>Nekovisi 平台</title>
+    <script>
+      // 首屏前同步应用已保存的主题，避免暗色用户看到一闪而过的亮色（与 ThemeToggle 的存储键一致）
+      ;(function () {
+        try {
+          var saved = localStorage.getItem('nekovisi-theme')
+          var dark =
+            saved === 'dark' ||
+            (saved === 'auto' && window.matchMedia('(prefers-color-scheme: dark)').matches)
+          if (dark) document.documentElement.classList.add('dark')
+        } catch (e) {}
+      })()
+    </script>
   </head>
   <body>
     <div id="app"></div>

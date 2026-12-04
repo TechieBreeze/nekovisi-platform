@@ -19,11 +19,11 @@ const emit = defineEmits<{
 <template>
   <div
     role="alert"
-    class="flex flex-col items-center justify-center gap-2 rounded-lg border border-dashed bg-card/40 px-6 py-12 text-center"
+    class="flex flex-col items-center justify-center gap-2 rounded-xl border border-dashed border-destructive/30 bg-destructive-muted/20 px-6 py-12 text-center"
   >
     <div
       aria-hidden="true"
-      class="mb-1 flex size-11 items-center justify-center rounded-lg bg-destructive-muted text-destructive"
+      class="mb-1 flex size-12 items-center justify-center rounded-xl bg-destructive-muted text-destructive ring-1 ring-destructive/15"
     >
       <CircleAlert class="size-5" />
     </div>

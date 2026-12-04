@@ -151,7 +151,7 @@ onMounted(load)
   <!-- 批量导出选择条 -->
   <div
     v-if="selectMode && rooms.length > 0"
-    class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-primary/40 bg-primary/5 px-4 py-2 text-sm"
+    class="mb-3 flex flex-wrap items-center justify-between gap-2 rounded-xl border border-primary/30 bg-primary-soft px-4 py-2 text-sm"
   >
     <span class="text-xs text-foreground">
       已选择 <strong>{{ selectedCount }}</strong> / {{ rooms.length }} 个机房（单机房也可直接点卡片右下角下载图标导出）
@@ -205,7 +205,7 @@ onMounted(load)
   </EmptyState>
 
   <!-- 机房卡片列表（grid 布局，每行 1-3 列） -->
-  <div v-else class="grid grid-cols-1 gap-2 md:grid-cols-2 xl:grid-cols-3">
+  <div v-else class="grid grid-cols-1 gap-4 md:grid-cols-2 xl:grid-cols-3">
     <RoomCard
       v-for="room in rooms"
       :key="room.id"

@@ -248,11 +248,11 @@ function formatTime(iso: string): string {
       <div
         v-for="f in list"
         :key="f.id"
-        class="flex flex-col gap-3 rounded-lg border p-4 transition-shadow"
+        class="flex flex-col gap-3 rounded-xl border p-4 transition-[box-shadow,border-color]"
         :class="
           f.frozen
             ? 'border-dashed border-status-archived/45 bg-muted/45 shadow-none hover:bg-muted/60'
-            : 'bg-card shadow-sm hover:shadow-md'
+            : 'border-border/80 bg-card shadow-sm hover:border-primary/30 hover:shadow-md'
         "
       >
         <div class="flex items-start justify-between gap-2">

@@ -80,16 +80,17 @@ const hasGroups = computed(() => groupedOptions.value.some((g) => g.group !== ''
 
 <template>
   <SelectRoot v-model="selected" :disabled="disabled">
+    <!-- 触发器样式：优先 triggerClass，其次调用方直接写在 Select 标签上的 class -->
     <SelectTrigger
       data-testid="select-trigger"
       :class="
         cn(
-          'group flex h-9 w-full items-center justify-between gap-1.5 rounded-md border border-input bg-transparent px-3 text-sm transition-colors cursor-pointer disabled:cursor-not-allowed',
-          'hover:border-primary/40 hover:bg-accent/30',
-          'data-[state=open]:border-primary/60',
-          'focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          'group flex h-9 w-full items-center justify-between gap-1.5 rounded-md border border-input bg-card px-3 text-sm shadow-xs transition-[color,box-shadow,border-color] cursor-pointer disabled:cursor-not-allowed',
+          'hover:border-border-strong hover:bg-accent/30',
+          'data-[state=open]:border-primary data-[state=open]:ring-2 data-[state=open]:ring-ring/25',
+          'focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring',
           'disabled:cursor-not-allowed disabled:opacity-50',
-          triggerClass,
+          triggerClass ?? $attrs.class,
         )
       "
     >
@@ -111,7 +112,7 @@ const hasGroups = computed(() => groupedOptions.value.some((g) => g.group !== ''
         position="popper"
         :side-offset="4"
         align="start"
-        class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-md border bg-popover text-popover-foreground"
+        class="z-50 max-h-64 min-w-[var(--reka-select-trigger-width)] overflow-hidden rounded-lg border bg-popover text-popover-foreground shadow-md data-[state=open]:animate-overlay-in"
       >
         <SelectViewport class="max-h-64 p-1">
           <template v-if="hasGroups">
@@ -127,7 +128,7 @@ const hasGroups = computed(() => groupedOptions.value.some((g) => g.group !== ''
                 :key="opt.value"
                 :value="opt.value"
                 :disabled="opt.disabled"
-                class="relative flex cursor-pointer select-none items-center gap-2 rounded-sm px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
+                class="relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
               >
                 <span class="flex-1 truncate">{{ opt.label }}</span>
                 <SelectItemIndicator>
@@ -142,7 +143,7 @@ const hasGroups = computed(() => groupedOptions.value.some((g) => g.group !== ''
             :key="opt.value"
             :value="opt.value"
             :disabled="opt.disabled"
-            class="relative flex cursor-pointer select-none items-center gap-2 rounded-sm px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
+            class="relative flex cursor-pointer select-none items-center gap-2 rounded-md px-2.5 py-1.5 text-sm outline-none transition-colors data-[highlighted]:bg-accent data-[highlighted]:text-accent-foreground data-[state=checked]:font-medium data-[disabled]:cursor-not-allowed data-[disabled]:opacity-50"
           >
             <span class="flex-1 truncate">{{ opt.label }}</span>
             <SelectItemIndicator>

@@ -57,7 +57,7 @@ const errorCount = computed(() => props.errors?.length ?? 0)
     v-if="open && status !== 'idle'"
     :class="
       cn(
-        'rounded-lg border bg-card text-[13px]',
+        'rounded-xl border bg-card text-[13px] shadow-xs',
         variant === 'card' ? 'p-4' : 'p-3',
         status === 'failed' && 'border-destructive/40',
         status === 'completed' && 'border-success/40',

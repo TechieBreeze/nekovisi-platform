@@ -111,7 +111,8 @@ const dupCoordsSet = computed(() => {
 function thumbSeatClass(lx: number, ly: number): string {
   if (!thumb.value) return 'rounded-[2px] bg-primary/60'
   const key = `${thumb.value.x1 + (lx - 1)},${thumb.value.y1 + (ly - 1)}`
-  if (dupCoordsSet.value.has(key)) return 'rounded-[2px] bg-primary/60 !bg-amber-500'
+  // 重复编号：琥珀色块覆盖（保留 bg-primary/60 供缩略图测试按类选择）
+  if (dupCoordsSet.value.has(key)) return 'rounded-[2px] bg-primary/60 bg-warning-fill!'
   if (numberedSet.value.has(key)) return 'rounded-[2px] bg-primary/60'
   return 'rounded-[2px] bg-primary/60 opacity-30 border border-dashed border-muted-foreground/70'
 }
@@ -179,8 +180,8 @@ async function handleDelete() {
 
 <template>
   <div
-    class="group relative flex flex-col overflow-hidden rounded-xl border bg-card p-4 transition-all hover:shadow-md"
-    :class="selected ? 'border-primary ring-2 ring-primary/30' : 'border-border/60 hover:border-border'"
+    class="group relative flex flex-col overflow-hidden rounded-xl border bg-card p-4 shadow-sm transition-[box-shadow,border-color] duration-200 hover:shadow-md"
+    :class="selected ? 'border-primary ring-2 ring-primary/30' : 'border-border/80 hover:border-primary/30'"
   >
     <!-- 顶部：标题 + 编号状态 -->
     <div class="mb-3 flex items-start justify-between gap-3">
@@ -198,7 +199,7 @@ async function handleDelete() {
           <!-- 不可用于比赛分配时的徽章 -->
           <div v-if="assignableLabel" class="mt-1.5">
             <span
-              class="inline-flex items-center gap-1 rounded-md border border-amber-500/40 bg-amber-500/10 px-1.5 py-0.5 text-[11px] font-medium text-amber-600 dark:text-amber-400"
+              class="inline-flex items-center gap-1 rounded-md border border-warning/35 bg-warning-muted px-1.5 py-0.5 text-[11px] font-medium text-warning"
               :title="assignableLabel + ' — 该机房不会用于比赛座位分配'"
             >
               <AlertTriangle class="size-3" />
@@ -264,7 +265,7 @@ async function handleDelete() {
       <Button
         size="sm"
         variant="outline"
-        class="h-8 gap-1.5 border-primary/40 text-[12px] font-medium text-primary hover:bg-primary hover:text-primary-foreground"
+        class="h-8 gap-1.5 text-[12px]"
         @click="editorOpen = true"
       >
         <LayoutGrid class="size-3.5" />

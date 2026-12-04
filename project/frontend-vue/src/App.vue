@@ -7,7 +7,7 @@ import { Toaster } from 'vue-sonner'
   <Toaster
     position="top-center"
     :toast-options="{
-      class: '!rounded-lg !border-border !bg-card !text-foreground !shadow-md',
+      class: '!rounded-xl !border-border/80 !bg-card !text-foreground !shadow-md',
     }"
   />
 </template>

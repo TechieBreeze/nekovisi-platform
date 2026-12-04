@@ -20,7 +20,7 @@ const emit = defineEmits<{
 </script>
 
 <template>
-  <div class="flex gap-1 rounded-md bg-muted p-0.5" role="tablist" aria-label="视图切换">
+  <div class="flex gap-1 rounded-lg bg-muted/80 p-0.5" role="tablist" aria-label="视图切换">
     <button
       v-for="opt in options"
       :key="opt.key"
@@ -29,7 +29,7 @@ const emit = defineEmits<{
       :aria-selected="opt.key === modelValue"
       :class="
         cn(
-          'inline-flex items-center gap-1.5 rounded px-2.5 py-1 text-xs font-medium transition-colors duration-150 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+          'inline-flex items-center gap-1.5 rounded-md px-2.5 py-1 text-xs font-medium transition-[color,background-color,box-shadow] duration-150 focus-visible:outline-2 focus-visible:outline-offset-1 focus-visible:outline-ring',
           opt.key === modelValue
             ? 'bg-card text-foreground shadow-sm'
             : 'text-muted-foreground hover:text-foreground',

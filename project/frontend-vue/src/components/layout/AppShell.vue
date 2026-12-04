@@ -124,7 +124,7 @@ const navGroups: NavGroup[] = [
         id="main-content"
         tabindex="-1"
         data-scroll-main
-        class="min-h-0 flex-1 overflow-auto focus:outline-none"
+        class="min-h-0 flex-1 overflow-auto bg-page-glow focus:outline-none"
       >
         <div class="mx-auto flex h-full w-full max-w-[1440px] flex-col gap-6 p-4 sm:p-6">
           <slot />

@@ -232,7 +232,7 @@ function onPageSizeChange(value: string) {
       <slot name="toolbar" />
     </div>
 
-    <div class="overflow-hidden rounded-lg border bg-card shadow-sm">
+    <div class="overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
       <!-- 加载态：SkeletonTable -->
       <SkeletonTable v-if="loading" :rows="6" :density="density" />
 
@@ -259,7 +259,7 @@ function onPageSizeChange(value: string) {
         <div v-else class="overflow-x-auto">
           <table class="w-full caption-bottom border-separate border-spacing-0 text-[13px]">
             <thead :class="stickyHeader && 'sticky top-0 z-10'">
-              <tr class="bg-muted/60">
+              <tr class="bg-muted/50">
                 <th
                   v-for="header in table.getHeaderGroups()[0].headers"
                   :key="header.id"
@@ -276,11 +276,11 @@ function onPageSizeChange(value: string) {
                   :style="(header.column.columnDef.meta as ColMeta | undefined)?.width ? { width: (header.column.columnDef.meta as ColMeta | undefined)?.width } : undefined"
                   :class="
                     cn(
-                      'sticky top-0 border-b border-border/80 align-middle text-xs font-semibold uppercase tracking-wide text-muted-foreground',
+                      'sticky top-0 border-b border-border/80 align-middle text-[11px] font-semibold uppercase tracking-wider text-muted-foreground',
                       // 默认对齐走表级 props.align，单列 align 优先（向后兼容）
                       ((((header.column.columnDef.meta as ColMeta | undefined)?.align) ?? props.align) === 'center' ? 'text-center' : (((header.column.columnDef.meta as ColMeta | undefined)?.align) ?? props.align) === 'right' ? 'text-right' : 'text-left'),
                       density === 'standard' ? 'px-3 py-2.5' : 'px-2.5 py-2',
-                      stickyFirstCol && header.id === firstColId && 'sticky left-0 z-20 bg-muted/80',
+                      stickyFirstCol && header.id === firstColId && 'sticky left-0 z-20 bg-muted',
                     )
                   "
                 >
@@ -311,8 +311,8 @@ function onPageSizeChange(value: string) {
                 :tabindex="props.onRowClick ? 0 : undefined"
                 :class="
                   cn(
-                    'group border-b border-border/40 transition-colors duration-100 last:border-0',
-                    'hover:bg-accent/40',
+                    'group border-b border-border/50 transition-colors duration-100 last:border-0',
+                    'hover:bg-accent/50',
                     row.getIsSelected() && 'bg-primary-muted/60 hover:bg-primary-muted',
                     row.getIsSelected() && 'border-l-2 border-l-primary',
                     props.onRowClick && 'cursor-pointer focus-visible:bg-accent/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-ring',
@@ -328,7 +328,7 @@ function onPageSizeChange(value: string) {
                   :class="
                     cn(
                       cellClass(cell.column.columnDef.meta as ColMeta | undefined, density),
-                      stickyFirstCol && cell.column.id === firstColId && 'sticky left-0 z-10 bg-card group-hover:bg-accent/40',
+                      stickyFirstCol && cell.column.id === firstColId && 'sticky left-0 z-10 bg-card group-hover:bg-accent/50',
                       row.getIsSelected() && stickyFirstCol && cell.column.id === firstColId && 'bg-primary-muted/60 group-hover:bg-primary-muted',
                     )
                   "

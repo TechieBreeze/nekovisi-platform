@@ -247,7 +247,7 @@ const numClass = 'h-8 text-sm'
             v-model="ojConfigId"
             :options="ojConfigs.map((o) => ({ value: String(o.id), label: o.name }))"
             placeholder="选择 OJ 配置"
-            class="w-48"
+            trigger-class="w-full sm:w-48"
             @update:model-value="saveOjConfig"
           />
           <span v-else>{{ ojName || '未配置' }}</span>

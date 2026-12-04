@@ -28,10 +28,10 @@ function onInput(event: Event) {
     :disabled="disabled"
     :class="
       cn(
-        'flex min-h-16 w-full rounded-md border border-input bg-transparent px-3 py-2 text-sm transition-colors',
+        'flex min-h-16 w-full rounded-md border border-input bg-card px-3 py-2 text-sm shadow-xs transition-[color,box-shadow,border-color]',
         'placeholder:text-muted-foreground',
-        'hover:border-primary/35',
-        'focus-visible:border-primary/60 focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring',
+        'hover:border-border-strong',
+        'focus-visible:border-primary focus-visible:outline-2 focus-visible:outline-offset-0 focus-visible:outline-ring',
         'disabled:cursor-not-allowed disabled:opacity-50',
         $attrs.class,
       )

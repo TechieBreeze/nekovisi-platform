@@ -26,13 +26,14 @@ function onInteractOutside(e: Event) {
 <template>
   <DialogPortal>
     <DialogOverlay
-      class="fixed inset-0 z-50 bg-black/60 backdrop-blur-[2px]"
+      class="fixed inset-0 z-50 bg-foreground/40 backdrop-blur-[3px] data-[state=open]:animate-overlay-in"
     />
     <RekaDialogContent
       v-bind="props"
       :class="
         cn(
-          'fixed left-1/2 top-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 rounded-xl border bg-popover p-5 text-popover-foreground shadow-lg sm:w-full sm:p-6',
+          'fixed left-1/2 top-1/2 z-50 grid w-[calc(100vw-2rem)] max-w-lg -translate-x-1/2 -translate-y-1/2 gap-4 overscroll-contain rounded-2xl border border-border/80 bg-popover p-5 text-popover-foreground shadow-lg sm:w-full sm:p-6',
+          'data-[state=open]:animate-dialog-in',
           $attrs.class,
         )
       "
@@ -41,7 +42,7 @@ function onInteractOutside(e: Event) {
     >
       <slot />
       <DialogClose
-        class="absolute right-4 top-4 rounded-md p-1 text-muted-foreground opacity-75 transition-opacity hover:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+        class="absolute right-4 top-4 rounded-lg p-1.5 text-muted-foreground transition-colors hover:bg-accent hover:text-foreground focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-ring"
         aria-label="关闭"
       >
         <X class="size-4" aria-hidden="true" />

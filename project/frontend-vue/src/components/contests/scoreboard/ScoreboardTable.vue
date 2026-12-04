@@ -36,20 +36,20 @@ defineExpose({ medalCounts })
 </script>
 
 <template>
-  <div class="max-h-[600px] overflow-auto rounded-lg border bg-card">
+  <div class="max-h-[600px] overflow-auto rounded-xl border border-border/80 bg-card shadow-sm">
     <table class="w-full text-[13px]">
-      <thead class="sticky top-0 z-10 bg-muted/80 backdrop-blur-sm">
-        <tr class="border-b">
-          <th scope="col" class="w-12 px-3 py-2 text-left text-xs font-medium text-muted-foreground">#</th>
-          <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">队伍</th>
-          <th scope="col" class="px-3 py-2 text-left text-xs font-medium text-muted-foreground">学校</th>
-          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">解题</th>
-          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">罚时</th>
-          <th scope="col" class="w-16 px-3 py-2 text-center text-xs font-medium text-muted-foreground">奖项</th>
+      <thead class="sticky top-0 z-10 bg-muted/90 backdrop-blur-sm">
+        <tr class="border-b border-border/80">
+          <th scope="col" class="w-12 px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">#</th>
+          <th scope="col" class="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">队伍</th>
+          <th scope="col" class="px-3 py-2 text-left text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">学校</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">解题</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">罚时</th>
+          <th scope="col" class="w-16 px-3 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">奖项</th>
           <th scope="col"
             v-for="p in scoreboard.problems"
             :key="p.id"
-            class="w-14 px-2 py-2 text-center text-xs font-medium text-muted-foreground"
+            class="w-14 px-2 py-2 text-center text-[11px] font-semibold uppercase tracking-wider text-muted-foreground"
             :title="p.name"
           >
             {{ p.label }}
@@ -68,14 +68,14 @@ defineExpose({ medalCounts })
           "
         >
           <td class="px-3 py-1.5 font-mono">
-            <span v-if="row.starred" class="font-semibold text-amber-600 dark:text-amber-400" title="打星参赛，不计正式排名">*</span>
+            <span v-if="row.starred" class="font-semibold text-warning" title="打星参赛，不计正式排名">*</span>
             <span v-else>{{ row.rank ?? '—' }}</span>
           </td>
           <td class="px-3 py-1.5 font-medium">
             <span>{{ row.team_name }}</span>
             <span
               v-if="row.starred"
-              class="ml-1.5 rounded border border-amber-500/40 bg-amber-500/15 px-1.5 py-0.5 text-[10px] font-medium text-amber-700 dark:text-amber-300"
+              class="ml-1.5 rounded border border-warning/35 bg-warning-muted px-1.5 py-0.5 text-[10px] font-medium text-warning"
             >
               ★ 打星
             </span>

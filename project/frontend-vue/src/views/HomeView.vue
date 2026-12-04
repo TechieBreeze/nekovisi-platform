@@ -3,6 +3,7 @@
 import { computed, onMounted, ref } from 'vue'
 import type { Component } from 'vue'
 import {
+  Activity,
   ArrowRight,
   Award,
   ClipboardList,
@@ -155,13 +156,15 @@ function pct(done: number | undefined, total: number): number {
             :value="totalContests"
             :hint="preparingCount > 0 ? `${preparingCount} 场筹备中` : '查看全部比赛'"
             :icon="Trophy"
+            tone="primary"
             to="/contests"
           />
           <StatCard
             label="进行中比赛"
             :value="runningCount"
             :hint="runningCount > 0 ? '正赛运行中' : '当前无运行中比赛'"
-            :icon="Trophy"
+            :icon="Activity"
+            tone="success"
             to="/contests"
           />
           <StatCard
@@ -169,6 +172,7 @@ function pct(done: number | undefined, total: number): number {
             :value="totalRegistrations"
             :hint="`共 ${forms.length} 张报名表`"
             :icon="Users"
+            tone="info"
             to="/registration"
           />
           <StatCard
@@ -176,6 +180,7 @@ function pct(done: number | undefined, total: number): number {
             :value="totalSeats"
             :hint="`共 ${rooms.length} 个机房`"
             :icon="Monitor"
+            tone="warning"
             to="/rooms"
           />
         </div>
@@ -216,22 +221,22 @@ function pct(done: number | undefined, total: number): number {
           </RouterLink>
         </div>
 
-        <ul role="list" class="space-y-2.5">
+        <ul role="list" class="space-y-3">
           <li
             v-for="contest in spotlightContests"
             :key="contest.id"
-            class="flex flex-wrap items-center gap-4 rounded-lg border bg-card p-4 transition-colors hover:border-primary/40"
+            class="flex flex-wrap items-center gap-4 rounded-xl border border-border/80 bg-card p-4 shadow-sm transition-[box-shadow,border-color] duration-200 hover:border-primary/30 hover:shadow-md"
           >
             <span
               class="h-11 w-1 shrink-0 rounded-full"
               :class="contest.status === 'running' ? 'bg-status-running' : 'bg-info'"
               aria-hidden="true"
             />
-            <div class="min-w-0 flex-1 space-y-2">
+            <div class="min-w-0 flex-1 space-y-2.5">
               <div class="flex flex-wrap items-center gap-2">
                 <RouterLink
                   :to="`/contests/${contest.id}`"
-                  class="truncate font-medium text-foreground hover:text-primary hover:underline"
+                  class="truncate text-[15px] font-medium text-foreground hover:text-primary hover:underline"
                 >
                   {{ contest.name }}
                 </RouterLink>
@@ -251,7 +256,7 @@ function pct(done: number | undefined, total: number): number {
                     aria-valuemin="0"
                     aria-valuemax="100"
                     aria-label="座位分配进度"
-                    class="h-1.5 w-20 overflow-hidden rounded-full bg-muted"
+                    class="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
                   >
                     <div
                       class="h-full rounded-full bg-primary transition-all"
@@ -268,7 +273,7 @@ function pct(done: number | undefined, total: number): number {
                     aria-valuemin="0"
                     aria-valuemax="100"
                     aria-label="账号生成进度"
-                    class="h-1.5 w-20 overflow-hidden rounded-full bg-muted"
+                    class="h-1.5 w-24 overflow-hidden rounded-full bg-muted"
                   >
                     <div
                       class="h-full rounded-full bg-success transition-all"
@@ -288,9 +293,9 @@ function pct(done: number | undefined, total: number): number {
       <!-- 最近动态 -->
       <div class="grid gap-4 lg:grid-cols-3">
         <!-- 最近比赛 -->
-        <section aria-labelledby="recent-contests-heading" class="min-w-0 overflow-hidden rounded-lg border bg-card">
-          <div class="flex items-center justify-between border-b px-4 py-2.5">
-            <h2 id="recent-contests-heading" class="text-sm font-medium text-foreground">最近比赛</h2>
+        <section aria-labelledby="recent-contests-heading" class="min-w-0 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
+          <div class="flex items-center justify-between border-b border-border/70 bg-muted/30 px-4 py-3">
+            <h2 id="recent-contests-heading" class="text-sm font-semibold text-foreground">最近比赛</h2>
             <RouterLink
               to="/contests"
               class="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -305,7 +310,7 @@ function pct(done: number | undefined, total: number): number {
             <li v-for="contest in recentContests" :key="contest.id">
               <RouterLink
                 :to="`/contests/${contest.id}`"
-                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-muted/40"
+                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-accent/50"
               >
                 <Trophy class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-[13px] text-foreground">{{ contest.name }}</span>
@@ -316,9 +321,9 @@ function pct(done: number | undefined, total: number): number {
         </section>
 
         <!-- 最近报名表 -->
-        <section aria-labelledby="recent-forms-heading" class="min-w-0 overflow-hidden rounded-lg border bg-card">
-          <div class="flex items-center justify-between border-b px-4 py-2.5">
-            <h2 id="recent-forms-heading" class="text-sm font-medium text-foreground">最近报名表</h2>
+        <section aria-labelledby="recent-forms-heading" class="min-w-0 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
+          <div class="flex items-center justify-between border-b border-border/70 bg-muted/30 px-4 py-3">
+            <h2 id="recent-forms-heading" class="text-sm font-semibold text-foreground">最近报名表</h2>
             <RouterLink
               to="/registration"
               class="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -333,7 +338,7 @@ function pct(done: number | undefined, total: number): number {
             <li v-for="form in recentForms" :key="form.id">
               <RouterLink
                 :to="`/registration/${form.id}`"
-                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-muted/40"
+                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-accent/50"
               >
                 <ClipboardList class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-[13px] text-foreground">{{ form.name }}</span>
@@ -346,9 +351,9 @@ function pct(done: number | undefined, total: number): number {
         </section>
 
         <!-- 常用工具 -->
-        <section aria-labelledby="recent-tools-heading" class="min-w-0 overflow-hidden rounded-lg border bg-card">
-          <div class="flex items-center justify-between border-b px-4 py-2.5">
-            <h2 id="recent-tools-heading" class="text-sm font-medium text-foreground">工具中心</h2>
+        <section aria-labelledby="recent-tools-heading" class="min-w-0 overflow-hidden rounded-xl border border-border/80 bg-card shadow-sm">
+          <div class="flex items-center justify-between border-b border-border/70 bg-muted/30 px-4 py-3">
+            <h2 id="recent-tools-heading" class="text-sm font-semibold text-foreground">工具中心</h2>
             <RouterLink
               to="/tools"
               class="inline-flex items-center gap-1 text-xs text-muted-foreground transition-colors hover:text-foreground"
@@ -363,7 +368,7 @@ function pct(done: number | undefined, total: number): number {
             <li v-for="tool in recentTools" :key="tool.id">
               <RouterLink
                 :to="`/tools/${tool.id}`"
-                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-muted/40"
+                class="flex items-center gap-2.5 px-4 py-2.5 transition-colors hover:bg-accent/50"
               >
                 <Wrench class="size-4 shrink-0 text-muted-foreground" aria-hidden="true" />
                 <span class="min-w-0 flex-1 truncate text-[13px] text-foreground">{{ tool.name }}</span>
@@ -377,14 +382,18 @@ function pct(done: number | undefined, total: number): number {
       <!-- 快捷入口（紧凑水平操作条，避免过度留白卡片网格） -->
       <section aria-labelledby="quick-links-heading" class="space-y-2.5">
         <h2 id="quick-links-heading" class="text-sm font-semibold text-foreground">快捷入口</h2>
-        <div class="flex flex-wrap gap-2">
+        <div class="flex flex-wrap gap-2.5">
           <RouterLink
             v-for="link in quickLinks"
             :key="link.to"
             :to="link.to"
-            class="inline-flex items-center gap-2 rounded-md border bg-card px-3.5 py-2 text-[13px] font-medium text-foreground transition-colors hover:border-primary/40 hover:bg-accent/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
+            class="group inline-flex items-center gap-2 rounded-xl border border-border/80 bg-card px-3.5 py-2.5 text-[13px] font-medium text-foreground shadow-xs transition-[color,background-color,border-color,box-shadow] hover:border-primary/40 hover:bg-primary-soft hover:text-primary hover:shadow-sm focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-ring"
           >
-            <component :is="link.icon" class="size-4 text-muted-foreground" aria-hidden="true" />
+            <component
+              :is="link.icon"
+              class="size-4 text-muted-foreground transition-colors group-hover:text-primary"
+              aria-hidden="true"
+            />
             {{ link.label }}
           </RouterLink>
         </div>
